@@ -91,6 +91,9 @@ class OllamaClient:
             ],
             "stream": False,
             "format": "json",
+            # qwen3/qwen4 "think" by default: minutes of hidden reasoning per job
+            # for a JSON scoring task. Ignored by models that don't think.
+            "think": False,
             "keep_alive": self.settings.ollama_keep_alive,
             "options": {
                 "num_ctx": self.settings.ollama_num_ctx,
@@ -98,7 +101,8 @@ class OllamaClient:
             },
         }
 
-        async with httpx.AsyncClient(timeout=120.0, trust_env=False) as client:
+        timeout = httpx.Timeout(self.settings.ollama_timeout_s, connect=10.0)
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
             response = await client.post(f"{base_url}/api/chat", json=payload)
             response.raise_for_status()
             data = response.json()

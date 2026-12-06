@@ -182,7 +182,10 @@ class AutopilotWorker:
                 jd_text=description,
             )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Gatekeeper evaluation failed for job %s: %s", job_id, exc)
+            # %r: timeouts (httpx.ReadTimeout) have an empty str() and logged as nothing.
+            logger.warning(
+                "Gatekeeper evaluation failed for job %s: %r", job_id, exc, exc_info=True
+            )
             counters["errors"] += 1
             return
 

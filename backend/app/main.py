@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -30,7 +31,12 @@ from app.services.daemon import (
     ensure_daemon_state,
     run_autopilot_cycle,
 )
-from app.services.gatekeeper import LOW_FIT_REJECT_BELOW, Gatekeeper, is_student_role
+from app.services.gatekeeper import (
+    LOW_FIT_REJECT_BELOW,
+    Gatekeeper,
+    is_student_role,
+    rubric_fit_score,
+)
 from app.services.llm_client import OllamaClient
 from app.services.memory_store import MemoryStore
 from app.services.profile_store import ProfileStore
@@ -83,6 +89,39 @@ def _reject_stale_scored_jobs(session: Session) -> None:
         job.dealbreaker_reason = reason
         job.transition_to(JobStatus.REJECTED)
         logger.info("Rejected stale job %s: %s", job.id, reason)
+    session.commit()
+
+
+def _repair_rubric_scale_rejections(session: Session, threshold: int) -> None:
+    """Re-score jobs rejected as "Low fit" because the model wrote a 0-5 fit_score.
+
+    The A-H rubric saved with each job is on the right scale, so the real fit
+    can be recomputed without calling the model again. A one-off data repair:
+    jobs whose true fit clears the bar go back to SCOUTED / READY_FOR_REVIEW.
+    """
+    rejected = session.scalars(
+        select(Job).where(
+            Job.status == JobStatus.REJECTED.value,
+            Job.dealbreaker_reason.like("Low fit score (%"),
+        )
+    ).all()
+    for job in rejected:
+        try:
+            analysis = json.loads(job.fit_analysis_json or "{}")
+        except json.JSONDecodeError:
+            continue
+        score = rubric_fit_score(analysis.get("rubric"))
+        if score is None or score == job.fit_score:
+            continue
+        job.fit_score = score
+        if score < LOW_FIT_REJECT_BELOW:
+            job.dealbreaker_reason = f"Low fit score ({score}/100)."
+            continue
+        job.dealbreaker_reason = None
+        # Direct write: REJECTED -> SCOUTED isn't a user-facing transition.
+        ready = score >= threshold and not analysis.get("term_unknown")
+        job.status = (JobStatus.READY_FOR_REVIEW if ready else JobStatus.SCOUTED).value
+        logger.info("Restored job %s with rubric fit %s", job.id, score)
     session.commit()
 
 
@@ -194,6 +233,7 @@ def create_app(
         with fastapi_app.state.db_session_factory() as session:
             state = ensure_daemon_state(session)
             _recover_interrupted_fills(session, state)
+            _repair_rubric_scale_rejections(session, resolved_settings.fit_score_threshold)
             _reject_stale_scored_jobs(session)
 
         if start_scheduler and not scheduler.running:

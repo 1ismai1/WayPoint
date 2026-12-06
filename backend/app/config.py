@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     # 8B is ~3-4x faster; set OLLAMA_SCORING_MODEL=qwen4:35b-a3b in backend/.env to go back.
     ollama_scoring_model: str = "qwen3:8b"
     ollama_keep_alive: str = "5m"
+    # Seconds to wait for one Ollama reply (cold model loads can take minutes).
+    ollama_timeout_s: float = 300.0
     ollama_num_ctx: int = 12288
     fit_score_threshold: int = 70
     cdp_port: int = 9222

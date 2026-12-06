@@ -577,3 +577,43 @@ def test_catch_all_login_used_when_site_has_none(tmp_path, monkeypatch) -> None:
 
     store.set_credentials("keysight.wd5.myworkdayjobs.com", "me@example.com", "site-pw")
     assert store.get_credentials("keysight.wd5.myworkdayjobs.com")[1] == "site-pw"
+
+
+@pytest.mark.asyncio
+async def test_fit_score_comes_from_rubric_when_model_uses_0_to_5_scale() -> None:
+    llm = AsyncMock()
+    llm.chat_json.return_value = {
+        "term_months": 4,
+        "fit_score": 4,  # small model wrote the rubric scale here
+        "rubric": [{"section": s, "score": 4} for s in "ABCDEFGH"],
+    }
+    profile_store = AsyncMock()
+    profile_store.to_llm_context = lambda: {}
+    gk = Gatekeeper(llm_client=llm, profile_store=profile_store, threshold=70)
+    result = await gk.evaluate(job_title="Firmware Intern", company="Acme", jd_text="4-month co-op.")
+    assert result.fit_score == 80
+    assert result.decision == "READY_FOR_REVIEW"
+
+
+def test_startup_restores_jobs_rejected_by_0_to_5_scores(tmp_path, monkeypatch) -> None:
+    import json as _json
+
+    from app.main import _repair_rubric_scale_rejections
+
+    deps = _build_test_deps(tmp_path, monkeypatch)
+    sf = deps["session_factory"]
+    good = {"term_unknown": False, "rubric": [{"section": s, "score": 4} for s in "ABCDEFGH"]}
+    bad = {"term_unknown": False, "rubric": [{"section": s, "score": 1} for s in "ABCDEFGH"]}
+    with sf() as session:
+        session.add_all([
+            Job(url="https://x.test/g", title="Firmware Intern", company="G", status=JobStatus.REJECTED.value,
+                fit_score=4, dealbreaker_reason="Low fit score (4/100).", fit_analysis_json=_json.dumps(good)),
+            Job(url="https://x.test/b", title="Firmware Intern", company="B", status=JobStatus.REJECTED.value,
+                fit_score=1, dealbreaker_reason="Low fit score (1/100).", fit_analysis_json=_json.dumps(bad)),
+        ])
+        session.commit()
+        _repair_rubric_scale_rejections(session, threshold=70)
+        g = session.query(Job).filter_by(company="G").one()
+        b = session.query(Job).filter_by(company="B").one()
+        assert (g.status, g.fit_score, g.dealbreaker_reason) == (JobStatus.READY_FOR_REVIEW.value, 80, None)
+        assert (b.status, b.fit_score) == (JobStatus.REJECTED.value, 20)

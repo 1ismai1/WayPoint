@@ -72,8 +72,12 @@ C: Co-op / Intern Level & Term Eligibility (4-month or 8-month ONLY; 12/16-month
 D: Work Authorization & J-1 / Canadian Eligibility (flag security clearance or US-citizenship-only locks)
 E: Domain & Non-Defense Compliance (reject defense contractors)
 F: Flagship Proof-Point Overlap (OTA bootloader, DMA/FatFS telemetry logger, custom PCB)
-G: Growth & Tier Signal (1=top tier, 5=low fit)
+G: Growth Signal (how much this role grows the candidate's embedded/hardware career)
 H: Tailored Application Readiness (keywords matched/missing and concise drafted answers)
+
+Score EVERY section from 0 to 5, where 5 = excellent match and 0 = disqualifying.
+fit_score is the overall match from 0 to 100 (NOT 0-5): 100 = ideal, 70+ = worth applying, under 40 = poor.
+career_ops_tier is 1 (best) to 5 (worst).
 
 Always return strict JSON with no extra commentary."""
 
@@ -82,9 +86,9 @@ _GATEKEEPER_SCHEMA_HINT = """{
   "clearance_or_citizenship_required": false,
   "defense_contractor": false,
   "reject_reason": null,
-  "fit_score": 0,
-  "career_ops_tier": 2,
-  "rubric": [{"section": "A", "name": "Core Firmware Fit", "score": 0, "notes": ""}],
+  "fit_score": "integer 0-100",
+  "career_ops_tier": "integer 1-5",
+  "rubric": [{"section": "A", "name": "Core Firmware Fit", "score": "integer 0-5", "notes": ""}],
   "matched_keywords": ["C", "STM32"],
   "missing_keywords": [],
   "drafted_answers": [{"question": "", "answer": ""}]
@@ -111,6 +115,25 @@ class GatekeeperResult(BaseModel):
     matched_keywords: list[str] = Field(default_factory=list)
     missing_keywords: list[str] = Field(default_factory=list)
     drafted_answers: list[dict[str, Any]] = Field(default_factory=list)
+
+
+def rubric_fit_score(rubric: Any) -> int | None:
+    """0-100 fit from the A-H section scores (0-5 each), or None if too few scores.
+
+    Small models often put the rubric's 0-5 scale into fit_score (a perfect
+    match came back as "5/100"), so the section scores are the reliable signal.
+    """
+    scores: list[float] = []
+    for item in _coerce_dict_list(rubric):
+        try:
+            scores.append(float(item.get("score")))
+        except (TypeError, ValueError):
+            continue
+    if len(scores) < 4:
+        return None
+    scale = 10.0 if max(scores) > 5 else 5.0
+    total = sum(min(max(v, 0.0), scale) for v in scores)
+    return int(round(100 * total / (scale * len(scores))))
 
 
 def _compute_tier(fit_score: int) -> int:
@@ -287,6 +310,9 @@ class Gatekeeper:
             fit_score = max(0, min(100, int(round(float(0 if raw_score is None else raw_score)))))
         except (TypeError, ValueError, OverflowError):
             fit_score = 0
+        from_rubric = rubric_fit_score(raw.get("rubric"))
+        if from_rubric is not None:
+            fit_score = from_rubric
 
         try:
             raw_tier = raw.get("career_ops_tier")
@@ -304,6 +330,8 @@ class Gatekeeper:
         reject_reason_str = (
             str(raw_reject_reason).strip() if raw_reject_reason else None
         )
+        if reject_reason_str and len(reject_reason_str) < 8:
+            reject_reason_str = None  # e.g. just "D": fall back to the readable default
 
         if defense_flag:
             decision: Literal["REJECTED", "READY_FOR_REVIEW", "SCOUTED"] = "REJECTED"
