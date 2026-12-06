@@ -198,6 +198,7 @@ export interface DaemonStatus {
   scan_running?: boolean;
   last_scan_result?: ScanNowResponse | null;
   last_scan_error?: string | null;
+  unscored_count?: number;
 }
 
 export interface ScanStartResponse {

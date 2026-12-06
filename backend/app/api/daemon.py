@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from app.services.daemon.worker import (
+    count_unscored_jobs,
     ensure_daemon_state,
     format_daemon_meta,
     parse_daemon_meta,
@@ -49,7 +50,14 @@ def _serialize_daemon_status(request: Request) -> dict[str, Any]:
         }
 
     lock = getattr(request.app.state, "autopilot_lock", None)
-    payload["scan_running"] = bool(lock is not None and lock.locked())
+    app_state = request.app.state
+    scan_task = getattr(app_state, "scan_task", None)
+    chunk_only = bool(getattr(app_state, "scoring_chunk_running", False))
+    payload["scan_running"] = bool(
+        (scan_task is not None and not scan_task.done())
+        or (lock is not None and lock.locked() and not chunk_only)
+    )
+    payload["unscored_count"] = count_unscored_jobs(app_state.db_session_factory)
     payload["last_scan_result"] = getattr(request.app.state, "last_scan_result", None)
     payload["last_scan_error"] = getattr(request.app.state, "last_scan_error", None)
 
@@ -115,7 +123,11 @@ async def scan_now(request: Request, wait: bool = False) -> dict[str, Any]:
 
     app_state = request.app.state
     running: asyncio.Task | None = getattr(app_state, "scan_task", None)
-    if (running is not None and not running.done()) or app_state.autopilot_lock.locked():
+    # A background scoring chunk also holds the lock; a scan just waits for it.
+    lock_busy_with_scan = app_state.autopilot_lock.locked() and not getattr(
+        app_state, "scoring_chunk_running", False
+    )
+    if (running is not None and not running.done()) or lock_busy_with_scan:
         return {"started": False, "scan_running": True}
 
     async def _background() -> None:

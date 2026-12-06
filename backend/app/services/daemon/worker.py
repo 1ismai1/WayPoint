@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import DaemonState, Job, JobStatus
@@ -26,6 +26,8 @@ _ACTIVE_BROWSER_STATUSES = (
     JobStatus.AWAITING_SUBMIT.value,
     JobStatus.NEEDS_HUMAN_AUTH.value,
 )
+_SCORABLE_STATUSES = (JobStatus.SCOUTED.value, JobStatus.READY_FOR_REVIEW.value)
+
 
 
 JOBSPY_DEFAULT_ENABLED = True
@@ -92,9 +94,10 @@ def apply_gatekeeper_result(job: Job, result: GatekeeperResult) -> None:
     )
     job.drafted_answers_json = json.dumps(result.drafted_answers)
 
+    # A job the user promoted by hand keeps its place unless a hard rule rejects it.
     if result.decision == "REJECTED":
         job.transition_to(JobStatus.REJECTED)
-    elif result.decision == "READY_FOR_REVIEW":
+    elif result.decision == "READY_FOR_REVIEW" and job.status == JobStatus.SCOUTED.value:
         job.transition_to(JobStatus.READY_FOR_REVIEW)
     else:
         job.updated_at = datetime.now(timezone.utc)
@@ -117,19 +120,27 @@ class AutopilotWorker:
             lambda: httpx.AsyncClient(timeout=15.0, follow_redirects=True)
         )
 
-    async def _run_qwen4_scoring_batch(self) -> dict[str, int]:
-        """Phase 1: Evaluate all un-scored SCOUTED jobs via Qwen4 Gatekeeper."""
+    async def _run_qwen4_scoring_batch(self, limit: int | None = None) -> dict[str, int]:
+        """Phase 1: Evaluate un-scored jobs via Qwen4 Gatekeeper.
+
+        Jobs the user promoted by hand (READY_FOR_REVIEW, no score yet) go first,
+        since they also need drafted answers before a fill.
+        """
         with self.db_session_factory() as session:
-            pending_jobs = list(
-                session.scalars(
-                    select(Job)
-                    .where(
-                        Job.status == JobStatus.SCOUTED.value,
-                        Job.fit_score.is_(None),
-                    )
-                    .order_by(Job.id.asc())
-                ).all()
+            query = (
+                select(Job)
+                .where(
+                    Job.status.in_(_SCORABLE_STATUSES),
+                    Job.fit_score.is_(None),
+                )
+                .order_by(
+                    (Job.status == JobStatus.READY_FOR_REVIEW.value).desc(),
+                    Job.id.asc(),
+                )
             )
+            if limit is not None:
+                query = query.limit(limit)
+            pending_jobs = list(session.scalars(query).all())
             batch_items = [
                 (j.id, j.title, j.company, j.description or "") for j in pending_jobs
             ]
@@ -177,7 +188,7 @@ class AutopilotWorker:
 
         with self.db_session_factory() as session:
             job = session.get(Job, job_id)
-            if job is None or job.status != JobStatus.SCOUTED.value:
+            if job is None or job.status not in _SCORABLE_STATUSES or job.fit_score is not None:
                 return
             apply_gatekeeper_result(job, result)
             session.commit()
@@ -262,6 +273,37 @@ class AutopilotWorker:
             "dispatch_status": dispatch_status,
             "dispatch_error": dispatch_error,
         }
+
+
+def count_unscored_jobs(db_session_factory: sessionmaker) -> int:
+    with db_session_factory() as session:
+        return int(
+            session.scalar(
+                select(func.count())
+                .select_from(Job)
+                .where(Job.status.in_(_SCORABLE_STATUSES), Job.fit_score.is_(None))
+            )
+            or 0
+        )
+
+
+async def run_scoring_chunk(
+    *, worker: AutopilotWorker, autopilot_lock: asyncio.Lock, app_state: Any, chunk_size: int = 5
+) -> dict[str, int] | None:
+    """Score a few un-scored jobs between scans so the Kanban fills in without a full cycle.
+
+    Shares the autopilot lock so scoring never overlaps a scan or a browser fill
+    (one model in VRAM at a time). Skips when the lock is busy; the cycle scores
+    everything itself.
+    """
+    if autopilot_lock.locked():
+        return None
+    async with autopilot_lock:
+        app_state.scoring_chunk_running = True
+        try:
+            return await worker._run_qwen4_scoring_batch(limit=chunk_size)
+        finally:
+            app_state.scoring_chunk_running = False
 
 
 async def run_autopilot_cycle(

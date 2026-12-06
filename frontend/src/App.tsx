@@ -183,6 +183,25 @@ export function App() {
     return unsubscribe;
   }, [demoMode, backendReachable]);
 
+  // Jobs get scored in the background between scans; refresh so scores and
+  // rejections show up without a manual reload.
+  useEffect(() => {
+    if (demoMode || !backendReachable) return undefined;
+    const timer = setInterval(async () => {
+      try {
+        const [status, liveJobs] = await Promise.all([
+          apiClient.fetchDaemonStatus(),
+          apiClient.fetchJobs(),
+        ]);
+        setDaemonStatus(status);
+        setJobs(liveJobs);
+      } catch {
+        // Transient; the next tick retries.
+      }
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [demoMode, backendReachable]);
+
   const stagedCount = jobs.filter((j) => ACTIVE_STAGED_STATUSES.has(j.status)).length;
   const selectedJob = jobs.find((j) => j.id === selectedJobId) || jobs[0] || null;
 
@@ -767,6 +786,7 @@ export function App() {
                 <KanbanView
                   jobs={jobs}
                   errorMessage={kanbanError}
+                  scoringPending={daemonStatus.unscored_count ?? 0}
                   onInspectJob={(id) => {
                     setSelectedJobId(id);
                     setActiveView("queue");

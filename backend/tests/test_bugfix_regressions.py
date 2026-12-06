@@ -391,3 +391,47 @@ def test_startup_rejects_jobs_scored_by_older_rules(tmp_path, monkeypatch) -> No
         "4": JobStatus.READY_FOR_REVIEW.value,
         "5": JobStatus.SCOUTED.value,
     }
+
+
+@pytest.mark.asyncio
+async def test_background_scoring_chunk_scores_hand_promoted_jobs_first(tmp_path, monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.services.daemon import worker as worker_mod
+    from app.services.daemon.worker import AutopilotWorker, count_unscored_jobs, run_scoring_chunk
+    from app.services.gatekeeper import GatekeeperResult
+
+    deps = _build_test_deps(tmp_path, monkeypatch)
+    sf = deps["session_factory"]
+    with sf() as session:
+        session.add_all([
+            Job(url="https://x.test/a", title="Firmware Intern", company="A",
+                status=JobStatus.SCOUTED.value, description="x"),
+            Job(url="https://x.test/b", title="Hardware Intern", company="B",
+                status=JobStatus.READY_FOR_REVIEW.value, description="y"),
+        ])
+        session.commit()
+
+    async def fake_fetch(url, _client):
+        return None
+
+    monkeypatch.setattr(worker_mod, "fetch_job_description", fake_fetch)
+    gatekeeper = AsyncMock()
+    gatekeeper.evaluate.return_value = GatekeeperResult(
+        decision="SCOUTED", term_months="4", term_unknown=False, fit_score=60, career_ops_tier=3)
+    w = AutopilotWorker(db_session_factory=sf, gatekeeper=gatekeeper, orchestrator=deps["orchestrator"])
+    state = SimpleNamespace(scoring_chunk_running=False)
+    lock = asyncio.Lock()
+
+    assert count_unscored_jobs(sf) == 2
+    await run_scoring_chunk(worker=w, autopilot_lock=lock, app_state=state, chunk_size=1)
+    with sf() as session:
+        b = session.query(Job).filter_by(company="B").one()
+        assert b.fit_score == 60 and b.status == JobStatus.READY_FOR_REVIEW.value
+    assert count_unscored_jobs(sf) == 1
+
+    # Busy lock (a scan or a browser fill): the chunk skips instead of waiting.
+    async with lock:
+        assert await run_scoring_chunk(worker=w, autopilot_lock=lock, app_state=state) is None
+    assert count_unscored_jobs(sf) == 1

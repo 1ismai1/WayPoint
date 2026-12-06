@@ -3,6 +3,7 @@ import type { Job, JobStatus } from "../types";
 interface KanbanViewProps {
   jobs: Job[];
   errorMessage?: string;
+  scoringPending?: number;
   onInspectJob: (jobId: number) => void;
   onTransitionStatus: (jobId: number, status: JobStatus) => Promise<void> | void;
 }
@@ -26,6 +27,7 @@ const KANBAN_COLUMNS: Array<{
 export function KanbanView({
   jobs,
   errorMessage,
+  scoringPending = 0,
   onInspectJob,
   onTransitionStatus,
 }: KanbanViewProps) {
@@ -36,7 +38,9 @@ export function KanbanView({
           [02] APPLICATION PIPELINE · CLICK ANY CARD TO INSPECT
         </div>
         <div className="text-xs font-mono text-[#086375]">
-          Validates SQLite state machine transitions
+          {scoringPending > 0
+            ? `AI scoring in background · ${scoringPending} jobs left`
+            : "Validates SQLite state machine transitions"}
         </div>
       </div>
 

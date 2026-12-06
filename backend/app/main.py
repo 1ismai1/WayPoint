@@ -29,6 +29,7 @@ from app.services.daemon import (
     ScoutService,
     ensure_daemon_state,
     run_autopilot_cycle,
+    run_scoring_chunk,
 )
 from app.services.gatekeeper import LOW_FIT_REJECT_BELOW, Gatekeeper, is_student_role
 from app.services.llm_client import OllamaClient
@@ -183,6 +184,31 @@ def create_app(
         max_instances=1,
     )
 
+    async def _scheduled_scoring_tick() -> None:
+        if app.state.db_session_factory is None:
+            return
+        try:
+            await run_scoring_chunk(
+                worker=app.state.worker,
+                autopilot_lock=autopilot_lock,
+                app_state=app.state,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("Background scoring chunk failed")
+
+    # Score new jobs between scans (a few at a time) so they don't wait for the
+    # next full 45-minute cycle. Runs whether or not autopilot is on: scoring
+    # is local and never applies to anything.
+    scheduler.add_job(
+        _scheduled_scoring_tick,
+        trigger="interval",
+        seconds=30,
+        id="background_scoring",
+        replace_existing=True,
+        coalesce=True,
+        max_instances=1,
+    )
+
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
         if fastapi_app.state.db_session_factory is None:
@@ -242,6 +268,7 @@ def create_app(
     app.state.credential_store = resolved_credential_store
     app.state.scout_service = resolved_scout
     app.state.worker = resolved_worker
+    app.state.scoring_chunk_running = False
     app.state.scheduler = scheduler
     app.state.autopilot_lock = autopilot_lock
 
