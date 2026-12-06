@@ -792,3 +792,43 @@ async def test_fill_saves_the_forms_real_questions(tmp_path, monkeypatch) -> Non
     assert orch._apply_screening_answers.call_args.args[1] == "https://boards.greenhouse.io/acme/jobs/1"
     with sf() as session:
         assert _json.loads(session.get(Job, job_id).drafted_answers_json)[0]["answer"] == "Bring-up work."
+
+
+def test_reject_button_and_low_user_grade_reject(tmp_path, monkeypatch) -> None:
+    from app.main import _reject_low_user_grades
+
+    deps = _build_test_deps(tmp_path, monkeypatch)
+    sf = deps["session_factory"]
+    with sf() as session:
+        session.add_all([
+            Job(url="https://x.test/a", title="A", company="A", status=JobStatus.READY_FOR_REVIEW.value),
+            Job(url="https://x.test/b", title="B", company="B", status=JobStatus.AWAITING_SUBMIT.value),
+            Job(url="https://x.test/c", title="C", company="C", status=JobStatus.SUBMITTED.value),
+            Job(url="https://x.test/d", title="D", company="D", status=JobStatus.READY_FOR_REVIEW.value,
+                user_fit_score=10, user_grade_note="needs a PhD"),
+        ])
+        session.commit()
+        ids = {j.company: j.id for j in session.query(Job).all()}
+        _reject_low_user_grades(session)
+        d = session.get(Job, ids["D"])
+        assert d.status == JobStatus.REJECTED.value and d.dealbreaker_reason == "You graded it 10/100: needs a PhD"
+
+    app = create_app(
+        settings=deps["settings"],
+        db_session_factory=sf,
+        gatekeeper=deps["gatekeeper"],
+        orchestrator=deps["orchestrator"],
+        career_ops_bridge=deps["career_ops_bridge"],
+        profile_store=deps["profile_store"],
+        memory_store=deps["memory_store"],
+        credential_store=deps["credential_store"],
+        start_scheduler=False,
+    )
+    with TestClient(app) as client:
+        resp = client.post(f"/api/jobs/{ids['B']}/reject")
+        assert resp.status_code == 200 and resp.json()["status"] == JobStatus.REJECTED.value
+        assert resp.json()["dealbreaker_reason"] == "Rejected by you"
+        assert client.post(f"/api/jobs/{ids['C']}/reject").status_code == 409  # already submitted
+        resp = client.patch(f"/api/jobs/{ids['A']}", json={"user_fit_score": 30, "user_grade_note": "US only"})
+        assert resp.json()["status"] == JobStatus.REJECTED.value
+        assert resp.json()["dealbreaker_reason"] == "You graded it 30/100: US only"

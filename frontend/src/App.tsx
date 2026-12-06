@@ -475,6 +475,22 @@ export function App() {
     }
   }
 
+  async function handleRejectJob(jobId: number) {
+    const nextActive = jobs.find((j) => j.id !== jobId && ACTIVE_STAGED_STATUSES.has(j.status));
+    if (demoMode) {
+      setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, status: "REJECTED" as JobStatus } : j)));
+    } else {
+      try {
+        const updated = await apiClient.rejectJob(jobId);
+        setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+      } catch (err) {
+        setComposerNotice(getErrorMessage(err, "Couldn't reject that job"));
+        return;
+      }
+    }
+    if (nextActive) setSelectedJobId(nextActive.id);
+  }
+
   async function handleApplyAnswers(jobId: number, answers: DraftedAnswer[]) {
     if (demoMode) return;
     try {
@@ -789,6 +805,7 @@ export function App() {
                   onSelectResume={handleSelectResume}
                   onSaveUserGrade={handleSaveUserGrade}
                   onApplyAnswers={handleApplyAnswers}
+                  onRejectJob={handleRejectJob}
                   onGeneratePdf={handleGeneratePdf}
                   onSetStageStep={(step) => {
                     setAuthPreview(false);

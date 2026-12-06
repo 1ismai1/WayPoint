@@ -84,7 +84,7 @@ export function UserGradePanel({ job, onSave }: UserGradePanelProps) {
       </div>
       <p className="text-xs text-[#475569]">
         {valid
-          ? "Your recent grades are shown to the AI as examples, so its scores drift toward yours."
+          ? "Your recent grades are shown to the AI as examples. Under 50 rejects the job."
           : "Enter a whole number from 0 to 100."}
       </p>
     </div>

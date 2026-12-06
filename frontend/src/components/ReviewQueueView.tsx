@@ -30,6 +30,7 @@ interface ReviewQueueViewProps {
   onResumeAuth: () => void;
   onMarkSubmitted: () => void;
   onApplyAnswers?: (jobId: number, answers: DraftedAnswer[]) => Promise<void>;
+  onRejectJob?: (jobId: number) => Promise<void> | void;
   onSaveUserGrade?: (jobId: number, grade: number | null, note: string) => Promise<void> | void;
   candidateName?: string;
   githubUrl?: string;
@@ -74,6 +75,7 @@ export function ReviewQueueView({
   onResumeAuth,
   onMarkSubmitted,
   onApplyAnswers,
+  onRejectJob,
   onSaveUserGrade,
   candidateName = "",
   githubUrl = "",
@@ -178,12 +180,17 @@ export function ReviewQueueView({
                 const active = displayJob?.id === j.id;
                 const termLabel =
                   j.notes || (j.term_months && j.term_months !== "unknown" ? `${j.term_months}-month` : "Term ?");
+                const canReject = Boolean(onRejectJob) && j.status !== "REJECTED";
                 return (
-                  <button
+                  <div
                     key={j.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => onSelectJob(j.id)}
-                    className={`w-full text-left px-3.5 py-3 transition cursor-pointer border-l-[4px] ${
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") onSelectJob(j.id);
+                    }}
+                    className={`group relative w-full text-left px-3.5 py-3 transition cursor-pointer border-l-[4px] ${
                       active
                         ? "bg-[#3C1642] text-white border-l-[#1DD3B0]"
                         : "bg-white hover:bg-[#F4F8F8] text-[#3C1642] border-l-transparent"
@@ -247,8 +254,25 @@ export function ReviewQueueView({
                           GUARDRAIL
                         </span>
                       )}
+                      {canReject && (
+                        <button
+                          type="button"
+                          title="Reject: not for me"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRejectJob?.(j.id);
+                          }}
+                          className={`ml-auto px-1.5 py-0.5 rounded-[4px] border font-mono text-xs ${
+                            active
+                              ? "border-white/40 text-white/80 hover:bg-red-500 hover:border-red-500"
+                              : "border-[#DCE6E8] text-[#64748B] hover:bg-red-50 hover:border-red-300 hover:text-red-700"
+                          }`}
+                        >
+                          ✕ REJECT
+                        </button>
+                      )}
                     </div>
-                  </button>
+                  </div>
                 );
               })
             )}
@@ -278,6 +302,15 @@ export function ReviewQueueView({
                     >
                       Open posting ↗
                     </a>
+                    {onRejectJob && displayJob.status !== "REJECTED" && displayJob.status !== "SUBMITTED" && (
+                      <button
+                        type="button"
+                        onClick={() => onRejectJob(displayJob.id)}
+                        className="ml-3 mt-1 px-2 py-0.5 rounded-[4px] border border-white/40 text-xs font-mono text-white/85 hover:bg-red-500 hover:border-red-500"
+                      >
+                        ✕ REJECT
+                      </button>
+                    )}
                     <p className="text-xs font-mono text-white/75 mt-1">
                       {displayJob.location || "Remote / Flexible"} ·{" "}
                       {displayJob.notes ||

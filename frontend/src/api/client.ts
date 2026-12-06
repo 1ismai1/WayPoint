@@ -84,6 +84,10 @@ export const apiClient = {
     });
   },
 
+  rejectJob(jobId: number): Promise<Job> {
+    return requestJson<Job>(`/api/jobs/${jobId}/reject`, { method: "POST", body: "{}" });
+  },
+
   generateTailoredPdf(jobId: number): Promise<GeneratePdfResponse> {
     return requestJson<GeneratePdfResponse>(
       `/api/jobs/${jobId}/generate-pdf`,

@@ -125,6 +125,20 @@ def _repair_rubric_scale_rejections(session: Session, threshold: int) -> None:
     session.commit()
 
 
+def _reject_low_user_grades(session: Session) -> None:
+    """Jobs you graded under the bar before auto-reject existed: reject them now."""
+    from app.api.jobs import USER_GRADE_REJECT_BELOW, _user_grade_reason, reject_by_user
+
+    low = session.scalars(
+        select(Job).where(
+            Job.user_fit_score.is_not(None), Job.user_fit_score < USER_GRADE_REJECT_BELOW
+        )
+    ).all()
+    for job in low:
+        reject_by_user(job, _user_grade_reason(job))
+    session.commit()
+
+
 def create_app(
     *,
     settings: Settings | None = None,
@@ -258,6 +272,7 @@ def create_app(
             _recover_interrupted_fills(session, state)
             _repair_rubric_scale_rejections(session, resolved_settings.fit_score_threshold)
             _reject_stale_scored_jobs(session)
+            _reject_low_user_grades(session)
 
         if start_scheduler and not scheduler.running:
             scheduler.start()

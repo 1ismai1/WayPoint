@@ -53,6 +53,36 @@ class JobUpdateRequest(BaseModel):
     clear_user_grade: bool = False
 
 
+# Statuses you can throw out by hand (anything not yet submitted or mid-fill).
+_USER_REJECTABLE = {
+    JobStatus.SCOUTED.value,
+    JobStatus.READY_FOR_REVIEW.value,
+    JobStatus.NEEDS_HUMAN_AUTH.value,
+    JobStatus.AWAITING_SUBMIT.value,
+    JobStatus.SKIPPED.value,
+}
+# Saving your own grade below this rejects the job for you.
+USER_GRADE_REJECT_BELOW = 50
+
+
+def reject_by_user(job: Job, reason: str) -> bool:
+    """Explicit human "not for me": straight to REJECTED. False if it can't be."""
+    if job.status not in _USER_REJECTABLE:
+        return False
+    job.status = JobStatus.REJECTED.value
+    job.dealbreaker_reason = reason[:500]
+    return True
+
+
+def _user_grade_reason(job: Job) -> str:
+    note = f": {job.user_grade_note}" if job.user_grade_note else ""
+    return f"You graded it {job.user_fit_score}/100{note}"
+
+
+class RejectRequest(BaseModel):
+    reason: str | None = None
+
+
 def _safe_json_loads(raw: str | None, default: Any) -> Any:
     if not raw:
         return default
@@ -342,7 +372,27 @@ def update_job(
                 job.user_fit_score = payload.user_fit_score
             if payload.user_grade_note is not None:
                 job.user_grade_note = payload.user_grade_note.strip() or None
+            if (
+                payload.user_fit_score is not None
+                and payload.user_fit_score < USER_GRADE_REJECT_BELOW
+            ):
+                reject_by_user(job, _user_grade_reason(job))
 
+        session.commit()
+        session.refresh(job)
+        return serialize_job(job)
+
+
+@router.post("/{job_id}/reject")
+def reject_job(request: Request, job_id: int, payload: RejectRequest | None = None) -> dict[str, Any]:
+    """One-click "not for me": move the job to Rejected and out of the queue."""
+    with request.app.state.db_session_factory() as session:
+        job = session.get(Job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+        reason = "Rejected by you" + (f": {payload.reason}" if payload and payload.reason else "")
+        if not reject_by_user(job, reason):
+            raise HTTPException(status_code=409, detail=f"Job {job_id} can't be rejected from {job.status}")
         session.commit()
         session.refresh(job)
         return serialize_job(job)
