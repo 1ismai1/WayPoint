@@ -1,0 +1,310 @@
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from app.db.models import Job, JobStatus
+from app.services.ats_detector import detect_ats
+from app.services.career_ops_bridge import CareerOpsBridge
+from app.services.daemon.worker import apply_gatekeeper_result
+from app.services.gatekeeper import Gatekeeper
+from app.services.profile_store import ProfileStore
+from app.services.url_utils import _canonicalize_url, unwrap_and_canonicalize
+
+router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+class StageUrlRequest(BaseModel):
+    """Payload for manually staging and Gatekeeper-scoring a job URL."""
+
+    url: str = Field(min_length=1)
+    title: str | None = None
+    company: str | None = None
+    location: str | None = None
+    jd_text: str | None = None
+    source: str = "manual"
+    promote_to_ready: bool = False
+
+
+class JobUpdateRequest(BaseModel):
+    """Payload for updating job status, drafted answers, resume path, or notes."""
+
+    status: JobStatus | None = None
+    drafted_answers: list[dict[str, Any]] | None = None
+    resume_path: str | None = None
+    notes: str | None = None
+    title: str | None = None
+    company: str | None = None
+    location: str | None = None
+
+
+def _safe_json_loads(raw: str | None, default: Any) -> Any:
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return default
+
+
+def serialize_job(job: Job, *, deduplicated: bool | None = None) -> dict[str, Any]:
+    """Serialize a Job ORM row with parsed Gatekeeper analysis and drafted answers."""
+    fit_analysis = _safe_json_loads(job.fit_analysis_json, {})
+    if not isinstance(fit_analysis, dict):
+        fit_analysis = {}
+    drafted_answers = _safe_json_loads(job.drafted_answers_json, [])
+    if not isinstance(drafted_answers, list):
+        drafted_answers = []
+
+    payload: dict[str, Any] = {
+        "id": job.id,
+        "url": job.url,
+        "title": job.title,
+        "company": job.company,
+        "location": job.location,
+        "source": job.source,
+        "ats_type": job.ats_type,
+        "description": job.description,
+        "status": job.status,
+        "fit_score": job.fit_score,
+        "career_ops_tier": job.career_ops_tier,
+        "dealbreaker_reason": job.dealbreaker_reason,
+        "term_months": fit_analysis.get("term_months"),
+        "term_unknown": bool(fit_analysis.get("term_unknown", False)),
+        "rubric": fit_analysis.get("rubric", []),
+        "matched_keywords": fit_analysis.get("matched_keywords", []),
+        "missing_keywords": fit_analysis.get("missing_keywords", []),
+        "drafted_answers": drafted_answers,
+        "resume_path": job.resume_path,
+        "notes": job.notes,
+        "created_at": job.created_at.isoformat() if job.created_at else None,
+        "updated_at": job.updated_at.isoformat() if job.updated_at else None,
+    }
+    if deduplicated is not None:
+        payload["deduplicated"] = deduplicated
+    return payload
+
+
+async def _best_effort_fetch_jd(url: str) -> str:
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=3.0) as client:
+            resp = await client.get(url)
+            if resp.status_code >= 400:
+                return ""
+            text = _HTML_TAG_RE.sub(" ", resp.text)
+            return " ".join(text.split())[:8000]
+    except (httpx.HTTPError, ValueError):
+        return ""
+
+
+def _validate_job_resume_path(
+    raw_path: str,
+    profile_store: ProfileStore,
+    bridge: CareerOpsBridge,
+) -> str:
+    candidate = Path(raw_path)
+    if ".." in candidate.parts:
+        raise HTTPException(status_code=400, detail="Invalid resume_path: path traversal disallowed.")
+
+    if not candidate.is_absolute():
+        try:
+            return str(profile_store.resolve_resume_path(raw_path))
+        except (FileNotFoundError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    resolved = candidate.resolve()
+    allowed_roots = (
+        profile_store.resumes_dir.resolve(),
+        (bridge.settings.career_ops_dir / "output").resolve(),
+    )
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        raise HTTPException(
+            status_code=400,
+            detail="resume_path must reside inside resumes_dir or career-ops output directory.",
+        )
+    if not resolved.is_file():
+        raise HTTPException(status_code=400, detail=f"Resume PDF not found: {resolved}")
+    return str(resolved)
+
+
+@router.get("")
+def list_jobs(
+    request: Request,
+    status: str | None = Query(default=None),
+) -> list[dict[str, Any]]:
+    """List tracked jobs, optionally filtered by JobStatus."""
+    db_session_factory = request.app.state.db_session_factory
+    stmt = select(Job)
+    if status:
+        try:
+            validated_status = JobStatus(status)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid job status: {status}") from exc
+        stmt = stmt.where(Job.status == validated_status.value)
+
+    stmt = stmt.order_by(
+        Job.fit_score.desc().nullslast(),
+        Job.updated_at.desc(),
+        Job.id.desc(),
+    )
+    with db_session_factory() as session:
+        jobs = list(session.scalars(stmt).all())
+    return [serialize_job(job) for job in jobs]
+
+
+@router.post("/stage-url")
+async def stage_url(request: Request, payload: StageUrlRequest) -> dict[str, Any]:
+    """Canonicalize URL, deduplicate against SQLite, and evaluate via Gatekeeper."""
+    db_session_factory = request.app.state.db_session_factory
+    gatekeeper: Gatekeeper = request.app.state.gatekeeper
+
+    try:
+        try:
+            canonical_url = await unwrap_and_canonicalize(payload.url)
+        except httpx.HTTPError:
+            canonical_url = _canonicalize_url(payload.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    with db_session_factory() as session:
+        existing = session.scalar(select(Job).where(Job.url == canonical_url))
+        if existing is not None:
+            return serialize_job(existing, deduplicated=True)
+
+    jd_text = (payload.jd_text or "").strip()
+    if not jd_text:
+        jd_text = await _best_effort_fetch_jd(canonical_url)
+
+    parsed_host = (urlparse(canonical_url).hostname or "company").split(".")[0]
+    company = (payload.company or parsed_host.title()).strip() or "Unknown"
+    title = (payload.title or "Engineering Intern / Co-op").strip()
+
+    result = await gatekeeper.evaluate(
+        job_title=title,
+        company=company,
+        jd_text=jd_text,
+    )
+
+    with db_session_factory() as session:
+        # Re-check in case of concurrent insert while Gatekeeper ran
+        existing = session.scalar(select(Job).where(Job.url == canonical_url))
+        if existing is not None:
+            return serialize_job(existing, deduplicated=True)
+
+        job = Job(
+            url=canonical_url,
+            title=title,
+            company=company,
+            location=(payload.location or "").strip() or None,
+            source=payload.source,
+            ats_type=detect_ats(canonical_url),
+            description=jd_text or None,
+            status=JobStatus.SCOUTED.value,
+        )
+        apply_gatekeeper_result(job, result)
+        if payload.promote_to_ready and job.status == JobStatus.SCOUTED.value:
+            job.transition_to(JobStatus.READY_FOR_REVIEW)
+
+        session.add(job)
+        session.commit()
+        session.refresh(job)
+        return serialize_job(job, deduplicated=False)
+
+
+@router.get("/{job_id}")
+def get_job(request: Request, job_id: int) -> dict[str, Any]:
+    """Fetch a single job by ID."""
+    db_session_factory = request.app.state.db_session_factory
+    with db_session_factory() as session:
+        job = session.get(Job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+        return serialize_job(job)
+
+
+@router.patch("/{job_id}")
+def update_job(
+    request: Request,
+    job_id: int,
+    payload: JobUpdateRequest,
+) -> dict[str, Any]:
+    """Update drafted answers, Kanban status (enforcing state machine), notes, or resume."""
+    db_session_factory = request.app.state.db_session_factory
+    profile_store: ProfileStore = request.app.state.profile_store
+    bridge: CareerOpsBridge = request.app.state.career_ops_bridge
+
+    with db_session_factory() as session:
+        job = session.get(Job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+
+        if payload.status is not None and payload.status.value != job.status:
+            try:
+                job.transition_to(payload.status)
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        if payload.drafted_answers is not None:
+            job.drafted_answers_json = json.dumps(payload.drafted_answers)
+        if payload.resume_path is not None:
+            job.resume_path = (
+                _validate_job_resume_path(payload.resume_path, profile_store, bridge)
+                if payload.resume_path.strip()
+                else None
+            )
+        if payload.notes is not None:
+            job.notes = payload.notes
+        if payload.title is not None:
+            job.title = payload.title.strip() or job.title
+        if payload.company is not None:
+            job.company = payload.company.strip() or job.company
+        if payload.location is not None:
+            job.location = payload.location.strip() or None
+
+        session.commit()
+        session.refresh(job)
+        return serialize_job(job)
+
+
+@router.post("/{job_id}/generate-pdf")
+async def generate_tailored_pdf(request: Request, job_id: int) -> dict[str, Any]:
+    """Generate a fact-checked tailored CV PDF via CareerOpsBridge for this job."""
+    db_session_factory = request.app.state.db_session_factory
+    bridge: CareerOpsBridge = request.app.state.career_ops_bridge
+
+    with db_session_factory() as session:
+        job = session.get(Job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+        company = job.company
+        jd_text = job.description or ""
+
+    result = await bridge.generate_tailored_pdf(
+        job_id=job_id,
+        company=company,
+        jd_text=jd_text,
+    )
+
+    if result.fact_check_passed:
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is not None:
+                job.resume_path = str(result.pdf_path)
+                session.commit()
+
+    return {
+        "pdf_path": str(result.pdf_path),
+        "used_fallback": result.used_fallback,
+        "fact_check_passed": result.fact_check_passed,
+        "diff_report": result.diff_report,
+    }

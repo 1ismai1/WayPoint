@@ -1,0 +1,260 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.db.models import DaemonState, Job, JobStatus
+from app.services.auto_apply import AutoApplyOrchestrator
+from app.services.gatekeeper import Gatekeeper, GatekeeperResult
+
+if TYPE_CHECKING:
+    from app.services.daemon.scout import ScoutService
+
+logger = logging.getLogger(__name__)
+
+_ACTIVE_BROWSER_STATUSES = (
+    JobStatus.FILLING.value,
+    JobStatus.AWAITING_SUBMIT.value,
+    JobStatus.NEEDS_HUMAN_AUTH.value,
+)
+
+
+def parse_daemon_meta(raw_status_message: str | None) -> tuple[str | None, bool]:
+    """Extract human status message and persisted jobspy_enabled flag from DaemonState."""
+    if not raw_status_message:
+        return None, False
+    stripped = raw_status_message.strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            data = json.loads(stripped)
+            if isinstance(data, dict) and "jobspy_enabled" in data:
+                msg = data.get("message")
+                return (str(msg) if msg is not None else None), bool(data.get("jobspy_enabled"))
+        except json.JSONDecodeError:
+            pass
+    return raw_status_message, False
+
+
+def format_daemon_meta(message: str | None, jobspy_enabled: bool) -> str:
+    """Serialize human status message and jobspy_enabled flag into DaemonState.status_message."""
+    payload = {"message": message, "jobspy_enabled": bool(jobspy_enabled)}
+    encoded = json.dumps(payload, separators=(",", ":"))
+    if len(encoded) > 512 and message:
+        trim_len = max(0, len(message) - (len(encoded) - 512) - 3)
+        payload["message"] = f"{message[:trim_len]}..."
+        encoded = json.dumps(payload, separators=(",", ":"))
+    return encoded
+
+
+def ensure_daemon_state(session: Session) -> DaemonState:
+    """Fetch or create the singleton DaemonState(id=1) row."""
+    state = session.get(DaemonState, 1)
+    if state is None:
+        state = DaemonState(
+            id=1,
+            enabled=False,
+            mode="afk",
+            status_message=format_daemon_meta("Idle", False),
+        )
+        session.add(state)
+        session.commit()
+        session.refresh(state)
+    return state
+
+
+def apply_gatekeeper_result(job: Job, result: GatekeeperResult) -> None:
+    """Persist Gatekeeper evaluation payload onto Job and transition its lifecycle status."""
+    job.fit_score = result.fit_score
+    job.career_ops_tier = result.career_ops_tier
+    job.dealbreaker_reason = result.reject_reason
+    job.fit_analysis_json = json.dumps(
+        {
+            "term_months": result.term_months,
+            "term_unknown": result.term_unknown,
+            "reject_reason": result.reject_reason,
+            "rubric": result.rubric,
+            "matched_keywords": result.matched_keywords,
+            "missing_keywords": result.missing_keywords,
+        }
+    )
+    job.drafted_answers_json = json.dumps(result.drafted_answers)
+
+    if result.decision == "REJECTED":
+        job.transition_to(JobStatus.REJECTED)
+    elif result.decision == "READY_FOR_REVIEW":
+        job.transition_to(JobStatus.READY_FOR_REVIEW)
+    else:
+        job.updated_at = datetime.now(timezone.utc)
+
+
+class AutopilotWorker:
+    """VRAM-batched autopilot worker: all Qwen4 evaluations finish before any 8B browser session."""
+
+    def __init__(
+        self,
+        db_session_factory: sessionmaker,
+        gatekeeper: Gatekeeper,
+        orchestrator: AutoApplyOrchestrator,
+    ) -> None:
+        self.db_session_factory = db_session_factory
+        self.gatekeeper = gatekeeper
+        self.orchestrator = orchestrator
+
+    async def _run_qwen4_scoring_batch(self) -> dict[str, int]:
+        """Phase 1: Evaluate all un-scored SCOUTED jobs via Qwen4 Gatekeeper."""
+        with self.db_session_factory() as session:
+            pending_jobs = list(
+                session.scalars(
+                    select(Job)
+                    .where(
+                        Job.status == JobStatus.SCOUTED.value,
+                        Job.fit_score.is_(None),
+                    )
+                    .order_by(Job.id.asc())
+                ).all()
+            )
+            batch_items = [
+                (j.id, j.title, j.company, j.description or "") for j in pending_jobs
+            ]
+
+        counters = {
+            "evaluated": 0,
+            "promoted": 0,
+            "rejected": 0,
+            "kept_scouted": 0,
+            "errors": 0,
+        }
+
+        for job_id, title, company, description in batch_items:
+            try:
+                result = await self.gatekeeper.evaluate(
+                    job_title=title,
+                    company=company,
+                    jd_text=description,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Gatekeeper evaluation failed for job %s: %s", job_id, exc)
+                counters["errors"] += 1
+                continue
+
+            with self.db_session_factory() as session:
+                job = session.get(Job, job_id)
+                if job is None or job.status != JobStatus.SCOUTED.value:
+                    continue
+                apply_gatekeeper_result(job, result)
+                session.commit()
+
+            counters["evaluated"] += 1
+            if result.decision == "READY_FOR_REVIEW":
+                counters["promoted"] += 1
+            elif result.decision == "REJECTED":
+                counters["rejected"] += 1
+            else:
+                counters["kept_scouted"] += 1
+
+        return counters
+
+    def _select_next_dispatch_job_id(self) -> int | None:
+        with self.db_session_factory() as session:
+            active = session.scalar(
+                select(Job.id).where(Job.status.in_(_ACTIVE_BROWSER_STATUSES)).limit(1)
+            )
+            if active is not None:
+                return None
+
+            candidate = session.scalar(
+                select(Job)
+                .where(Job.status == JobStatus.READY_FOR_REVIEW.value)
+                .order_by(
+                    Job.fit_score.desc().nullslast(),
+                    Job.created_at.asc(),
+                    Job.id.asc(),
+                )
+                .limit(1)
+            )
+            return candidate.id if candidate is not None else None
+
+    def _set_current_job_id(self, job_id: int | None) -> None:
+        with self.db_session_factory() as session:
+            state = ensure_daemon_state(session)
+            state.current_job_id = job_id
+            session.commit()
+
+    async def run_batch_and_dispatch(self, live_mode: bool | None = None) -> dict[str, Any]:
+        """Run Phase 1 (all Qwen4 Gatekeeper evaluations), then Phase 2 (1 live fill if enabled)."""
+        if live_mode is None:
+            with self.db_session_factory() as session:
+                state = ensure_daemon_state(session)
+                resolved_live = state.mode == "live"
+        else:
+            resolved_live = live_mode
+
+        # Phase 1: Complete ALL Qwen4 scoring & answer drafting BEFORE any browser session
+        counters = await self._run_qwen4_scoring_batch()
+
+        dispatched_job_id: int | None = None
+        dispatch_status: str | None = None
+
+        # Phase 2: Dispatch at most one browser session in Live mode when idle
+        if resolved_live:
+            next_job_id = self._select_next_dispatch_job_id()
+            if next_job_id is not None:
+                dispatched_job_id = next_job_id
+                self._set_current_job_id(next_job_id)
+                try:
+                    final_status = await self.orchestrator.run_job(
+                        next_job_id,
+                        self.db_session_factory,
+                    )
+                    dispatch_status = final_status.value
+                finally:
+                    self._set_current_job_id(None)
+
+        return {
+            **counters,
+            "live_mode": resolved_live,
+            "dispatched_job_id": dispatched_job_id,
+            "dispatch_status": dispatch_status,
+        }
+
+
+async def run_autopilot_cycle(
+    *,
+    db_session_factory: sessionmaker,
+    scout_service: ScoutService,
+    worker: AutopilotWorker,
+    autopilot_lock: asyncio.Lock,
+    require_enabled: bool = False,
+) -> dict[str, Any] | None:
+    """Execute one serialized Scout -> VRAM-batched Worker cycle and persist DaemonState."""
+    async with autopilot_lock:
+        with db_session_factory() as session:
+            state = ensure_daemon_state(session)
+            if require_enabled and not state.enabled:
+                return None
+            _, jobspy_enabled = parse_daemon_meta(state.status_message)
+            live_mode = state.mode == "live"
+
+        scout_summary = await scout_service.run_cycle(enable_jobspy=jobspy_enabled)
+        batch_summary = await worker.run_batch_and_dispatch(live_mode=live_mode)
+
+        with db_session_factory() as session:
+            state = ensure_daemon_state(session)
+            _, persisted_jobspy = parse_daemon_meta(state.status_message)
+            state.last_scout_at = datetime.now(timezone.utc)
+            state.status_message = format_daemon_meta(
+                f"Scouted {scout_summary.inserted} new, evaluated {batch_summary.get('evaluated', 0)}",
+                persisted_jobspy,
+            )
+            session.commit()
+
+        return {
+            "scout": scout_summary.model_dump(),
+            "worker": batch_summary,
+        }

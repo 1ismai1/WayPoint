@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import sessionmaker
+
+from app.api import auto_apply_router, daemon_router, jobs_router, profile_router
+from app.config import Settings
+from app.config import settings as default_settings
+from app.db.session import init_db
+from app.services.auto_apply import (
+    AutoApplyOrchestrator,
+    BrowserManager,
+    Tier1PlaywrightFiller,
+    Tier2BrowserUseRunner,
+)
+from app.services.career_ops_bridge import CareerOpsBridge
+from app.services.credential_store import CredentialStore
+from app.services.daemon import (
+    AutopilotWorker,
+    ScoutService,
+    ensure_daemon_state,
+    run_autopilot_cycle,
+)
+from app.services.gatekeeper import Gatekeeper
+from app.services.llm_client import OllamaClient
+from app.services.memory_store import MemoryStore
+from app.services.profile_store import ProfileStore
+
+logger = logging.getLogger(__name__)
+
+
+def _wire_session_factory(app: FastAPI, session_factory: sessionmaker) -> None:
+    app.state.db_session_factory = session_factory
+    app.state.memory_store._session_factory = session_factory
+    app.state.scout_service.db_session_factory = session_factory
+    app.state.worker.db_session_factory = session_factory
+
+
+def create_app(
+    *,
+    settings: Settings | None = None,
+    db_session_factory: sessionmaker | None = None,
+    gatekeeper: Gatekeeper | None = None,
+    orchestrator: AutoApplyOrchestrator | None = None,
+    career_ops_bridge: CareerOpsBridge | None = None,
+    profile_store: ProfileStore | None = None,
+    memory_store: MemoryStore | None = None,
+    credential_store: CredentialStore | None = None,
+    scout_service: ScoutService | None = None,
+    worker: AutopilotWorker | None = None,
+    start_scheduler: bool = True,
+    defer_db_init: bool = False,
+) -> FastAPI:
+    """Build and wire the WayPoint Auto Applier FastAPI application."""
+    resolved_settings = settings or default_settings
+
+    resolved_session_factory = db_session_factory
+    if resolved_session_factory is None and not defer_db_init:
+        resolved_session_factory = init_db(resolved_settings.sqlite_path)
+
+    resolved_profile_store = profile_store or ProfileStore(
+        resumes_dir=resolved_settings.resumes_dir
+    )
+    resolved_memory_store = memory_store or MemoryStore(
+        resolved_session_factory  # type: ignore[arg-type]
+    )
+    resolved_credential_store = credential_store or CredentialStore()
+    llm_client = OllamaClient(settings=resolved_settings)
+
+    resolved_gatekeeper = gatekeeper or Gatekeeper(
+        llm_client=llm_client,
+        profile_store=resolved_profile_store,
+        threshold=resolved_settings.fit_score_threshold,
+    )
+    resolved_bridge = career_ops_bridge or CareerOpsBridge(
+        settings=resolved_settings,
+        llm_client=llm_client,
+        profile_store=resolved_profile_store,
+    )
+
+    if orchestrator is None:
+        browser_manager = BrowserManager(cdp_port=resolved_settings.cdp_port)
+        tier1_filler = Tier1PlaywrightFiller(
+            credential_store=resolved_credential_store,
+            memory_store=resolved_memory_store,
+        )
+        tier2_runner = Tier2BrowserUseRunner(settings=resolved_settings)
+        resolved_orchestrator = AutoApplyOrchestrator(
+            browser_manager=browser_manager,
+            tier1_filler=tier1_filler,
+            tier2_runner=tier2_runner,
+            profile_store=resolved_profile_store,
+            memory_store=resolved_memory_store,
+            credential_store=resolved_credential_store,
+        )
+    else:
+        resolved_orchestrator = orchestrator
+
+    resolved_scout = scout_service or ScoutService(
+        db_session_factory=resolved_session_factory,  # type: ignore[arg-type]
+        career_ops_bridge=resolved_bridge,
+    )
+    resolved_worker = worker or AutopilotWorker(
+        db_session_factory=resolved_session_factory,  # type: ignore[arg-type]
+        gatekeeper=resolved_gatekeeper,
+        orchestrator=resolved_orchestrator,
+    )
+
+    autopilot_lock = asyncio.Lock()
+    scheduler = AsyncIOScheduler()
+
+    async def _scheduled_autopilot_tick() -> None:
+        session_factory = app.state.db_session_factory
+        if session_factory is None:
+            return
+        await run_autopilot_cycle(
+            db_session_factory=session_factory,
+            scout_service=app.state.scout_service,
+            worker=app.state.worker,
+            autopilot_lock=autopilot_lock,
+            require_enabled=True,
+        )
+
+    scheduler.add_job(
+        _scheduled_autopilot_tick,
+        trigger="interval",
+        minutes=45,
+        jitter=600,
+        misfire_grace_time=300,
+        id="autopilot_scout_cycle",
+        replace_existing=True,
+        coalesce=True,
+        max_instances=1,
+    )
+
+    @asynccontextmanager
+    async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
+        if fastapi_app.state.db_session_factory is None:
+            _wire_session_factory(
+                fastapi_app,
+                init_db(resolved_settings.sqlite_path),
+            )
+
+        with fastapi_app.state.db_session_factory() as session:
+            ensure_daemon_state(session)
+
+        if start_scheduler and not scheduler.running:
+            scheduler.start()
+
+        try:
+            yield
+        finally:
+            if scheduler.running:
+                scheduler.shutdown(wait=False)
+            try:
+                await resolved_orchestrator.browser_manager.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("BrowserManager close on shutdown skipped: %s", exc)
+
+            sf = fastapi_app.state.db_session_factory
+            if sf is not None:
+                bind = sf.kw.get("bind")
+                if bind is not None:
+                    bind.dispose()
+
+    app = FastAPI(
+        title="WayPoint AI Auto Applier",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+        ],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    app.state.settings = resolved_settings
+    app.state.db_session_factory = resolved_session_factory
+    app.state.gatekeeper = resolved_gatekeeper
+    app.state.orchestrator = resolved_orchestrator
+    app.state.career_ops_bridge = resolved_bridge
+    app.state.profile_store = resolved_profile_store
+    app.state.memory_store = resolved_memory_store
+    app.state.credential_store = resolved_credential_store
+    app.state.scout_service = resolved_scout
+    app.state.worker = resolved_worker
+    app.state.scheduler = scheduler
+    app.state.autopilot_lock = autopilot_lock
+
+    @app.get("/api/health")
+    def healthcheck() -> dict[str, str]:
+        return {"status": "ok"}
+
+    app.include_router(jobs_router)
+    app.include_router(auto_apply_router)
+    app.include_router(profile_router)
+    app.include_router(daemon_router)
+
+    return app
+
+
+app = create_app(defer_db_init=True)

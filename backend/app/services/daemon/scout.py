@@ -1,0 +1,322 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+import jobspy
+import pandas as pd
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
+
+from app.db.models import DaemonState, Job, JobStatus
+from app.services.ats_detector import detect_ats
+from app.services.career_ops_bridge import CareerOpsBridge
+from app.services.url_utils import _canonicalize_url, unwrap_and_canonicalize
+
+logger = logging.getLogger(__name__)
+
+
+class ScoutSummary(BaseModel):
+    """Summary counters and non-fatal errors from one autopilot scout cycle."""
+
+    discovered: int = 0
+    inserted: int = 0
+    duplicates: int = 0
+    errors: list[str] = Field(default_factory=list)
+
+
+@dataclass(slots=True)
+class _RawPosting:
+    title: str
+    company: str
+    url: str
+    location: str = ""
+    source: str = "scout"
+    description: str | None = None
+
+
+def _load_boards_config(career_ops_dir: Path) -> dict[str, list[str]]:
+    boards_file = career_ops_dir / "boards.json"
+    if not boards_file.is_file():
+        return {}
+    try:
+        raw = json.loads(boards_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        key: [str(item).strip() for item in val if str(item).strip()]
+        for key, val in raw.items()
+        if isinstance(val, list)
+    }
+
+
+def _safe_text(value: Any) -> str:
+    if value is None:
+        return ""
+    try:
+        if pd.isna(value):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    return str(value).strip()
+
+
+class ScoutService:
+    """Polls career-ops, direct ATS JSON endpoints, and opt-in JobSpy into SQLite."""
+
+    def __init__(
+        self,
+        db_session_factory: sessionmaker,
+        career_ops_bridge: CareerOpsBridge,
+        *,
+        greenhouse_boards: Sequence[str] | None = None,
+        lever_companies: Sequence[str] | None = None,
+        ashby_companies: Sequence[str] | None = None,
+        http_client_factory: Callable[[], httpx.AsyncClient] | None = None,
+        jobspy_runner: Callable[..., Any] | None = None,
+    ) -> None:
+        self.db_session_factory = db_session_factory
+        self.career_ops_bridge = career_ops_bridge
+
+        boards_cfg = _load_boards_config(career_ops_bridge.settings.career_ops_dir)
+        self.greenhouse_boards = list(
+            greenhouse_boards if greenhouse_boards is not None else boards_cfg.get("greenhouse", [])
+        )
+        self.lever_companies = list(
+            lever_companies if lever_companies is not None else boards_cfg.get("lever", [])
+        )
+        self.ashby_companies = list(
+            ashby_companies if ashby_companies is not None else boards_cfg.get("ashby", [])
+        )
+        self._http_client_factory = http_client_factory or (
+            lambda: httpx.AsyncClient(timeout=10.0)
+        )
+        self._jobspy_runner = jobspy_runner or jobspy.scrape_jobs
+
+    async def _fetch_greenhouse_board(
+        self, client: httpx.AsyncClient, board: str
+    ) -> list[_RawPosting]:
+        url = f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true"
+        resp = await client.get(url)
+        resp.raise_for_status()
+        payload = resp.json()
+        postings: list[_RawPosting] = []
+        for item in payload.get("jobs") or []:
+            if not isinstance(item, dict):
+                continue
+            job_url = str(item.get("absolute_url") or "").strip()
+            if not job_url:
+                continue
+            loc = item.get("location")
+            location = str(loc.get("name") or "").strip() if isinstance(loc, dict) else ""
+            postings.append(
+                _RawPosting(
+                    title=str(item.get("title") or "Firmware / Hardware Intern").strip(),
+                    company=board.replace("-", " ").title(),
+                    url=job_url,
+                    location=location,
+                    source="greenhouse_api",
+                    description=str(item.get("content") or "").strip() or None,
+                )
+            )
+        return postings
+
+    async def _fetch_lever_company(
+        self, client: httpx.AsyncClient, company: str
+    ) -> list[_RawPosting]:
+        url = f"https://api.lever.co/v0/postings/{company}?mode=json"
+        resp = await client.get(url)
+        resp.raise_for_status()
+        payload = resp.json()
+        if not isinstance(payload, list):
+            return []
+        postings: list[_RawPosting] = []
+        for item in payload:
+            if not isinstance(item, dict):
+                continue
+            job_url = str(item.get("hostedUrl") or "").strip()
+            if not job_url:
+                continue
+            cats = item.get("categories")
+            location = str(cats.get("location") or "").strip() if isinstance(cats, dict) else ""
+            postings.append(
+                _RawPosting(
+                    title=str(item.get("text") or "Firmware / Hardware Intern").strip(),
+                    company=company.replace("-", " ").title(),
+                    url=job_url,
+                    location=location,
+                    source="lever_api",
+                    description=str(item.get("descriptionPlain") or "").strip() or None,
+                )
+            )
+        return postings
+
+    async def _fetch_ashby_company(
+        self, client: httpx.AsyncClient, company: str
+    ) -> list[_RawPosting]:
+        url = f"https://api.ashbyhq.com/posting-api/job-board/{company}"
+        resp = await client.get(url)
+        resp.raise_for_status()
+        payload = resp.json()
+        postings: list[_RawPosting] = []
+        for item in payload.get("jobs") or []:
+            if not isinstance(item, dict):
+                continue
+            job_url = str(item.get("jobUrl") or "").strip()
+            if not job_url:
+                continue
+            postings.append(
+                _RawPosting(
+                    title=str(item.get("title") or "Firmware / Hardware Intern").strip(),
+                    company=company.replace("-", " ").title(),
+                    url=job_url,
+                    location=str(item.get("location") or "").strip(),
+                    source="ashby_api",
+                    description=str(item.get("descriptionPlain") or "").strip() or None,
+                )
+            )
+        return postings
+
+    async def _poll_direct_ats_endpoints(self, errors: list[str]) -> list[_RawPosting]:
+        if not (self.greenhouse_boards or self.lever_companies or self.ashby_companies):
+            return []
+
+        collected: list[_RawPosting] = []
+        async with self._http_client_factory() as client:
+            for board in self.greenhouse_boards:
+                try:
+                    collected.extend(await self._fetch_greenhouse_board(client, board))
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"greenhouse[{board}]: {exc}")
+
+            for company in self.lever_companies:
+                try:
+                    collected.extend(await self._fetch_lever_company(client, company))
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"lever[{company}]: {exc}")
+
+            for company in self.ashby_companies:
+                try:
+                    collected.extend(await self._fetch_ashby_company(client, company))
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"ashby[{company}]: {exc}")
+
+        return collected
+
+    async def _poll_jobspy(self, errors: list[str]) -> list[_RawPosting]:
+        try:
+            df = await asyncio.to_thread(
+                self._jobspy_runner,
+                site_name=["indeed", "linkedin"],
+                search_term="firmware embedded hardware intern co-op",
+                location="Canada",
+                results_wanted=15,
+                hours_old=48,
+                verbose=0,
+            )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"jobspy: {exc}")
+            return []
+
+        if df is None or getattr(df, "empty", True):
+            return []
+
+        postings: list[_RawPosting] = []
+        for row in df.to_dict(orient="records"):
+            job_url = _safe_text(row.get("job_url") or row.get("job_url_direct"))
+            if not job_url:
+                continue
+            postings.append(
+                _RawPosting(
+                    title=_safe_text(row.get("title")) or "Engineering Intern",
+                    company=_safe_text(row.get("company")) or "Unknown",
+                    url=job_url,
+                    location=_safe_text(row.get("location")),
+                    source=f"jobspy:{_safe_text(row.get('site')) or 'board'}",
+                    description=_safe_text(row.get("description")) or None,
+                )
+            )
+        return postings
+
+    async def _canonicalize_posting_url(self, raw_url: str) -> str:
+        try:
+            return await unwrap_and_canonicalize(raw_url)
+        except httpx.HTTPError:
+            return _canonicalize_url(raw_url)
+
+    async def run_cycle(self, enable_jobspy: bool = False) -> ScoutSummary:
+        """Run one discovery cycle across career-ops, direct ATS APIs, and opt-in JobSpy."""
+        summary = ScoutSummary()
+        raw_postings: list[_RawPosting] = []
+
+        try:
+            scanned = await self.career_ops_bridge.run_scan()
+            for item in scanned:
+                raw_postings.append(
+                    _RawPosting(
+                        title=item.title or "Engineering Intern",
+                        company=item.company or "Unknown",
+                        url=item.url,
+                        location=item.location,
+                        source=item.source or "career-ops",
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001
+            summary.errors.append(f"career-ops: {exc}")
+
+        raw_postings.extend(await self._poll_direct_ats_endpoints(summary.errors))
+
+        if enable_jobspy:
+            raw_postings.extend(await self._poll_jobspy(summary.errors))
+
+        summary.discovered = len(raw_postings)
+
+        canonicalized: list[tuple[str, _RawPosting]] = []
+        for item in raw_postings:
+            try:
+                canon = await self._canonicalize_posting_url(item.url)
+                canonicalized.append((canon, item))
+            except Exception as exc:  # noqa: BLE001
+                summary.errors.append(f"url[{item.url}]: {exc}")
+
+        seen_in_batch: set[str] = set()
+        with self.db_session_factory() as session:
+            existing_urls = set(session.scalars(select(Job.url)).all())
+
+            for canon_url, item in canonicalized:
+                if canon_url in seen_in_batch or canon_url in existing_urls:
+                    summary.duplicates += 1
+                    continue
+
+                seen_in_batch.add(canon_url)
+                existing_urls.add(canon_url)
+                session.add(
+                    Job(
+                        url=canon_url,
+                        title=item.title or "Engineering Intern",
+                        company=item.company or "Unknown",
+                        location=item.location or None,
+                        source=item.source,
+                        ats_type=detect_ats(canon_url),
+                        description=item.description,
+                        status=JobStatus.SCOUTED.value,
+                    )
+                )
+                summary.inserted += 1
+
+            daemon_state = session.get(DaemonState, 1)
+            if daemon_state is not None:
+                daemon_state.last_scout_at = datetime.now(timezone.utc)
+            session.commit()
+
+        return summary
