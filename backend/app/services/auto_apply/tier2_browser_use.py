@@ -439,7 +439,9 @@ class Tier2BrowserUseRunner:
             "1. Never click any final submission button (Submit, Submit Application, Apply Now, Send Application, Confirm Submission, Complete Application, or the final Review Next button).\n"
             "2. Stop once all remaining fields are filled or when the Review step is reached.\n"
             "3. Never attempt to solve or bypass CAPTCHA, OTP, MFA, or login gates.\n"
-            "4. Use only the sanitized candidate context, learned answers, and drafted answers below.\n\n"
+            "4. Use only the sanitized candidate context, learned answers, and drafted answers below.\n"
+            "5. Call the python tool (not finish_from_repl) to run js(...) that sets each remaining field's DOM .value "
+            "(matching by id/name/label) and dispatches input and change events, verify the DOM value with js(...), and only then call finish.\n\n"
             f"Remaining fields:\n{json.dumps(safe_fields, indent=2)}\n\n"
             f"Candidate profile context:\n{json.dumps(safe_profile, indent=2)}\n\n"
             f"Learned answers:\n{json.dumps(safe_learned, indent=2)}\n\n"
@@ -468,6 +470,7 @@ class Tier2BrowserUseRunner:
             base_url=f"{self.settings.ollama_base_url}/v1",
             api_key="ollama",
             temperature=0.0,
+            reasoning_effort="none",
         )
         browser = Browser(cdp_url=cdp_url, keep_alive=True)
         controller = self.build_guarded_controller()

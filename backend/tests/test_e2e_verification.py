@@ -571,29 +571,7 @@ async def test_live_local_two_tier_cdp_fill_and_submit_blocker(
         memory_store=memory_store,
         credential_store=credential_store,
     )
-
-    from browser_use import ChatOpenAI as OrigChatOpenAI
-
-    class _FastChatOpenAI(OrigChatOpenAI):
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            kwargs.setdefault("reasoning_effort", "none")
-            super().__init__(*args, **kwargs)
-
-    monkeypatch.setattr("app.services.auto_apply.tier2_browser_use.ChatOpenAI", _FastChatOpenAI)
-
     tier2_runner = Tier2BrowserUseRunner(settings=settings)
-    orig_build_prompt = tier2_runner.build_task_prompt
-
-    def _build_repl_prompt(*args: Any, **kwargs: Any) -> str:
-        base_prompt = orig_build_prompt(*args, **kwargs)
-        return (
-            f"{base_prompt}\n"
-            "Execution note: Call the python tool (not finish_from_repl) to run js(...) that sets each "
-            "remaining field's DOM .value (e.g. textarea#custom_motivation) and dispatches input/change events, "
-            "verify the DOM value with js(...), and only then call finish. Never click any Submit button."
-        )
-
-    monkeypatch.setattr(tier2_runner, "build_task_prompt", _build_repl_prompt)
     orchestrator = AutoApplyOrchestrator(
         browser_manager=browser_manager,
         tier1_filler=tier1_filler,
