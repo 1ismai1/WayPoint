@@ -30,22 +30,23 @@ ollama list
 
 ### 2. Configure `career-ops/` and Candidate Profile
 
-`career-ops/` and private candidate files (`backend/.env`, `profile.local.json`, `*.db`, `resumes/*.pdf`) are git-ignored. Seed templates live in `backend/app/data/`.
+`career-ops/` and private candidate files (`backend/.env`, `backend/app/data/profile.local.json`, `*.db`, `resumes/*.pdf`) are git-ignored. Seed templates live in `backend/app/data/`.
 
 ```powershell
 # Copy seed files into git-ignored career-ops/ (clone/place career-ops at c:\WayPoint\career-ops first)
+New-Item -ItemType Directory -Force -Path career-ops\config | Out-Null
 Copy-Item backend\app\data\career_ops_seed\cv.md career-ops\cv.md
 Copy-Item backend\app\data\career_ops_seed\portals.yml career-ops\portals.yml
-Copy-Item backend\app\data\career_ops_seed\profile.yml career-ops\profile.yml
+Copy-Item backend\app\data\career_ops_seed\profile.yml career-ops\config\profile.yml
 
 # Create local candidate profile and backend .env
-Copy-Item backend\app\data\profile.example.json profile.local.json
+Copy-Item backend\app\data\profile.example.json backend\app\data\profile.local.json
 Copy-Item backend\.env.example backend\.env
 ```
 
 > **Path note:** `backend/.env.example` uses CWD-relative paths (`./auto_applier.db`, `../resumes`, `../career-ops`) intended for launching `uvicorn` from `c:\WayPoint\backend`. If you launch from the repo root, use absolute paths or omit those overrides so `backend/app/config.py` resolves `BACKEND_DIR` / `REPO_ROOT` defaults automatically.
 
-Place your base resume PDF inside `resumes/` (matching `default_resume_filename` in `profile.local.json`).
+Place your base resume PDF inside `resumes/` (matching `default_resume_filename` in `backend/app/data/profile.local.json`).
 
 ### 3. Install & Start the Backend (`:8000`)
 
