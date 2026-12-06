@@ -7,7 +7,6 @@ from app.services.daemon.worker import (
     format_daemon_meta,
     parse_daemon_meta,
     run_autopilot_cycle,
-    run_scoring_chunk,
 )
 
 __all__ = [
@@ -20,5 +19,4 @@ __all__ = [
     "format_daemon_meta",
     "parse_daemon_meta",
     "run_autopilot_cycle",
-    "run_scoring_chunk",
 ]

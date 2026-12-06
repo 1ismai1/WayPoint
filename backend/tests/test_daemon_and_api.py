@@ -600,10 +600,9 @@ def test_daemon_status_toggle_scan_now_and_scheduler_config(
 
     with TestClient(app) as client:
         # Verify APScheduler 45m + jitter=600 + misfire_grace_time=300
-        jobs = {j.id: j for j in app.state.scheduler.get_jobs()}
-        assert set(jobs) == {"autopilot_scout_cycle", "background_scoring"}
-        assert jobs["background_scoring"].trigger.interval == timedelta(seconds=30)
-        scout_job = jobs["autopilot_scout_cycle"]
+        jobs = app.state.scheduler.get_jobs()
+        assert len(jobs) == 1
+        scout_job = jobs[0]
         assert scout_job.trigger.interval == timedelta(minutes=45)
         assert scout_job.trigger.jitter == 600
         assert scout_job.misfire_grace_time == 300

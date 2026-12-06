@@ -394,12 +394,9 @@ def test_startup_rejects_jobs_scored_by_older_rules(tmp_path, monkeypatch) -> No
 
 
 @pytest.mark.asyncio
-async def test_background_scoring_chunk_scores_hand_promoted_jobs_first(tmp_path, monkeypatch) -> None:
-    import asyncio
-    from types import SimpleNamespace
-
+async def test_scan_scores_hand_promoted_and_carried_over_jobs(tmp_path, monkeypatch) -> None:
     from app.services.daemon import worker as worker_mod
-    from app.services.daemon.worker import AutopilotWorker, count_unscored_jobs, run_scoring_chunk
+    from app.services.daemon.worker import AutopilotWorker, count_unscored_jobs
     from app.services.gatekeeper import GatekeeperResult
 
     deps = _build_test_deps(tmp_path, monkeypatch)
@@ -421,17 +418,13 @@ async def test_background_scoring_chunk_scores_hand_promoted_jobs_first(tmp_path
     gatekeeper.evaluate.return_value = GatekeeperResult(
         decision="SCOUTED", term_months="4", term_unknown=False, fit_score=60, career_ops_tier=3)
     w = AutopilotWorker(db_session_factory=sf, gatekeeper=gatekeeper, orchestrator=deps["orchestrator"])
-    state = SimpleNamespace(scoring_chunk_running=False)
-    lock = asyncio.Lock()
 
     assert count_unscored_jobs(sf) == 2
-    await run_scoring_chunk(worker=w, autopilot_lock=lock, app_state=state, chunk_size=1)
+    counters = await w.run_batch_and_dispatch(live_mode=False)
+    assert counters["evaluated"] == 2
+    # Hand-promoted job is scored first and keeps its column.
+    assert gatekeeper.evaluate.call_args_list[0].kwargs["job_title"] == "Hardware Intern"
     with sf() as session:
         b = session.query(Job).filter_by(company="B").one()
         assert b.fit_score == 60 and b.status == JobStatus.READY_FOR_REVIEW.value
-    assert count_unscored_jobs(sf) == 1
-
-    # Busy lock (a scan or a browser fill): the chunk skips instead of waiting.
-    async with lock:
-        assert await run_scoring_chunk(worker=w, autopilot_lock=lock, app_state=state) is None
-    assert count_unscored_jobs(sf) == 1
+    assert count_unscored_jobs(sf) == 0

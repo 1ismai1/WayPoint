@@ -287,25 +287,6 @@ def count_unscored_jobs(db_session_factory: sessionmaker) -> int:
         )
 
 
-async def run_scoring_chunk(
-    *, worker: AutopilotWorker, autopilot_lock: asyncio.Lock, app_state: Any, chunk_size: int = 5
-) -> dict[str, int] | None:
-    """Score a few un-scored jobs between scans so the Kanban fills in without a full cycle.
-
-    Shares the autopilot lock so scoring never overlaps a scan or a browser fill
-    (one model in VRAM at a time). Skips when the lock is busy; the cycle scores
-    everything itself.
-    """
-    if autopilot_lock.locked():
-        return None
-    async with autopilot_lock:
-        app_state.scoring_chunk_running = True
-        try:
-            return await worker._run_qwen4_scoring_batch(limit=chunk_size)
-        finally:
-            app_state.scoring_chunk_running = False
-
-
 async def run_autopilot_cycle(
     *,
     db_session_factory: sessionmaker,

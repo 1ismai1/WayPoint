@@ -39,7 +39,7 @@ export function KanbanView({
         </div>
         <div className="text-xs font-mono text-[#086375]">
           {scoringPending > 0
-            ? `AI scoring in background · ${scoringPending} jobs left`
+            ? `${scoringPending} jobs waiting to be scored on the next scan`
             : "Validates SQLite state machine transitions"}
         </div>
       </div>
