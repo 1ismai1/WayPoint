@@ -25,5 +25,5 @@ dependencies = [
 pythonpath = ["."]
 asyncio_default_fixture_loop_scope = "function"
 markers = [
-    "live_local: tests requiring running Ollama or browser",
+    "live_local: live local Ollama + Chromium CDP end-to-end verification tests",
 ]
