@@ -611,7 +611,7 @@ def test_daemon_status_toggle_scan_now_and_scheduler_config(
         assert status_resp.status_code == 200
         assert status_resp.json()["autopilot_enabled"] is False
         assert status_resp.json()["live_mode"] is False
-        assert status_resp.json()["jobspy_enabled"] is False
+        assert status_resp.json()["jobspy_enabled"] is True  # JobSpy defaults ON
         assert status_resp.json()["scheduler_running"] is True
 
         toggle_resp = client.post(
@@ -724,6 +724,8 @@ async def test_scout_service_deduplicates_and_isolates_jobspy(
         greenhouse_boards=["acme"],
         http_client_factory=lambda: httpx.AsyncClient(transport=transport, timeout=5.0),
         jobspy_runner=fake_jobspy,
+        jobspy_searches=[{"term": "firmware intern", "location": "Canada"}],
+        jobspy_pause_s=0,
     )
 
     # Without JobSpy enabled

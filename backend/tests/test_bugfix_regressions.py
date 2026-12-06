@@ -155,3 +155,48 @@ async def test_start_auto_apply_refuses_needs_human_auth_job(tmp_path, monkeypat
         job_id = job.id
     with pytest.raises(ValueError, match="READY_FOR_REVIEW"):
         await deps["orchestrator"].run_job(job_id, sf)
+
+
+@pytest.mark.asyncio
+async def test_jobspy_runs_every_role_group_in_canada_and_us_and_dedupes(tmp_path, monkeypatch) -> None:
+    import pandas as pd
+
+    from app.services.daemon import ScoutService
+    from app.services.daemon.scout import DEFAULT_JOBSPY_SEARCHES
+
+    deps = _build_test_deps(tmp_path, monkeypatch)
+    bridge = deps["career_ops_bridge"]
+    monkeypatch.setattr(bridge, "run_scan", AsyncMock(return_value=[]))
+    calls: list[dict] = []
+
+    def fake_jobspy(**kwargs):
+        calls.append(kwargs)
+        return pd.DataFrame(
+            [{"job_url": "https://jobs.lever.co/acme/1", "title": "Firmware Intern",
+              "company": "Acme", "location": "Toronto", "description": "4-month", "site": "indeed"}]
+        )
+
+    scout = ScoutService(
+        db_session_factory=deps["session_factory"],
+        career_ops_bridge=bridge,
+        greenhouse_boards=[],
+        lever_companies=[],
+        ashby_companies=[],
+        jobspy_runner=fake_jobspy,
+        jobspy_pause_s=0,
+    )
+    monkeypatch.setattr(scout, "_canonicalize_posting_url", AsyncMock(side_effect=lambda u: u))
+    summary = await scout.run_cycle(enable_jobspy=True)
+
+    assert len(calls) == len(DEFAULT_JOBSPY_SEARCHES) == 6
+    assert {c["country_indeed"] for c in calls} == {"canada", "usa"}
+    assert all(c["fetch_description"] for c in calls)
+    assert any("FPGA" in c["search_term"] for c in calls)
+    assert summary.discovered == 1  # same URL from 6 searches counted once
+    assert summary.inserted == 1
+
+
+def test_jobspy_defaults_on_for_new_installs() -> None:
+    from app.services.daemon.worker import parse_daemon_meta
+
+    assert parse_daemon_meta(None)[1] is True

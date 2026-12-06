@@ -25,10 +25,13 @@ _ACTIVE_BROWSER_STATUSES = (
 )
 
 
+JOBSPY_DEFAULT_ENABLED = True
+
+
 def parse_daemon_meta(raw_status_message: str | None) -> tuple[str | None, bool]:
     """Extract human status message and persisted jobspy_enabled flag from DaemonState."""
     if not raw_status_message:
-        return None, False
+        return None, JOBSPY_DEFAULT_ENABLED
     stripped = raw_status_message.strip()
     if stripped.startswith("{") and stripped.endswith("}"):
         try:
@@ -38,7 +41,7 @@ def parse_daemon_meta(raw_status_message: str | None) -> tuple[str | None, bool]
                 return (str(msg) if msg is not None else None), bool(data.get("jobspy_enabled"))
         except json.JSONDecodeError:
             pass
-    return raw_status_message, False
+    return raw_status_message, JOBSPY_DEFAULT_ENABLED
 
 
 def format_daemon_meta(message: str | None, jobspy_enabled: bool) -> str:
@@ -60,7 +63,8 @@ def ensure_daemon_state(session: Session) -> DaemonState:
             id=1,
             enabled=False,
             mode="afk",
-            status_message=format_daemon_meta("Idle", False),
+            # JobSpy (LinkedIn + Indeed) is the broad search, so it starts ON.
+            status_message=format_daemon_meta("Idle", JOBSPY_DEFAULT_ENABLED),
         )
         session.add(state)
         session.commit()

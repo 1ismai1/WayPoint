@@ -44,7 +44,7 @@ class _RawPosting:
     description: str | None = None
 
 
-def _load_boards_config(career_ops_dir: Path) -> dict[str, list[str]]:
+def _load_boards_config(career_ops_dir: Path) -> dict[str, list[Any]]:
     boards_file = career_ops_dir / "boards.json"
     if not boards_file.is_file():
         return {}
@@ -54,11 +54,15 @@ def _load_boards_config(career_ops_dir: Path) -> dict[str, list[str]]:
         return {}
     if not isinstance(raw, dict):
         return {}
-    return {
-        key: [str(item).strip() for item in val if str(item).strip()]
-        for key, val in raw.items()
-        if isinstance(val, list)
-    }
+    cfg: dict[str, list[Any]] = {}
+    for key, val in raw.items():
+        if not isinstance(val, list):
+            continue
+        if key == "jobspy_searches":
+            cfg[key] = [i for i in val if isinstance(i, dict) and str(i.get("term", "")).strip()]
+        else:
+            cfg[key] = [str(item).strip() for item in val if str(item).strip()]
+    return cfg
 
 
 def _safe_text(value: Any) -> str:
@@ -70,6 +74,24 @@ def _safe_text(value: Any) -> str:
     except (TypeError, ValueError):
         pass
     return str(value).strip()
+
+
+_INTERN_TERMS = "(intern OR internship OR co-op OR coop)"
+_JOBSPY_ROLE_GROUPS = (
+    '(firmware OR embedded OR "embedded software" OR RTOS)',
+    '(hardware OR PCB OR "electrical engineering" OR "board design")',
+    '(silicon OR "post-silicon" OR FPGA OR ASIC OR RTL OR "design verification" OR "hardware validation")',
+)
+_JOBSPY_LOCATIONS = (
+    {"location": "Canada", "country_indeed": "canada"},
+    {"location": "United States", "country_indeed": "usa"},
+)
+# Every role group x every country; override with "jobspy_searches" in career-ops/boards.json.
+DEFAULT_JOBSPY_SEARCHES: list[dict[str, Any]] = [
+    {"term": f"{roles} {_INTERN_TERMS}", **loc, "results_wanted": 40, "hours_old": 72}
+    for roles in _JOBSPY_ROLE_GROUPS
+    for loc in _JOBSPY_LOCATIONS
+]
 
 
 class ScoutService:
@@ -85,6 +107,8 @@ class ScoutService:
         ashby_companies: Sequence[str] | None = None,
         http_client_factory: Callable[[], httpx.AsyncClient] | None = None,
         jobspy_runner: Callable[..., Any] | None = None,
+        jobspy_searches: Sequence[dict[str, Any]] | None = None,
+        jobspy_pause_s: float = 2.0,
     ) -> None:
         self.db_session_factory = db_session_factory
         self.career_ops_bridge = career_ops_bridge
@@ -103,6 +127,12 @@ class ScoutService:
             lambda: httpx.AsyncClient(timeout=10.0)
         )
         self._jobspy_runner = jobspy_runner or jobspy.scrape_jobs
+        self.jobspy_searches = list(
+            jobspy_searches
+            if jobspy_searches is not None
+            else boards_cfg.get("jobspy_searches") or DEFAULT_JOBSPY_SEARCHES
+        )
+        self._jobspy_pause_s = jobspy_pause_s
 
     async def _fetch_greenhouse_board(
         self, client: httpx.AsyncClient, board: str
@@ -215,18 +245,36 @@ class ScoutService:
         return collected
 
     async def _poll_jobspy(self, errors: list[str]) -> list[_RawPosting]:
+        postings: list[_RawPosting] = []
+        seen_urls: set[str] = set()
+        for idx, search in enumerate(self.jobspy_searches):
+            if idx and self._jobspy_pause_s:
+                # Space out LinkedIn/Indeed requests to avoid rate limiting.
+                await asyncio.sleep(self._jobspy_pause_s)
+            for posting in await self._run_jobspy_search(search, errors):
+                if posting.url in seen_urls:
+                    continue
+                seen_urls.add(posting.url)
+                postings.append(posting)
+        return postings
+
+    async def _run_jobspy_search(
+        self, search: dict[str, Any], errors: list[str]
+    ) -> list[_RawPosting]:
         try:
             df = await asyncio.to_thread(
                 self._jobspy_runner,
-                site_name=["indeed", "linkedin"],
-                search_term="firmware embedded hardware intern co-op",
-                location="Canada",
-                results_wanted=15,
-                hours_old=48,
+                site_name=list(search.get("sites") or ["indeed", "linkedin"]),
+                search_term=search["term"],
+                location=search.get("location", "Canada"),
+                country_indeed=search.get("country_indeed", "canada"),
+                results_wanted=int(search.get("results_wanted", 40)),
+                hours_old=int(search.get("hours_old", 72)),
+                fetch_description=True,
                 verbose=0,
             )
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"jobspy: {exc}")
+            errors.append(f"jobspy[{search.get('term')} @ {search.get('location')}]: {exc}")
             return []
 
         if df is None or getattr(df, "empty", True):
