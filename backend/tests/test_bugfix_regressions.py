@@ -559,3 +559,21 @@ async def test_page_without_a_form_pauses_for_human_instead_of_tier2(tmp_path, m
     assert calls["tier2"] == 0
     with sf() as session:
         assert session.get(Job, job_id).status == JobStatus.NEEDS_HUMAN_AUTH.value
+
+
+def test_catch_all_login_used_when_site_has_none(tmp_path, monkeypatch) -> None:
+    import keyring
+
+    from app.services.credential_store import CredentialStore
+
+    vault: dict[tuple[str, str], str] = {}
+    monkeypatch.setattr(keyring, "set_password", lambda s, u, p: vault.__setitem__((s, u), p))
+    monkeypatch.setattr(keyring, "get_password", lambda s, u: vault.get((s, u)))
+    store = CredentialStore(env_file=tmp_path / "missing.env")
+
+    assert store.get_credentials("keysight.wd5.myworkdayjobs.com") is None
+    store.set_credentials("Everything", "me@example.com", "catch-all-pw")
+    assert store.get_credentials("keysight.wd5.myworkdayjobs.com") == ("me@example.com", "catch-all-pw")
+
+    store.set_credentials("keysight.wd5.myworkdayjobs.com", "me@example.com", "site-pw")
+    assert store.get_credentials("keysight.wd5.myworkdayjobs.com")[1] == "site-pw"

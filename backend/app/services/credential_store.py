@@ -8,6 +8,8 @@ from app.config import BACKEND_DIR
 
 SERVICE_NAME = "careerops_auto_applier"
 _SCOPES_INDEX_KEY = "__scopes__"
+# Scope names that mean "use this login on any job site without its own".
+CATCH_ALL_SCOPES = ("default", "everything", "all", "any", "global", "*")
 
 
 def _read_env_defaults(env_file: Path | None) -> tuple[str, str] | None:
@@ -89,10 +91,14 @@ class CredentialStore:
         if creds is not None:
             return creds
 
-        if norm_scope != "default":
-            default_creds = self._read_keyring_scope("default")
-            if default_creds is not None:
-                return default_creds
+        # No site-specific login: fall back to a catch-all one, saved as
+        # "default" or under a name like "everything" / "all".
+        for catch_all in CATCH_ALL_SCOPES:
+            if catch_all == norm_scope:
+                continue
+            fallback = self._read_keyring_scope(catch_all)
+            if fallback is not None:
+                return fallback
 
         return _read_env_defaults(self.env_file)
 
