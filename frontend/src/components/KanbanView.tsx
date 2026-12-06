@@ -84,14 +84,14 @@ export function KanbanView({
                             {j.company}
                           </span>
                           <span className="text-xs font-mono font-semibold text-[#086375] tabular-nums">
-                            {j.fit_score ?? 0}%
+                            {j.fit_score != null ? `Fit ${j.fit_score}/100` : "Not scored"}
                           </span>
                         </div>
                         <div className="text-xs text-[#3C1642] mt-1">{j.title}</div>
                         <div className="flex items-center justify-between gap-1 mt-2 text-xs font-mono text-[#64748B]">
                           <span>{(j.ats_type || "workday").toUpperCase()}</span>
                           <span>
-                            {j.notes || (j.term_months ? `${j.term_months}-Mo` : "Co-op")}
+                            {j.notes || (j.term_months && j.term_months !== "unknown" ? `${j.term_months}-month` : "Term ?")}
                           </span>
                         </div>
                       </button>

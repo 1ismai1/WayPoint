@@ -294,3 +294,57 @@ async def test_full_time_roles_rejected_without_llm_call() -> None:
     assert result.decision == "REJECTED"
     assert "intern" in (result.reject_reason or "").lower()
     llm.chat_json.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_jd_fetcher_reads_greenhouse_lever_and_smartrecruiters() -> None:
+    import httpx
+
+    from app.services.jd_fetcher import fetch_job_description
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if u == "https://boards-api.greenhouse.io/v1/boards/tenstorrent/jobs/123":
+            return httpx.Response(200, json={"content": "&lt;p&gt;4-month Firmware co-op&lt;/p&gt;&lt;li&gt;STM32&lt;/li&gt;"})
+        if u == "https://api.lever.co/v0/postings/zoox/abc":
+            return httpx.Response(200, json={"descriptionPlain": "Embedded intern", "lists": [{"text": "Reqs", "content": "<li>C++</li>"}]})
+        if u == "https://api.smartrecruiters.com/v1/companies/westerndigital/postings/7441":
+            return httpx.Response(200, json={"jobAd": {"sections": {"jobDescription": {"text": "<p>Firmware Intern</p>"}}}})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        gh = await fetch_job_description("https://job-boards.greenhouse.io/tenstorrent/jobs/123", client)
+        lv = await fetch_job_description("https://jobs.lever.co/zoox/abc", client)
+        sr = await fetch_job_description("https://jobs.smartrecruiters.com/westerndigital/7441-firmware-intern", client)
+        missing = await fetch_job_description("https://job-boards.greenhouse.io/tenstorrent/jobs/999", client)
+    assert gh == "4-month Firmware co-op\nSTM32"
+    assert "Embedded intern" in lv and "C++" in lv
+    assert sr == "Firmware Intern"
+    assert missing is None
+
+
+@pytest.mark.asyncio
+async def test_worker_fills_missing_description_before_scoring(tmp_path, monkeypatch) -> None:
+    from app.services.daemon import AutopilotWorker
+    from app.services.daemon import worker as worker_mod
+
+    deps = _build_test_deps(tmp_path, monkeypatch)
+    sf = deps["session_factory"]
+    with sf() as session:
+        session.add(Job(url="https://job-boards.greenhouse.io/acme/jobs/1", title="Firmware Intern",
+                        company="Acme", status=JobStatus.SCOUTED.value))
+        session.commit()
+
+    async def fake_fetch(url, _client):
+        return "4-month firmware co-op working on STM32 bootloaders"
+
+    monkeypatch.setattr(worker_mod, "fetch_job_description", fake_fetch)
+    gatekeeper = AsyncMock()
+    gatekeeper.evaluate.return_value = __import__("app.services.gatekeeper", fromlist=["GatekeeperResult"]).GatekeeperResult(
+        decision="SCOUTED", term_months="4", term_unknown=False, fit_score=50, career_ops_tier=3)
+    w = AutopilotWorker(db_session_factory=sf, gatekeeper=gatekeeper, orchestrator=deps["orchestrator"])
+    await w.run_batch_and_dispatch(live_mode=False)
+
+    assert "STM32 bootloaders" in gatekeeper.evaluate.call_args.kwargs["jd_text"]
+    with sf() as session:
+        assert "STM32" in session.query(Job).one().description

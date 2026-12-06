@@ -3,15 +3,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import DaemonState, Job, JobStatus
 from app.services.auto_apply import AutoApplyOrchestrator
 from app.services.gatekeeper import Gatekeeper, GatekeeperResult
+from app.services.jd_fetcher import fetch_job_description
 
 if TYPE_CHECKING:
     from app.services.daemon.scout import ScoutService
@@ -105,10 +108,14 @@ class AutopilotWorker:
         db_session_factory: sessionmaker,
         gatekeeper: Gatekeeper,
         orchestrator: AutoApplyOrchestrator,
+        jd_client_factory: Callable[[], httpx.AsyncClient] | None = None,
     ) -> None:
         self.db_session_factory = db_session_factory
         self.gatekeeper = gatekeeper
         self.orchestrator = orchestrator
+        self._jd_client_factory = jd_client_factory or (
+            lambda: httpx.AsyncClient(timeout=15.0, follow_redirects=True)
+        )
 
     async def _run_qwen4_scoring_batch(self) -> dict[str, int]:
         """Phase 1: Evaluate all un-scored SCOUTED jobs via Qwen4 Gatekeeper."""
@@ -126,6 +133,7 @@ class AutopilotWorker:
             batch_items = [
                 (j.id, j.title, j.company, j.description or "") for j in pending_jobs
             ]
+            urls_by_id = {j.id: j.url for j in pending_jobs}
 
         counters = {
             "evaluated": 0,
@@ -135,34 +143,52 @@ class AutopilotWorker:
             "errors": 0,
         }
 
-        for job_id, title, company, description in batch_items:
-            try:
-                result = await self.gatekeeper.evaluate(
-                    job_title=title,
-                    company=company,
-                    jd_text=description,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Gatekeeper evaluation failed for job %s: %s", job_id, exc)
-                counters["errors"] += 1
-                continue
-
-            with self.db_session_factory() as session:
-                job = session.get(Job, job_id)
-                if job is None or job.status != JobStatus.SCOUTED.value:
-                    continue
-                apply_gatekeeper_result(job, result)
-                session.commit()
-
-            counters["evaluated"] += 1
-            if result.decision == "READY_FOR_REVIEW":
-                counters["promoted"] += 1
-            elif result.decision == "REJECTED":
-                counters["rejected"] += 1
-            else:
-                counters["kept_scouted"] += 1
+        jd_client = self._jd_client_factory()
+        try:
+            for job_id, title, company, description in batch_items:
+                if not description.strip():
+                    fetched = await fetch_job_description(urls_by_id[job_id], jd_client)
+                    if fetched:
+                        description = fetched
+                        with self.db_session_factory() as session:
+                            job = session.get(Job, job_id)
+                            if job is not None and not (job.description or "").strip():
+                                job.description = fetched
+                                session.commit()
+                await self._score_one(job_id, title, company, description, counters)
+        finally:
+            await jd_client.aclose()
 
         return counters
+
+    async def _score_one(
+        self, job_id: int, title: str, company: str, description: str, counters: dict[str, int]
+    ) -> None:
+        try:
+            result = await self.gatekeeper.evaluate(
+                job_title=title,
+                company=company,
+                jd_text=description,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Gatekeeper evaluation failed for job %s: %s", job_id, exc)
+            counters["errors"] += 1
+            return
+
+        with self.db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None or job.status != JobStatus.SCOUTED.value:
+                return
+            apply_gatekeeper_result(job, result)
+            session.commit()
+
+        counters["evaluated"] += 1
+        if result.decision == "READY_FOR_REVIEW":
+            counters["promoted"] += 1
+        elif result.decision == "REJECTED":
+            counters["rejected"] += 1
+        else:
+            counters["kept_scouted"] += 1
 
     def _select_next_dispatch_job_id(self) -> int | None:
         with self.db_session_factory() as session:

@@ -155,7 +155,7 @@ export function ReviewQueueView({
               queueJobs.map((j) => {
                 const active = displayJob?.id === j.id;
                 const termLabel =
-                  j.notes || (j.term_months ? `${j.term_months}-Mo` : "Term TBD");
+                  j.notes || (j.term_months && j.term_months !== "unknown" ? `${j.term_months}-month` : "Term ?");
                 return (
                   <button
                     key={j.id}

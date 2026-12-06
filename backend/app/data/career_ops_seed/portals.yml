@@ -20,6 +20,8 @@ title_filter:
     - "Bring-up"
   negative:
     - "Senior"
+    - "Sr."
+    - "word:Sr"
     - "Staff"
     - "Principal"
     - "Lead"
