@@ -816,3 +816,114 @@ async def test_tier2_dom_guard_protects_and_cleans_up_new_tabs_opened_during_run
                     await b.close()
     finally:
         await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_tier2_cleanup_does_not_crash_when_attachment_fails_after_connect_over_cdp(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from playwright.async_api import Error as PlaywrightError
+
+    import app.services.auto_apply.tier2_browser_use as tier2_mod
+
+    class _FakePage:
+        def __init__(self, fail_guard: bool = False) -> None:
+            self.fail_guard = fail_guard
+            self.frames = []
+            self.main_frame = None
+            self.removed = False
+
+        def is_closed(self) -> bool:
+            return False
+
+    class _FakeContext:
+        def __init__(self, pages: list[_FakePage], fail_init: bool = False) -> None:
+            self.pages = pages
+            self.fail_init = fail_init
+            self.listeners: list[tuple[str, object]] = []
+            self.removed_listeners: list[tuple[str, object]] = []
+
+        async def add_init_script(self, _script: str) -> None:
+            if self.fail_init:
+                raise PlaywrightError("context closed during init script")
+
+        def on(self, event: str, handler: object) -> None:
+            self.listeners.append((event, handler))
+
+        def remove_listener(self, event: str, handler: object) -> None:
+            self.removed_listeners.append((event, handler))
+
+    pg1 = _FakePage()
+    pg2 = _FakePage(fail_guard=True)
+    ctx1 = _FakeContext([pg1], fail_init=False)
+    ctx2 = _FakeContext([pg2], fail_init=True)
+
+    class _FakeConnectedBrowser:
+        def __init__(self) -> None:
+            self.contexts = [ctx1, ctx2]
+            self.closed = False
+
+        async def close(self) -> None:
+            self.closed = True
+
+    fake_browser = _FakeConnectedBrowser()
+
+    class _FakePWManager:
+        def __init__(self) -> None:
+            self.chromium = SimpleNamespace(
+                connect_over_cdp=self._connect_over_cdp
+            )
+
+        async def _connect_over_cdp(self, _url: str):
+            return fake_browser
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class _NoOpAgent:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def run(self, max_steps: int = 15):
+            return SimpleNamespace(
+                status="completed",
+                error=None,
+                steps=1,
+                final_result=lambda: "Done",
+            )
+
+    async def _fake_reachable(_url: str) -> bool:
+        return True
+
+    async def _fake_install(page: _FakePage, **_kwargs) -> None:
+        if page.fail_guard:
+            raise PlaywrightError("page closed")
+
+    removed_pages: list[_FakePage] = []
+
+    async def _fake_remove(page: _FakePage) -> None:
+        page.removed = True
+        removed_pages.append(page)
+
+    monkeypatch.setattr(tier2_mod, "_is_cdp_reachable", _fake_reachable)
+    monkeypatch.setattr(tier2_mod, "async_playwright", _FakePWManager)
+    monkeypatch.setattr(tier2_mod, "install_dom_submit_guard", _fake_install)
+    monkeypatch.setattr(tier2_mod, "remove_dom_submit_guard", _fake_remove)
+    monkeypatch.setattr(tier2_mod, "Agent", _NoOpAgent)
+
+    runner = Tier2BrowserUseRunner(Settings())
+    result = await runner.run(
+        cdp_url="http://127.0.0.1:59998",
+        remaining_fields=[],
+        profile_context={},
+        learned_answers={},
+        drafted_answers=[],
+    )
+
+    assert result.completed is True
+    assert fake_browser.closed is True
+    assert pg1 in removed_pages
+    assert len(ctx1.removed_listeners) == 1

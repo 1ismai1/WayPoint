@@ -489,9 +489,9 @@ class Tier2BrowserUseRunner:
             if await _is_cdp_reachable(cdp_url):
                 try:
                     pw = await stack.enter_async_context(async_playwright())
-                    pw_browser = await pw.chromium.connect_over_cdp(cdp_url)
+                    connected_browser = await pw.chromium.connect_over_cdp(cdp_url)
 
-                    async def _cleanup_pw() -> None:
+                    async def _cleanup_pw(target_browser: Any = connected_browser) -> None:
                         for ctx, handler in ctx_handlers:
                             try:
                                 ctx.remove_listener("page", handler)
@@ -504,14 +504,18 @@ class Tier2BrowserUseRunner:
                                 pass
                         if page_guard_tasks:
                             await asyncio.gather(*page_guard_tasks, return_exceptions=True)
-                        for ctx in pw_browser.contexts:
-                            for pg in ctx.pages:
-                                if not pg.is_closed():
-                                    await remove_dom_submit_guard(pg)
-                        try:
-                            await pw_browser.close()
-                        except (PlaywrightError, OSError):
-                            pass
+                        if target_browser is not None:
+                            for ctx in target_browser.contexts:
+                                for pg in ctx.pages:
+                                    if not pg.is_closed():
+                                        try:
+                                            await remove_dom_submit_guard(pg)
+                                        except (PlaywrightError, OSError):
+                                            pass
+                            try:
+                                await target_browser.close()
+                            except (PlaywrightError, OSError):
+                                pass
 
                     stack.push_async_callback(_cleanup_pw)
 
@@ -534,13 +538,14 @@ class Tier2BrowserUseRunner:
                         page_guard_tasks.add(task)
                         task.add_done_callback(page_guard_tasks.discard)
 
-                    for ctx in pw_browser.contexts:
+                    for ctx in connected_browser.contexts:
                         await ctx.add_init_script(f"({_DOM_SUBMIT_GUARD_JS})();")
                         ctx.on("page", _schedule_page_guard)
                         ctx_handlers.append((ctx, _schedule_page_guard))
                         for pg in ctx.pages:
                             if not pg.is_closed():
                                 await install_dom_submit_guard(pg, add_init=False)
+                    pw_browser = connected_browser
                 except (PlaywrightError, OSError, TimeoutError) as exc:
                     logger.debug("Skipping live DOM guard attachment: %s", exc)
                     pw_browser = None
