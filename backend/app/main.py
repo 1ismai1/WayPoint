@@ -111,7 +111,7 @@ def _repair_rubric_scale_rejections(session: Session, threshold: int) -> None:
         except json.JSONDecodeError:
             continue
         score = rubric_fit_score(analysis.get("rubric"))
-        if score is None or score == job.fit_score:
+        if score is None or job.fit_score is None or job.fit_score > 5:
             continue
         job.fit_score = score
         if score < LOW_FIT_REJECT_BELOW:
@@ -156,10 +156,33 @@ def create_app(
     resolved_credential_store = credential_store or CredentialStore()
     llm_client = OllamaClient(settings=resolved_settings)
 
+    def _user_graded_examples() -> list[dict]:
+        session_factory = app.state.db_session_factory
+        if session_factory is None:
+            return []
+        with session_factory() as session:
+            rows = session.scalars(
+                select(Job)
+                .where(Job.user_fit_score.is_not(None))
+                .order_by(Job.updated_at.desc())
+                .limit(20)
+            ).all()
+            return [
+                {
+                    "title": j.title,
+                    "company": j.company,
+                    "description": j.description,
+                    "grade": j.user_fit_score,
+                    "note": j.user_grade_note,
+                }
+                for j in rows
+            ]
+
     resolved_gatekeeper = gatekeeper or Gatekeeper(
         llm_client=llm_client,
         profile_store=resolved_profile_store,
         threshold=resolved_settings.fit_score_threshold,
+        examples_provider=_user_graded_examples,
     )
     resolved_bridge = career_ops_bridge or CareerOpsBridge(
         settings=resolved_settings,

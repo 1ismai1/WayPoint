@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -193,6 +194,57 @@ def _coerce_dict_list(value: Any) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)]
 
 
+# Fixed anchors so the scale means something before you've graded any jobs.
+_BUILT_IN_ANCHORS: tuple[dict[str, Any], ...] = (
+    {
+        "title": "Firmware Engineering Co-op (4 or 8 months)",
+        "summary": "Bare-metal C on STM32, FreeRTOS drivers, bootloader work, Canada, open to Canadian students",
+        "grade": 92,
+        "why": "Core stack and term both match",
+    },
+    {
+        "title": "Hardware Test Intern (summer)",
+        "summary": "Mostly cable assembly, running scripted tests and logging results; little design or coding",
+        "grade": 48,
+        "why": "Relevant domain but low-skill work",
+    },
+    {
+        "title": "Software Engineering Intern",
+        "summary": "Web front-end in React/TypeScript, no embedded or hardware work",
+        "grade": 20,
+        "why": "Wrong field",
+    },
+)
+MAX_USER_EXAMPLES = 6
+
+
+def format_calibration_examples(
+    user_examples: list[dict[str, Any]], exclude: tuple[str, str] | None = None
+) -> str:
+    """Prompt block of graded examples: the candidate's own grades first, then anchors."""
+    lines = [
+        "Calibration examples. Grade on the same 0-100 scale. The candidate's own grades "
+        "override the built-in anchors where they disagree."
+    ]
+    shown = 0
+    for ex in user_examples:
+        key = (str(ex.get("title", "")).lower(), str(ex.get("company", "")).lower())
+        if exclude is not None and key == exclude:
+            continue
+        summary = " ".join(str(ex.get("description") or "").split())[:300]
+        note = f" | candidate's note: {ex['note']}" if ex.get("note") else ""
+        lines.append(
+            f"- [candidate's grade] {ex.get('title')} @ {ex.get('company')}: {ex.get('grade')}/100{note}"
+            + (f" | JD excerpt: {summary}" if summary else "")
+        )
+        shown += 1
+        if shown >= MAX_USER_EXAMPLES:
+            break
+    for ex in _BUILT_IN_ANCHORS:
+        lines.append(f"- [anchor] {ex['title']}: {ex['summary']} -> {ex['grade']}/100 ({ex['why']})")
+    return "\n".join(lines)
+
+
 class Gatekeeper:
     """Two-stage job filter: deterministic zero-LLM Stage 1 + local Qwen4 Stage 2 rubric."""
 
@@ -201,7 +253,11 @@ class Gatekeeper:
         llm_client: OllamaClient,
         profile_store: ProfileStore,
         threshold: int = 70,
+        examples_provider: Callable[[], list[dict[str, Any]]] | None = None,
     ) -> None:
+        # examples_provider returns the candidate's graded jobs (title, company,
+        # description, grade, note), newest first.
+        self.examples_provider = examples_provider
         self.llm_client = llm_client
         self.profile_store = profile_store
         self.threshold = threshold
@@ -291,6 +347,15 @@ class Gatekeeper:
             f"Job Description:\n{jd_text}\n\n"
             f"Candidate Profile (JSON):\n{json.dumps(candidate_context, indent=2)}"
         )
+        user_examples: list[dict[str, Any]] = []
+        if self.examples_provider is not None:
+            try:
+                user_examples = list(self.examples_provider())
+            except Exception:  # noqa: BLE001 - examples are a nice-to-have
+                user_examples = []
+        prompt += "\n\n" + format_calibration_examples(
+            user_examples, exclude=(job_title.lower(), company.lower())
+        )
 
         settings_obj = getattr(self.llm_client, "settings", None)
         scoring_model = getattr(settings_obj, "ollama_scoring_model", None) or getattr(
@@ -310,9 +375,13 @@ class Gatekeeper:
             fit_score = max(0, min(100, int(round(float(0 if raw_score is None else raw_score)))))
         except (TypeError, ValueError, OverflowError):
             fit_score = 0
-        from_rubric = rubric_fit_score(raw.get("rubric"))
-        if from_rubric is not None:
-            fit_score = from_rubric
+        # A 0-5 "fit_score" means the model used the rubric scale by mistake;
+        # rebuild it from the section scores. Otherwise trust the model's overall
+        # grade, which is what the calibration examples tune.
+        if fit_score <= 5:
+            from_rubric = rubric_fit_score(raw.get("rubric"))
+            if from_rubric is not None:
+                fit_score = from_rubric
 
         try:
             raw_tier = raw.get("career_ops_tier")

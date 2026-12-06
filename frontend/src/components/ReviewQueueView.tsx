@@ -3,6 +3,7 @@ import { DEMO_RESUMES } from "../data/demoData";
 import type { AutoApplyEvent, DraftedAnswer, Job } from "../types";
 import { LiveCdpStage } from "./LiveCdpStage";
 import { QuickLinkComposer } from "./QuickLinkComposer";
+import { UserGradePanel } from "./UserGradePanel";
 
 interface ReviewQueueViewProps {
   jobs: Job[];
@@ -28,6 +29,7 @@ interface ReviewQueueViewProps {
   onPreviewAuthPause: () => void;
   onResumeAuth: () => void;
   onMarkSubmitted: () => void;
+  onSaveUserGrade?: (jobId: number, grade: number | null, note: string) => Promise<void> | void;
   candidateName?: string;
   githubUrl?: string;
 }
@@ -70,6 +72,7 @@ export function ReviewQueueView({
   onPreviewAuthPause,
   onResumeAuth,
   onMarkSubmitted,
+  onSaveUserGrade,
   candidateName = "",
   githubUrl = "",
 }: ReviewQueueViewProps) {
@@ -294,6 +297,8 @@ export function ReviewQueueView({
                       </span>
                     ))}
                   </div>
+
+                  {onSaveUserGrade && <UserGradePanel job={displayJob} onSave={onSaveUserGrade} />}
 
                   {displayJob.rubric.length > 0 && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

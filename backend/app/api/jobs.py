@@ -48,6 +48,9 @@ class JobUpdateRequest(BaseModel):
     title: str | None = None
     company: str | None = None
     location: str | None = None
+    user_fit_score: int | None = Field(default=None, ge=0, le=100)
+    user_grade_note: str | None = None
+    clear_user_grade: bool = False
 
 
 def _safe_json_loads(raw: str | None, default: Any) -> Any:
@@ -89,6 +92,8 @@ def serialize_job(job: Job, *, deduplicated: bool | None = None) -> dict[str, An
         "drafted_answers": drafted_answers,
         "resume_path": job.resume_path,
         "notes": job.notes,
+        "user_fit_score": job.user_fit_score,
+        "user_grade_note": job.user_grade_note,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "updated_at": job.updated_at.isoformat() if job.updated_at else None,
     }
@@ -254,6 +259,32 @@ async def stage_url(request: Request, payload: StageUrlRequest) -> dict[str, Any
         return serialize_job(job, deduplicated=False)
 
 
+@router.get("/grades/export")
+def export_grades(request: Request) -> list[dict[str, Any]]:
+    """Every job you graded, with the AI's grade beside yours: training/eval data."""
+    db_session_factory = request.app.state.db_session_factory
+    with db_session_factory() as session:
+        graded = session.scalars(
+            select(Job).where(Job.user_fit_score.is_not(None)).order_by(Job.updated_at.desc())
+        ).all()
+        return [
+            {
+                "id": j.id,
+                "title": j.title,
+                "company": j.company,
+                "url": j.url,
+                "description": j.description,
+                "user_fit_score": j.user_fit_score,
+                "user_grade_note": j.user_grade_note,
+                "ai_fit_score": j.fit_score,
+                "ai_rubric": _safe_json_loads(j.fit_analysis_json, {}).get("rubric", [])
+                if isinstance(_safe_json_loads(j.fit_analysis_json, {}), dict)
+                else [],
+            }
+            for j in graded
+        ]
+
+
 @router.get("/{job_id}")
 def get_job(request: Request, job_id: int) -> dict[str, Any]:
     """Fetch a single job by ID."""
@@ -303,6 +334,14 @@ def update_job(
             job.company = payload.company.strip() or job.company
         if payload.location is not None:
             job.location = payload.location.strip() or None
+        if payload.clear_user_grade:
+            job.user_fit_score = None
+            job.user_grade_note = None
+        else:
+            if payload.user_fit_score is not None:
+                job.user_fit_score = payload.user_fit_score
+            if payload.user_grade_note is not None:
+                job.user_grade_note = payload.user_grade_note.strip() or None
 
         session.commit()
         session.refresh(job)

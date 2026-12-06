@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
@@ -25,9 +25,27 @@ def init_db(db_path: Path) -> sessionmaker:
         cursor.close()
 
     Base.metadata.create_all(bind=engine)
+    _add_missing_columns(engine)
     return sessionmaker(
         bind=engine,
         autoflush=False,
         autocommit=False,
         expire_on_commit=False,
     )
+
+
+# Columns added after the first release. create_all() never alters an existing
+# table, so add them to older databases here (SQLite ADD COLUMN is cheap).
+_ADDED_COLUMNS: dict[str, dict[str, str]] = {
+    "jobs": {"user_fit_score": "INTEGER", "user_grade_note": "TEXT"},
+}
+
+
+def _add_missing_columns(engine) -> None:
+    inspector = inspect(engine)
+    with engine.begin() as conn:
+        for table, columns in _ADDED_COLUMNS.items():
+            existing = {c["name"] for c in inspector.get_columns(table)}
+            for name, sql_type in columns.items():
+                if name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))

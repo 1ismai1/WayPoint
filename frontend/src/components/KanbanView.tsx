@@ -89,6 +89,7 @@ export function KanbanView({
                           </span>
                           <span className="text-xs font-mono font-semibold text-[#086375] tabular-nums">
                             {j.fit_score != null ? `Fit ${j.fit_score}/100` : "Not scored"}
+                            {j.user_fit_score != null ? ` · You ${j.user_fit_score}` : ""}
                           </span>
                         </div>
                         <div className="text-xs text-[#3C1642] mt-1">{j.title}</div>

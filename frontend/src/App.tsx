@@ -475,6 +475,29 @@ export function App() {
     }
   }
 
+  async function handleSaveUserGrade(jobId: number, grade: number | null, note: string) {
+    if (demoMode) {
+      setJobs((prev) =>
+        prev.map((j) =>
+          j.id === jobId ? { ...j, user_fit_score: grade, user_grade_note: note || null } : j
+        )
+      );
+      return;
+    }
+    try {
+      const updated = await apiClient.updateJob(
+        jobId,
+        grade === null
+          ? { clear_user_grade: true }
+          : { user_fit_score: grade, user_grade_note: note }
+      );
+      setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+    } catch (err) {
+      setComposerNotice(getErrorMessage(err, "Failed to save your grade"));
+      throw err;
+    }
+  }
+
   async function handleGeneratePdf(jobId: number) {
     if (demoMode) {
       setPdfGeneratedMap((prev) => ({ ...prev, [jobId]: true }));
@@ -749,6 +772,7 @@ export function App() {
                   onUpdateDraftedAnswers={handleUpdateDraftedAnswers}
                   onFlushDraftedAnswers={handleFlushDraftedAnswers}
                   onSelectResume={handleSelectResume}
+                  onSaveUserGrade={handleSaveUserGrade}
                   onGeneratePdf={handleGeneratePdf}
                   onSetStageStep={(step) => {
                     setAuthPreview(false);

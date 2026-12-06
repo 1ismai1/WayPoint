@@ -617,3 +617,78 @@ def test_startup_restores_jobs_rejected_by_0_to_5_scores(tmp_path, monkeypatch) 
         b = session.query(Job).filter_by(company="B").one()
         assert (g.status, g.fit_score, g.dealbreaker_reason) == (JobStatus.READY_FOR_REVIEW.value, 80, None)
         assert (b.status, b.fit_score) == (JobStatus.REJECTED.value, 20)
+
+
+def test_old_database_gets_user_grade_columns(tmp_path) -> None:
+    import sqlite3
+
+    from app.db.session import init_db
+
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE jobs (id INTEGER PRIMARY KEY, url VARCHAR(2048) NOT NULL UNIQUE, "
+        "title VARCHAR(512) NOT NULL, company VARCHAR(256) NOT NULL, location VARCHAR(256), "
+        "source VARCHAR(64) NOT NULL, ats_type VARCHAR(64), description TEXT, status VARCHAR(32) NOT NULL, "
+        "fit_score INTEGER, career_ops_tier INTEGER, dealbreaker_reason VARCHAR(512), fit_analysis_json TEXT, "
+        "drafted_answers_json TEXT, resume_path VARCHAR(1024), notes TEXT, created_at DATETIME NOT NULL, "
+        "updated_at DATETIME NOT NULL)"
+    )
+    con.commit()
+    con.close()
+
+    sf = init_db(db)
+    with sf() as session:
+        session.add(Job(url="https://x.test/1", title="Firmware Intern", company="A", user_fit_score=85))
+        session.commit()
+        assert session.query(Job).one().user_fit_score == 85
+
+
+def test_user_grade_saved_exported_and_cleared(tmp_path, monkeypatch) -> None:
+    deps = _build_test_deps(tmp_path, monkeypatch)
+    with deps["session_factory"]() as session:
+        session.add(Job(url="https://x.test/9", title="Firmware Intern", company="Acme",
+                        fit_score=40, description="STM32"))
+        session.commit()
+        job_id = session.query(Job).one().id
+
+    app = create_app(
+        settings=deps["settings"],
+        db_session_factory=deps["session_factory"],
+        gatekeeper=deps["gatekeeper"],
+        orchestrator=deps["orchestrator"],
+        career_ops_bridge=deps["career_ops_bridge"],
+        profile_store=deps["profile_store"],
+        memory_store=deps["memory_store"],
+        credential_store=deps["credential_store"],
+        start_scheduler=False,
+    )
+    with TestClient(app) as client:
+        resp = client.patch(f"/api/jobs/{job_id}", json={"user_fit_score": 85, "user_grade_note": "great STM32 fit"})
+        assert resp.status_code == 200
+        assert resp.json()["user_fit_score"] == 85
+        assert client.patch(f"/api/jobs/{job_id}", json={"user_fit_score": 101}).status_code == 422
+        exported = client.get("/api/jobs/grades/export").json()
+        assert exported[0]["user_fit_score"] == 85 and exported[0]["ai_fit_score"] == 40
+        resp = client.patch(f"/api/jobs/{job_id}", json={"clear_user_grade": True})
+        assert resp.json()["user_fit_score"] is None
+        assert client.get("/api/jobs/grades/export").json() == []
+
+
+@pytest.mark.asyncio
+async def test_user_grades_are_shown_to_the_model_as_examples() -> None:
+    llm = AsyncMock()
+    llm.chat_json.return_value = {"term_months": 4, "fit_score": 75}
+    profile_store = AsyncMock()
+    profile_store.to_llm_context = lambda: {}
+    examples = [
+        {"title": "Firmware Intern", "company": "Acme", "description": "x", "grade": 30, "note": "this one"},
+        {"title": "PCB Co-op", "company": "Boards Inc", "description": "Altium layout", "grade": 88, "note": "love PCB"},
+    ]
+    gk = Gatekeeper(llm_client=llm, profile_store=profile_store, threshold=70, examples_provider=lambda: examples)
+    result = await gk.evaluate(job_title="Firmware Intern", company="Acme", jd_text="4-month co-op.")
+    prompt = llm.chat_json.call_args.kwargs["prompt"]
+    assert "PCB Co-op @ Boards Inc: 88/100" in prompt and "love PCB" in prompt
+    assert "this one" not in prompt  # the job being graded is never its own example
+    assert "[anchor]" in prompt
+    assert result.fit_score == 75  # a proper 0-100 score is kept as-is

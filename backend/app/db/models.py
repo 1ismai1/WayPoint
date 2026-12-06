@@ -79,6 +79,10 @@ class Job(Base):
     drafted_answers_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     resume_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The candidate's own 0-100 grade: shown next to the AI's, fed back to the
+    # Gatekeeper as calibration examples, and exportable as training data.
+    user_fit_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    user_grade_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
     )

@@ -55,6 +55,8 @@ export interface Job {
   drafted_answers: DraftedAnswer[];
   resume_path: string | null;
   notes: string | null;
+  user_fit_score?: number | null;
+  user_grade_note?: string | null;
   created_at: string | null;
   updated_at: string | null;
   deduplicated?: boolean;
@@ -78,6 +80,9 @@ export interface JobUpdateRequest {
   title?: string | null;
   company?: string | null;
   location?: string | null;
+  user_fit_score?: number | null;
+  user_grade_note?: string | null;
+  clear_user_grade?: boolean;
 }
 
 export interface GeneratePdfResponse {
