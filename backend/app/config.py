@@ -1,0 +1,45 @@
+from pathlib import Path
+from urllib.parse import urlparse
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = BACKEND_DIR.parent
+
+
+class Settings(BaseSettings):
+    """Application settings strictly bound to local Ollama inference."""
+
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_DIR / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_reasoning_model: str = "qwen4:35b-a3b"
+    ollama_agent_model: str = "qwen3:8b"
+    ollama_keep_alive: str = "5m"
+    ollama_num_ctx: int = 12288
+    fit_score_threshold: int = 70
+    cdp_port: int = 9222
+    sqlite_path: Path = BACKEND_DIR / "auto_applier.db"
+    resumes_dir: Path = REPO_ROOT / "resumes"
+    career_ops_dir: Path = REPO_ROOT / "career-ops"
+
+    @field_validator("ollama_base_url")
+    @classmethod
+    def validate_loopback_ollama_url(cls, value: str) -> str:
+        parsed = urlparse(value)
+        if parsed.scheme not in {"http", "https"} or parsed.hostname not in {
+            "localhost",
+            "127.0.0.1",
+        }:
+            raise ValueError(
+                "ollama_base_url must target loopback (localhost or 127.0.0.1) — cloud LLM endpoints are disallowed."
+            )
+        return value.rstrip("/")
+
+
+settings = Settings()

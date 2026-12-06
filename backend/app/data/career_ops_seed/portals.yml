@@ -1,0 +1,138 @@
+# Career-Ops Portals Seed Template
+# Targets Firmware, Embedded Systems, Silicon/Post-Silicon Validation, and Hardware/PCB Co-op & Internships
+# Copied to career-ops/portals.yml (gitignored in career-ops/).
+
+title_filter:
+  positive:
+    - "Firmware"
+    - "Embedded"
+    - "Silicon"
+    - "Post-Silicon"
+    - "Validation"
+    - "Hardware"
+    - "PCB"
+    - "FPGA"
+    - "ASIC"
+    - "RTL"
+    - "Bootloader"
+    - "RTOS"
+    - "Board Design"
+    - "Bring-up"
+  negative:
+    - "Senior"
+    - "Staff"
+    - "Principal"
+    - "Lead"
+    - "Director"
+    - "word:VP"
+    - "Manager"
+    - "12 month"
+    - "12-month"
+    - "16 month"
+    - "16-month"
+    - "Clearance"
+    - "Secret Clearance"
+    - "Defense"
+    - "Salesforce"
+    - "SAP "
+    - "COBOL"
+
+location_filter:
+  always_allow:
+    - "Waterloo"
+    - "Hamilton"
+    - "Toronto"
+    - "Markham"
+    - "Mississauga"
+    - "Waterloo"
+    - "Ottawa"
+    - "Kanata"
+    - "Vancouver"
+    - "Burnaby"
+    - "Ontario"
+    - "British Columbia"
+    - "Canada"
+  allow:
+    - "Waterloo"
+    - "Hamilton"
+    - "Toronto"
+    - "GTA"
+    - "Markham"
+    - "Mississauga"
+    - "Waterloo"
+    - "Ottawa"
+    - "Kanata"
+    - "Vancouver"
+    - "Burnaby"
+    - "Canada"
+    - "Santa Clara"
+    - "San Jose"
+    - "Austin"
+    - "Palo Alto"
+    - "Fremont"
+    - "San Diego"
+    - "Cupertino"
+    - "Seattle"
+    - "Remote"
+  block_hard:
+    - "India"
+    - "China"
+    - "Poland"
+    - "Romania"
+    - "Brazil"
+    - "Germany"
+    - "United Kingdom"
+
+tracked_companies:
+  - name: NVIDIA
+    careers_url: https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite
+    keywords: ["Firmware", "Embedded", "Silicon", "Validation", "Hardware", "Intern"]
+    enabled: true
+
+  - name: AMD
+    careers_url: https://careers.amd.com
+    scan_method: websearch
+    scan_query: 'site:careers.amd.com ("Firmware" OR "Embedded" OR "Silicon" OR "Validation" OR "Hardware") ("Intern" OR "Co-op")'
+    enabled: true
+
+  - name: Rivian
+    careers_url: https://rivian.wd1.myworkdayjobs.com/Rivian
+    keywords: ["Firmware", "Embedded", "Hardware", "Intern"]
+    enabled: true
+
+  - name: Tesla
+    careers_url: https://www.tesla.com/careers
+    scan_method: websearch
+    scan_query: 'site:tesla.com/careers ("Firmware" OR "Embedded" OR "Hardware" OR "PCB") ("Intern" OR "Internship")'
+    enabled: true
+
+  - name: Synopsys
+    careers_url: https://synopsys.wd5.myworkdayjobs.com/Synopsys
+    keywords: ["Silicon", "Firmware", "FPGA", "ASIC", "Intern"]
+    enabled: true
+
+  - name: Celestica
+    careers_url: https://celestica.wd3.myworkdayjobs.com/Celestica
+    keywords: ["Hardware", "PCB", "Firmware", "Embedded", "Co-op", "Intern"]
+    enabled: true
+
+  - name: Intel
+    careers_url: https://intel.wd1.myworkdayjobs.com/External
+    keywords: ["Firmware", "Silicon", "Validation", "Hardware", "Intern"]
+    enabled: true
+
+  - name: Qualcomm
+    careers_url: https://qualcomm.wd5.myworkdayjobs.com/External
+    keywords: ["Firmware", "Embedded", "Silicon", "Hardware", "Intern"]
+    enabled: true
+
+  - name: Apple
+    careers_url: https://jobs.apple.com
+    scan_method: websearch
+    scan_query: 'site:jobs.apple.com ("Firmware" OR "Embedded" OR "Silicon" OR "Hardware") ("Intern" OR "Co-op")'
+    enabled: true
+
+  - name: BlackBerry QNX
+    careers_url: https://bb.wd3.myworkdayjobs.com/BlackBerry
+    keywords: ["QNX", "Embedded", "Firmware", "Kernel", "Intern", "Co-op"]
+    enabled: true

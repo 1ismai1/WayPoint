@@ -1,0 +1,75 @@
+# Career-Ops Profile Seed Template
+# Copied to career-ops/config/profile.yml (gitignored in career-ops/).
+# Personal contact placeholders can be customized locally.
+
+candidate:
+  full_name: "Alex"
+  title: "Embedded Systems & Firmware Engineering Co-op"
+  email: "candidate@example.com"
+  phone: "+1-000-000-0000"
+  location: "Waterloo / Greater Toronto Area, ON, Canada"
+  portfolio_url: "https://alex-example.dev"
+  github: "https://github.com/alex-example"
+  photo: ""
+
+target_roles:
+  primary:
+    - "Firmware Engineering Intern / Co-op"
+    - "Embedded Systems Engineering Intern / Co-op"
+    - "Silicon / Post-Silicon Validation Intern / Co-op"
+    - "Hardware / PCB Design Engineering Intern / Co-op"
+  archetypes:
+    - name: "Firmware / Embedded Systems Engineer"
+      level: "Intern / Co-op (4-month or 8-month term)"
+      fit: "primary"
+    - name: "Silicon / Post-Silicon Validation Engineer"
+      level: "Intern / Co-op (4-month or 8-month term)"
+      fit: "primary"
+    - name: "Hardware / PCB Design Engineer"
+      level: "Intern / Co-op (4-month or 8-month term)"
+      fit: "secondary"
+
+narrative:
+  headline: "Bare-metal C/C++ firmware, STM32/FreeRTOS systems, custom Altium PCB design, and FPGA/Verilog"
+  exit_story: "Built production-grade embedded systems from bare-metal STM32 OTA bootloaders to custom 4-layer Altium PCBs and fault-injected telemetry pipelines. Seeking 4-month or 8-month co-op/internship terms (Summer 2027 May-Aug or Winter/Spring 2027 Jan-May); no 12/16-month terms and no defense contractors."
+  superpowers:
+    - "Bare-metal C/C++ firmware (register-level STM32 Cortex-M4, no HAL, FreeRTOS, DMA, FatFS)"
+    - "Secure Dual-A/B OTA bootloaders (VTOR relocation, CRC32 verification, Go signing server, Python fault injection)"
+    - "Custom Altium / KiCad PCB design, signal integrity bring-up, logic analyzer & oscilloscope debugging"
+    - "Silicon / hardware validation & scripting (Verilog/FPGA on DE10, Python test harnesses, I2C/SPI/UART/ADC)"
+  proof_points:
+    - name: "Secure Dual-A/B OTA Firmware Bootloader (STM32)"
+      url: "https://github.com/alex-example"
+      hero_metric: "VTOR relocation, CRC32 integrity, Go chunked signing server, Python fault-injection test suite"
+    - name: "Bare-Metal STM32 IMU Data Logger + Custom Altium PCB Shield"
+      url: "https://alex-example.dev"
+      hero_metric: "FreeRTOS, DMA, FatFS, SD power-cycling recovery, <0.06% clock drift calibration"
+
+compensation:
+  target_range: "Competitive Co-op / Intern Hourly"
+  currency: "CAD"
+  minimum: "Paid Co-op / Internship"
+  location_flexibility: "Waterloo, Hamilton, GTA, Ottawa, Greater Vancouver / BC, or US J-1 hubs (NVIDIA/AMD/Tesla)"
+
+location:
+  country: "Canada"
+  city: "Waterloo"
+  timezone: "EST"
+  visa_status: "Canadian work authorization; J-1 eligible for US internships"
+  authorized_in: ["Canada"]
+  needs_sponsorship: false
+
+language:
+  output: en
+
+spend_tier: standard
+
+cv:
+  output_format: "html"
+  max_pages: 1
+  strict_pages: true
+
+# Hard exclusions enforced by downstream fit-scoring & career-ops evaluation:
+# - Term lengths: 4-month or 8-month ONLY (auto-reject 12-month and 16-month co-ops)
+# - Defense blocklist: L3Harris, Lockheed Martin, Raytheon/RTX, Northrop Grumman,
+#   General Dynamics, BAE Systems, Anduril, Palantir, General Atomics, Thales Defense
