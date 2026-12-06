@@ -1,0 +1,302 @@
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from app.services.llm_client import OllamaClient
+from app.services.profile_store import CandidateProfile, ProfileStore, _strip_secret_keys
+
+_DEFENSE_CONTRACTOR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("L3Harris", re.compile(r"\bl3\s*harris\b", re.IGNORECASE)),
+    ("Lockheed Martin", re.compile(r"\blockheed\s+martin\b", re.IGNORECASE)),
+    ("Raytheon", re.compile(r"\braytheon\b", re.IGNORECASE)),
+    ("Northrop Grumman", re.compile(r"\bnorthrop\s+grumman\b", re.IGNORECASE)),
+    ("General Dynamics", re.compile(r"\bgeneral\s+dynamics\b", re.IGNORECASE)),
+    ("BAE Systems", re.compile(r"\bbae\s+systems\b", re.IGNORECASE)),
+    ("Anduril", re.compile(r"\banduril\b", re.IGNORECASE)),
+    ("Palantir", re.compile(r"\bpalantir\b", re.IGNORECASE)),
+    ("General Atomics", re.compile(r"\bgeneral\s+atomics\b", re.IGNORECASE)),
+    ("Thales Defense", re.compile(r"\bthales\s+defense\b", re.IGNORECASE)),
+)
+_RTX_COMPANY_RE = re.compile(r"\brtx\b", re.IGNORECASE)
+_RTX_CORP_JD_RE = re.compile(r"\brtx\s+(?:corp(?:oration)?|technologies)\b", re.IGNORECASE)
+
+_TERM_12_16_RE = re.compile(
+    r"\b(12|16)(?:\s*(?:or|/|to|-|–)\s*(?:12|16))?\s*[-–—]?\s*months?\b"
+    r"(?!\s*(?:of\s+)?(?:prior\s+|relevant\s+|work\s+)?experience\b)",
+    re.IGNORECASE,
+)
+_TERM_4_8_RE = re.compile(r"\b(?:4|8)\s*[-–—]?\s*months?\b", re.IGNORECASE)
+
+_GATEKEEPER_SYSTEM_PROMPT = """You are the Career-Ops Gatekeeper for an Embedded Systems & Firmware Engineering Co-op candidate.
+Evaluate the job posting strictly against the candidate profile using the Career-Ops A-H rubric:
+A: Core Firmware & Embedded Systems Fit (bare-metal C/C++, STM32, RTOS, drivers)
+B: Hardware / PCB / Bring-Up & Silicon Validation Alignment (Altium, KiCad, FPGA/Verilog, lab equipment)
+C: Co-op / Intern Level & Term Eligibility (4-month or 8-month ONLY; 12/16-month is disqualified)
+D: Work Authorization & J-1 / Canadian Eligibility (flag security clearance or US-citizenship-only locks)
+E: Domain & Non-Defense Compliance (reject defense contractors)
+F: Flagship Proof-Point Overlap (OTA bootloader, DMA/FatFS telemetry logger, custom PCB)
+G: Growth & Tier Signal (1=top tier, 5=low fit)
+H: Tailored Application Readiness (keywords matched/missing and concise drafted answers)
+
+Always return strict JSON with no extra commentary."""
+
+_GATEKEEPER_SCHEMA_HINT = """{
+  "term_months": "4 | 8 | 12 | 16 | unknown",
+  "clearance_or_citizenship_required": false,
+  "defense_contractor": false,
+  "reject_reason": null,
+  "fit_score": 0,
+  "career_ops_tier": 2,
+  "rubric": [{"section": "A", "name": "Core Firmware Fit", "score": 0, "notes": ""}],
+  "matched_keywords": ["C", "STM32"],
+  "missing_keywords": [],
+  "drafted_answers": [{"question": "", "answer": ""}]
+}"""
+
+_ANSWER_BANK_TOPICS = (
+    "firmware_debugging",
+    "hardware_bring_up",
+    "ota_rtos",
+    "coop_availability",
+)
+
+
+class GatekeeperResult(BaseModel):
+    """Structured Stage 1 + Stage 2 Gatekeeper decision and Career-Ops A-H evaluation."""
+
+    decision: Literal["REJECTED", "READY_FOR_REVIEW", "SCOUTED"]
+    term_months: Literal["4", "8", "12", "16", "unknown"] = "unknown"
+    term_unknown: bool = False
+    fit_score: int = 0
+    career_ops_tier: int = 0
+    reject_reason: str | None = None
+    rubric: list[dict[str, Any]] = Field(default_factory=list)
+    matched_keywords: list[str] = Field(default_factory=list)
+    missing_keywords: list[str] = Field(default_factory=list)
+    drafted_answers: list[dict[str, Any]] = Field(default_factory=list)
+
+
+def _compute_tier(fit_score: int) -> int:
+    if fit_score >= 85:
+        return 1
+    if fit_score >= 70:
+        return 2
+    if fit_score >= 55:
+        return 3
+    if fit_score >= 40:
+        return 4
+    return 5
+
+
+def _normalize_term(raw_term: Any) -> tuple[Literal["4", "8", "12", "16", "unknown"], bool]:
+    if raw_term is None:
+        return "unknown", True
+    text = str(raw_term).strip().lower()
+    if text in {"4", "8", "12", "16"}:
+        return text, False  # type: ignore[return-value]
+    return "unknown", True
+
+
+def _coerce_str_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if item is not None]
+
+
+def _coerce_dict_list(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+class Gatekeeper:
+    """Two-stage job filter: deterministic zero-LLM Stage 1 + local Qwen4 Stage 2 rubric."""
+
+    def __init__(
+        self,
+        llm_client: OllamaClient,
+        profile_store: ProfileStore,
+        threshold: int = 70,
+    ) -> None:
+        self.llm_client = llm_client
+        self.profile_store = profile_store
+        self.threshold = threshold
+
+    def _stage1_prefilter(
+        self, job_title: str, company: str, jd_text: str
+    ) -> GatekeeperResult | None:
+        """Reject defense contractors and explicit 12/16-month terms without calling the LLM."""
+        company_and_title = f"{company}\n{job_title}"
+        combined = f"{company}\n{job_title}\n{jd_text}"
+
+        for contractor, pattern in _DEFENSE_CONTRACTOR_PATTERNS:
+            if pattern.search(combined):
+                return GatekeeperResult(
+                    decision="REJECTED",
+                    term_months="unknown",
+                    term_unknown=False,
+                    fit_score=0,
+                    career_ops_tier=5,
+                    reject_reason=f"Defense contractor excluded by policy: {contractor}.",
+                )
+
+        if _RTX_COMPANY_RE.search(company_and_title) or _RTX_CORP_JD_RE.search(jd_text):
+            return GatekeeperResult(
+                decision="REJECTED",
+                term_months="unknown",
+                term_unknown=False,
+                fit_score=0,
+                career_ops_tier=5,
+                reject_reason="Defense contractor excluded by policy: RTX.",
+            )
+
+        title_match = _TERM_12_16_RE.search(job_title)
+        if title_match:
+            months: Literal["12", "16"] = "16" if title_match.group(1) == "16" else "12"
+            return GatekeeperResult(
+                decision="REJECTED",
+                term_months=months,
+                term_unknown=False,
+                fit_score=0,
+                career_ops_tier=5,
+                reject_reason=f"Excluded {months}-month co-op term (4-month or 8-month only).",
+            )
+
+        jd_match = _TERM_12_16_RE.search(jd_text)
+        if jd_match and not _TERM_4_8_RE.search(jd_text):
+            months = "16" if jd_match.group(1) == "16" else "12"
+            return GatekeeperResult(
+                decision="REJECTED",
+                term_months=months,
+                term_unknown=False,
+                fit_score=0,
+                career_ops_tier=5,
+                reject_reason=f"Excluded {months}-month co-op term (4-month or 8-month only).",
+            )
+
+        return None
+
+    async def evaluate(
+        self, job_title: str, company: str, jd_text: str
+    ) -> GatekeeperResult:
+        """Run Stage 1 hard exclusions, then Stage 2 Qwen4 A-H rubric scoring."""
+        stage1_rejection = self._stage1_prefilter(job_title, company, jd_text)
+        if stage1_rejection is not None:
+            return stage1_rejection
+
+        candidate_context = self.profile_store.to_llm_context()
+        prompt = (
+            "Evaluate this job posting against the candidate profile.\n\n"
+            f"Job Title: {job_title}\n"
+            f"Company: {company}\n\n"
+            f"Job Description:\n{jd_text}\n\n"
+            f"Candidate Profile (JSON):\n{json.dumps(candidate_context, indent=2)}"
+        )
+
+        settings_obj = getattr(self.llm_client, "settings", None)
+        reasoning_model = getattr(settings_obj, "ollama_reasoning_model", None)
+        raw = await self.llm_client.chat_json(
+            prompt=prompt,
+            system=_GATEKEEPER_SYSTEM_PROMPT,
+            model=reasoning_model,
+            schema_hint=_GATEKEEPER_SCHEMA_HINT,
+        )
+
+        term_months, term_unknown = _normalize_term(raw.get("term_months"))
+
+        try:
+            fit_score = max(0, min(100, int(raw.get("fit_score", 0))))
+        except (TypeError, ValueError):
+            fit_score = 0
+
+        try:
+            career_ops_tier = int(raw.get("career_ops_tier") or _compute_tier(fit_score))
+        except (TypeError, ValueError):
+            career_ops_tier = _compute_tier(fit_score)
+
+        clearance_locked = bool(raw.get("clearance_or_citizenship_required", False))
+        defense_flag = bool(raw.get("defense_contractor", False))
+        raw_reject_reason = raw.get("reject_reason")
+        reject_reason_str = (
+            str(raw_reject_reason).strip() if raw_reject_reason else None
+        )
+
+        if defense_flag:
+            decision: Literal["REJECTED", "READY_FOR_REVIEW", "SCOUTED"] = "REJECTED"
+            reject_reason = reject_reason_str or "Defense contractor excluded by policy."
+        elif clearance_locked:
+            decision = "REJECTED"
+            reject_reason = (
+                reject_reason_str
+                or "Security clearance or restricted citizenship required."
+            )
+        elif term_months in {"12", "16"}:
+            decision = "REJECTED"
+            reject_reason = (
+                reject_reason_str
+                or f"Excluded {term_months}-month co-op term (4-month or 8-month only)."
+            )
+        elif term_unknown:
+            decision = "SCOUTED"
+            reject_reason = None
+        elif fit_score >= self.threshold:
+            decision = "READY_FOR_REVIEW"
+            reject_reason = None
+        else:
+            decision = "SCOUTED"
+            reject_reason = None
+
+        return GatekeeperResult(
+            decision=decision,
+            term_months=term_months,
+            term_unknown=term_unknown,
+            fit_score=fit_score,
+            career_ops_tier=career_ops_tier,
+            reject_reason=reject_reason,
+            rubric=_coerce_dict_list(raw.get("rubric")),
+            matched_keywords=_coerce_str_list(raw.get("matched_keywords")),
+            missing_keywords=_coerce_str_list(raw.get("missing_keywords")),
+            drafted_answers=_coerce_dict_list(raw.get("drafted_answers")),
+        )
+
+    async def refresh_answer_bank(self, profile: CandidateProfile) -> dict[str, str]:
+        """Generate reusable engineering & availability answers from a sanitized profile."""
+        sanitized_profile = _strip_secret_keys(profile.model_dump(mode="json"))
+        prompt = (
+            "Generate concise, authentic first-person co-op application answers for each topic "
+            "using only concrete facts from the candidate profile below.\n"
+            "Topics required: firmware_debugging, hardware_bring_up, ota_rtos, coop_availability.\n\n"
+            f"Candidate Profile (JSON):\n{json.dumps(sanitized_profile, indent=2)}"
+        )
+        system = (
+            "You draft concise, technical, first-person co-op application answers grounded in "
+            "the candidate's actual projects and work authorization. Return JSON only."
+        )
+        schema_hint = (
+            '{"firmware_debugging": "...", "hardware_bring_up": "...", '
+            '"ota_rtos": "...", "coop_availability": "..."}'
+        )
+
+        settings_obj = getattr(self.llm_client, "settings", None)
+        reasoning_model = getattr(settings_obj, "ollama_reasoning_model", None)
+        raw = await self.llm_client.chat_json(
+            prompt=prompt,
+            system=system,
+            model=reasoning_model,
+            schema_hint=schema_hint,
+        )
+
+        source_dict = raw.get("answers") if isinstance(raw.get("answers"), dict) else raw
+        bank: dict[str, str] = {}
+        for key, value in source_dict.items():
+            if value is not None and str(value).strip():
+                bank[str(key)] = str(value).strip()
+
+        for topic in _ANSWER_BANK_TOPICS:
+            bank.setdefault(topic, "")
+
+        return bank
