@@ -50,13 +50,18 @@ async def test_unwrap_url_handles_redirect_chain_and_invalid_schemes(
     js_stub_url = "https://tracker.example.com/js-redirect"
     meta_stub_url = "https://tracker.example.com/meta-redirect"
 
+    seen_requests: list[str] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
         url_str = str(request.url)
-        if url_str.startswith("https://short.example.com/nv"):
+        seen_requests.append(url_str)
+        if url_str == "https://short.example.com/nv?utm_source=newsletter&ref=partner_token":
             return httpx.Response(
                 302,
                 headers={"Location": "https://mid.example.com/hop?utm_campaign=fall"},
             )
+        if url_str.startswith("https://short.example.com/nv"):
+            return httpx.Response(404)
         if url_str.startswith("https://mid.example.com/hop"):
             return httpx.Response(302, headers={"Location": target_workday_url})
         if url_str.startswith("https://nvidia.wd5.myworkdayjobs.com/"):
@@ -89,8 +94,9 @@ async def test_unwrap_url_handles_redirect_chain_and_invalid_schemes(
     monkeypatch.setattr(httpx, "AsyncClient", patched_async_client)
 
     resolved = await unwrap_and_canonicalize(
-        "https://short.example.com/nv?utm_source=newsletter&ref=top"
+        "https://short.example.com/nv?utm_source=newsletter&ref=partner_token"
     )
+    assert seen_requests[0] == "https://short.example.com/nv?utm_source=newsletter&ref=partner_token"
     assert resolved == (
         "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite/"
         "job/Santa-Clara/Firmware-Intern_JR1234?gh_jid=42"
@@ -383,3 +389,141 @@ async def test_gatekeeper_parses_fenced_json_and_defaults_unknown_term(
         "coop_availability",
     }
     assert all(isinstance(v, str) and len(v) > 0 for v in bank.values())
+
+
+@pytest.mark.asyncio
+async def test_gatekeeper_regression_rtx_title_graduation_boilerplate_compound_ranges_and_coercion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    store = _make_profile_store(tmp_path)
+
+    # Stage 1 still rejects actual RTX defense company & RTX Corporation title without LLM
+    class FailingLLMClient:
+        settings = Settings(_env_file=None)
+
+        async def chat_json(self, *args, **kwargs):
+            raise AssertionError("LLM must not be invoked for Stage 1 rejections")
+
+    stage1_gk = Gatekeeper(llm_client=FailingLLMClient(), profile_store=store, threshold=70)
+    rtx_company = await stage1_gk.evaluate(
+        job_title="Firmware Intern (4-Month)",
+        company="RTX",
+        jd_text="4-month embedded firmware internship.",
+    )
+    assert rtx_company.decision == "REJECTED"
+
+    rtx_corp_title = await stage1_gk.evaluate(
+        job_title="RTX Corporation Firmware Intern (4-Month)",
+        company="Undisclosed",
+        jd_text="4-month embedded firmware internship.",
+    )
+    assert rtx_corp_title.decision == "REJECTED"
+
+    # Stage 2 regression responses for cases that MUST pass Stage 1 + exercise robust coercion
+    queued_responses: list[str] = [
+        # 1. GeForce RTX Firmware Intern at NVIDIA + stringified booleans + float fit_score + "4 months"
+        """```json
+{
+  "term_months": "4 months",
+  "fit_score": "74.6",
+  "career_ops_tier": "2.0",
+  "clearance_or_citizenship_required": "false",
+  "defense_contractor": "no",
+  "rubric": [],
+  "matched_keywords": ["C", "Firmware"],
+  "missing_keywords": [],
+  "drafted_answers": []
+}
+```""",
+        # 2. Graduation boilerplate JD (Summer 2027, 12 months remaining) -> passes Stage 1 -> READY_FOR_REVIEW
+        """```json
+{
+  "term_months": "4",
+  "fit_score": 81,
+  "clearance_or_citizenship_required": "no",
+  "defense_contractor": "false"
+}
+```""",
+        # 3. Compound range in title ("8-12 Months") -> passes Stage 1 -> Stage 2 evaluates
+        """```json
+{
+  "term_months": 8.0,
+  "fit_score": 78,
+  "clearance_or_citizenship_required": false,
+  "defense_contractor": false
+}
+```""",
+        # 4. Compound list in JD ("4, 8, or 12 months") with Stage 2 returning "16-month" -> REJECTED
+        """```json
+{
+  "term_months": "16-month",
+  "fit_score": 85,
+  "clearance_or_citizenship_required": false,
+  "defense_contractor": false
+}
+```""",
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = queued_responses.pop(0)
+        return httpx.Response(
+            200,
+            json={"message": {"role": "assistant", "content": content}},
+        )
+
+    transport = httpx.MockTransport(handler)
+    real_async_client = httpx.AsyncClient
+
+    def patched_async_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", patched_async_client)
+
+    gatekeeper = Gatekeeper(
+        llm_client=OllamaClient(Settings(_env_file=None)),
+        profile_store=store,
+        threshold=70,
+    )
+
+    # 1. "GeForce RTX Firmware Intern" at NVIDIA must NOT be Stage-1 rejected
+    res_rtx_gpu = await gatekeeper.evaluate(
+        job_title="GeForce RTX Firmware Intern",
+        company="NVIDIA",
+        jd_text="Develop bare-metal C/C++ GPU firmware for RTX platforms.",
+    )
+    assert res_rtx_gpu.decision == "READY_FOR_REVIEW"
+    assert res_rtx_gpu.term_months == "4"
+    assert res_rtx_gpu.term_unknown is False
+    assert res_rtx_gpu.fit_score == 75
+    assert res_rtx_gpu.career_ops_tier == 2
+
+    # 2. Graduation boilerplate ("within 12 months" / "12 months remaining") must NOT trigger Stage 1
+    res_grad = await gatekeeper.evaluate(
+        job_title="Embedded Firmware Intern (Summer 2027)",
+        company="AMD",
+        jd_text="Must be graduating within 12 months of graduation or have at least 12 months remaining.",
+    )
+    assert res_grad.decision == "READY_FOR_REVIEW"
+    assert res_grad.term_months == "4"
+
+    # 3. Compound range in title ("8-12 Months") must NOT trigger Stage 1
+    res_compound_title = await gatekeeper.evaluate(
+        job_title="Firmware Co-op (8-12 Months)",
+        company="Tenstorrent",
+        jd_text="Work on RISC-V firmware bring-up.",
+    )
+    assert res_compound_title.decision == "READY_FOR_REVIEW"
+    assert res_compound_title.term_months == "8"
+
+    # 4. Compound list in JD ("4, 8, or 12 months") reaches Stage 2; "16-month" in Stage 2 -> REJECTED
+    res_compound_jd = await gatekeeper.evaluate(
+        job_title="Embedded Intern",
+        company="Rivian",
+        jd_text="Open to 4, 8, or 12 months co-op durations.",
+    )
+    assert res_compound_jd.decision == "REJECTED"
+    assert res_compound_jd.term_months == "16"
+    assert res_compound_jd.term_unknown is False
+    assert len(queued_responses) == 0

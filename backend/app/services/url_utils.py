@@ -30,8 +30,8 @@ _JS_STUB_MAX_BYTES = 8192
 _FALLBACK_STATUS_CODES = {401, 403, 429, 503}
 
 
-def _validate_and_canonicalize(url: str) -> str:
-    """Validate http(s) scheme/host and strip tracking query parameters."""
+def _validate_url(url: str) -> str:
+    """Validate http(s) scheme and non-empty host without stripping query parameters."""
     raw = (url or "").strip()
     parsed = urlparse(raw)
     scheme = parsed.scheme.lower()
@@ -40,6 +40,14 @@ def _validate_and_canonicalize(url: str) -> str:
     if scheme not in _ALLOWED_SCHEMES or not netloc:
         raise ValueError(f"Disallowed or invalid URL (must be http/https): {url!r}")
 
+    return urlunparse((scheme, netloc, parsed.path, parsed.params, parsed.query, ""))
+
+
+def _canonicalize_url(url: str) -> str:
+    """Validate http(s) scheme/host and strip tracking query parameters."""
+    validated = _validate_url(url)
+    parsed = urlparse(validated)
+
     filtered_params = [
         (key, value)
         for key, value in parse_qsl(parsed.query, keep_blank_values=True)
@@ -47,7 +55,7 @@ def _validate_and_canonicalize(url: str) -> str:
         and key.lower() not in _TRACKING_PARAM_NAMES
     ]
     cleaned_query = urlencode(filtered_params, doseq=True)
-    return urlunparse((scheme, netloc, parsed.path, "", cleaned_query, ""))
+    return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", cleaned_query, ""))
 
 
 def _is_js_or_meta_redirect_stub(body: str) -> bool:
@@ -65,30 +73,30 @@ async def unwrap_and_canonicalize(
     url: str,
     playwright_fallback: Callable[[str], Awaitable[str]] | None = None,
 ) -> str:
-    """Follow HTTP redirects, strip tracking params, and fall back to Playwright on JS stubs."""
-    canonical_input = _validate_and_canonicalize(url)
+    """Follow HTTP redirects with raw params intact, then strip tracking params at the end."""
+    validated_raw = _validate_url(url)
 
     try:
         async with httpx.AsyncClient(follow_redirects=True, timeout=8.0) as client:
-            response = await client.get(canonical_input)
+            response = await client.get(validated_raw)
     except httpx.HTTPError:
         if playwright_fallback is not None:
-            resolved = await playwright_fallback(canonical_input)
-            return _validate_and_canonicalize(resolved)
+            resolved = await playwright_fallback(validated_raw)
+            return _canonicalize_url(resolved)
         raise
 
-    final_url = _validate_and_canonicalize(str(response.url))
+    resolved_response_url = _validate_url(str(response.url))
 
     if response.status_code in _FALLBACK_STATUS_CODES and playwright_fallback is not None:
-        resolved = await playwright_fallback(final_url)
-        return _validate_and_canonicalize(resolved)
+        resolved = await playwright_fallback(resolved_response_url)
+        return _canonicalize_url(resolved)
 
     content_type = response.headers.get("content-type", "").lower()
     if (not content_type or "html" in content_type) and _is_js_or_meta_redirect_stub(
         response.text
     ):
         if playwright_fallback is not None:
-            resolved = await playwright_fallback(final_url)
-            return _validate_and_canonicalize(resolved)
+            resolved = await playwright_fallback(resolved_response_url)
+            return _canonicalize_url(resolved)
 
-    return final_url
+    return _canonicalize_url(resolved_response_url)

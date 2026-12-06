@@ -24,12 +24,29 @@ _DEFENSE_CONTRACTOR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _RTX_COMPANY_RE = re.compile(r"\brtx\b", re.IGNORECASE)
 _RTX_CORP_JD_RE = re.compile(r"\brtx\s+(?:corp(?:oration)?|technologies)\b", re.IGNORECASE)
 
-_TERM_12_16_RE = re.compile(
-    r"\b(12|16)(?:\s*(?:or|/|to|-|–)\s*(?:12|16))?\s*[-–—]?\s*months?\b"
-    r"(?!\s*(?:of\s+)?(?:prior\s+|relevant\s+|work\s+)?experience\b)",
+_TERM_4_8_IN_RANGE_RE = re.compile(
+    r"(?:\b(?:4|8)\s*(?:,|/|or|to|-|–|—)\s*(?:4|8|12|16)\b"
+    r"|\b(?:4|8)\s*[-–—]?\s*months?\b"
+    r"(?!\s*(?:of\s+)?(?:prior\s+|relevant\s+|work\s+)?experience\b)"
+    r"|\b(?:4|8)\s*,\s*(?:8|12|16)[^.\n]{0,20}\bmonths?\b)",
     re.IGNORECASE,
 )
-_TERM_4_8_RE = re.compile(r"\b(?:4|8)\s*[-–—]?\s*months?\b", re.IGNORECASE)
+_TITLE_TERM_12_16_RE = re.compile(
+    r"\b(12|16)(?:\s*(?:or|/|to|-|–|—)\s*(?:12|16))?\s*[-–—]?\s*months?\b",
+    re.IGNORECASE,
+)
+_JD_TERM_12_16_RE = re.compile(
+    r"(?:\b(12|16)(?:\s*(?:or|/|to|-|–|—)\s*(?:12|16))?\s*[-–—]?\s*months?\b"
+    r"[^.\n]{0,25}\b(?:co-?op|intern(?:ship)?|work\s*term|term|placement|duration|program|contract|rotation)\b"
+    r"|\b(?:term(?:\s+length)?|duration|length|co-?op|intern(?:ship)?|placement|work\s*term)\b"
+    r"[^.\n]{0,25}\b(12|16)(?:\s*(?:or|/|to|-|–|—)\s*(?:12|16))?\s*[-–—]?\s*months?\b)",
+    re.IGNORECASE,
+)
+_BOILERPLATE_12_16_RE = re.compile(
+    r"(?:\b(?:within|at\s+least)\s+(?:12|16)\s*months?\b"
+    r"|\b(?:12|16)\s*[-–—]?\s*months?\s*(?:of\s+graduation|remaining|until\s+graduation|(?:of\s+)?(?:prior\s+|relevant\s+|work\s+)?experience)\b)",
+    re.IGNORECASE,
+)
 
 _GATEKEEPER_SYSTEM_PROMPT = """You are the Career-Ops Gatekeeper for an Embedded Systems & Firmware Engineering Co-op candidate.
 Evaluate the job posting strictly against the candidate profile using the Career-Ops A-H rubric:
@@ -92,13 +109,37 @@ def _compute_tier(fit_score: int) -> int:
     return 5
 
 
+_TERM_VALUE_RE = re.compile(
+    r"^\s*(4|8|12|16)(?:\.0+)?(?:\s*[-–—]?\s*(?:months?|mos?))?\s*$",
+    re.IGNORECASE,
+)
+
+
 def _normalize_term(raw_term: Any) -> tuple[Literal["4", "8", "12", "16", "unknown"], bool]:
-    if raw_term is None:
+    if raw_term is None or isinstance(raw_term, bool):
         return "unknown", True
-    text = str(raw_term).strip().lower()
-    if text in {"4", "8", "12", "16"}:
-        return text, False  # type: ignore[return-value]
+    if isinstance(raw_term, (int, float)):
+        if float(raw_term).is_integer() and int(raw_term) in {4, 8, 12, 16}:
+            return str(int(raw_term)), False  # type: ignore[return-value]
+        return "unknown", True
+    match = _TERM_VALUE_RE.match(str(raw_term))
+    if match:
+        return match.group(1), False  # type: ignore[return-value]
     return "unknown", True
+
+
+def _coerce_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "y"}:
+            return True
+        if normalized in {"false", "0", "no", "n", "", "null", "none"}:
+            return False
+    return default
 
 
 def _coerce_str_list(value: Any) -> list[str]:
@@ -130,7 +171,7 @@ class Gatekeeper:
         self, job_title: str, company: str, jd_text: str
     ) -> GatekeeperResult | None:
         """Reject defense contractors and explicit 12/16-month terms without calling the LLM."""
-        company_and_title = f"{company}\n{job_title}"
+        title_and_jd = f"{job_title}\n{jd_text}"
         combined = f"{company}\n{job_title}\n{jd_text}"
 
         for contractor, pattern in _DEFENSE_CONTRACTOR_PATTERNS:
@@ -144,7 +185,7 @@ class Gatekeeper:
                     reject_reason=f"Defense contractor excluded by policy: {contractor}.",
                 )
 
-        if _RTX_COMPANY_RE.search(company_and_title) or _RTX_CORP_JD_RE.search(jd_text):
+        if _RTX_COMPANY_RE.search(company) or _RTX_CORP_JD_RE.search(title_and_jd):
             return GatekeeperResult(
                 decision="REJECTED",
                 term_months="unknown",
@@ -154,8 +195,8 @@ class Gatekeeper:
                 reject_reason="Defense contractor excluded by policy: RTX.",
             )
 
-        title_match = _TERM_12_16_RE.search(job_title)
-        if title_match:
+        title_match = _TITLE_TERM_12_16_RE.search(job_title)
+        if title_match and not _TERM_4_8_IN_RANGE_RE.search(job_title):
             months: Literal["12", "16"] = "16" if title_match.group(1) == "16" else "12"
             return GatekeeperResult(
                 decision="REJECTED",
@@ -166,9 +207,11 @@ class Gatekeeper:
                 reject_reason=f"Excluded {months}-month co-op term (4-month or 8-month only).",
             )
 
-        jd_match = _TERM_12_16_RE.search(jd_text)
-        if jd_match and not _TERM_4_8_RE.search(jd_text):
-            months = "16" if jd_match.group(1) == "16" else "12"
+        jd_cleaned = _BOILERPLATE_12_16_RE.sub(" ", jd_text)
+        jd_match = _JD_TERM_12_16_RE.search(jd_cleaned)
+        if jd_match and not _TERM_4_8_IN_RANGE_RE.search(jd_cleaned):
+            matched_num = jd_match.group(1) or jd_match.group(2)
+            months = "16" if matched_num == "16" else "12"
             return GatekeeperResult(
                 decision="REJECTED",
                 term_months=months,
@@ -209,17 +252,21 @@ class Gatekeeper:
         term_months, term_unknown = _normalize_term(raw.get("term_months"))
 
         try:
-            fit_score = max(0, min(100, int(raw.get("fit_score", 0))))
-        except (TypeError, ValueError):
+            raw_score = raw.get("fit_score", 0)
+            fit_score = max(0, min(100, int(round(float(0 if raw_score is None else raw_score)))))
+        except (TypeError, ValueError, OverflowError):
             fit_score = 0
 
         try:
-            career_ops_tier = int(raw.get("career_ops_tier") or _compute_tier(fit_score))
-        except (TypeError, ValueError):
+            raw_tier = raw.get("career_ops_tier")
+            career_ops_tier = (
+                int(round(float(raw_tier))) if raw_tier is not None else _compute_tier(fit_score)
+            )
+        except (TypeError, ValueError, OverflowError):
             career_ops_tier = _compute_tier(fit_score)
 
-        clearance_locked = bool(raw.get("clearance_or_citizenship_required", False))
-        defense_flag = bool(raw.get("defense_contractor", False))
+        clearance_locked = _coerce_bool(raw.get("clearance_or_citizenship_required"), default=False)
+        defense_flag = _coerce_bool(raw.get("defense_contractor"), default=False)
         raw_reject_reason = raw.get("reject_reason")
         reject_reason_str = (
             str(raw_reject_reason).strip() if raw_reject_reason else None
