@@ -16,6 +16,7 @@ from app.services.auto_apply.guardrails import detect_otp_or_captcha, is_submit_
 from app.services.auto_apply.tier1_playwright import (
     Tier1PlaywrightFiller,
     Tier1Result,
+    _resolve_profile_value,
     capture_user_interventions,
 )
 from app.services.credential_store import CredentialStore
@@ -352,8 +353,14 @@ async def test_tier1_auto_signs_in_with_keyring_and_pauses_only_on_otp_or_captch
                 assert await page.evaluate("() => window.__signedInHasPassword") is True
                 assert await page.locator("#otp-input").is_visible() is True
 
-                # Verify CAPTCHA detection as well
+                # Verify CAPTCHA detection ignores hidden ancestor containers
                 captcha_page = await browser.contexts[0].new_page()
+                await captcha_page.set_content(
+                    '<section style="display:none"><div class="cf-turnstile" data-sitekey="abc"></div></section>'
+                )
+                assert await detect_otp_or_captcha(captcha_page) is None
+
+                # Verify visible CAPTCHA widget is detected
                 await captcha_page.set_content(
                     '<div class="cf-turnstile" data-sitekey="abc"></div>'
                 )
@@ -407,6 +414,19 @@ async def test_dom_readback_handles_closed_tab_gracefully(
                         "Built bare-metal STM32 OTA bootloader and custom Altium PCBs."
                     )
                     await page.locator("#internal_pin").fill("secret-pin-999")
+                    # Add an untouched optional <select> with empty value and placeholder text
+                    await page.evaluate(
+                        """() => {
+                            const form = document.getElementById('application_form');
+                            const wrap = document.createElement('div');
+                            wrap.innerHTML = '<label for="optional_ref">Referral Source</label>'
+                              + '<select id="optional_ref" name="optional_ref">'
+                              + '<option value="">-- Select --</option>'
+                              + '<option value="linkedin">LinkedIn</option>'
+                              + '</select>';
+                            form.appendChild(wrap);
+                        }"""
+                    )
                 finally:
                     await browser.close()
 
@@ -428,6 +448,8 @@ async def test_dom_readback_handles_closed_tab_gracefully(
                 f"{e.question_text} {e.answer}" for e in memory_store.list_all()
             )
             assert "secret-pin-999" not in all_stored
+            assert "-- Select --" not in all_stored
+            assert memory_store.lookup_best("Referral Source", ats_scope="greenhouse") is None
 
             # Close the tab and ensure DOM readback returns [] cleanly without raising
             async with async_playwright() as p:
@@ -511,6 +533,101 @@ async def test_tier1_icims_fills_inside_iframe(
                 )
                 assert uploaded == "resume.pdf"
                 assert await page.evaluate("() => window.__submitted") is False
+            finally:
+                await browser.close()
+    finally:
+        await manager.close()
+
+
+def test_resolve_profile_value_avoids_address_substring_collisions():
+    profile = CandidateProfile(
+        city="Waterloo",
+        province_state="ON",
+        country="Canada",
+        work_authorization_us=False,
+        requires_sponsorship_us=True,
+        requires_sponsorship=False,
+        ethnicity="Prefer not to say",
+    )
+    assert (
+        _resolve_profile_value(
+            {"label": "Are you legally authorized to work in the United States?"},
+            profile,
+        )
+        == "No"
+    )
+    assert (
+        _resolve_profile_value(
+            {"label": "Will you require visa sponsorship in the United States?"},
+            profile,
+        )
+        == "Yes"
+    )
+    assert (
+        _resolve_profile_value(
+            {"label": "Do you require sponsorship in this country?"},
+            profile,
+        )
+        == "No"
+    )
+    assert _resolve_profile_value({"label": "Ethnicity"}, profile) == "Prefer not to say"
+    assert _resolve_profile_value({"label": "City"}, profile) == "Waterloo"
+    assert _resolve_profile_value({"label": "State / Province"}, profile) == "ON"
+
+
+@pytest.mark.asyncio
+async def test_tier1_checkbox_filled_and_required_unchecked_reported(
+    tmp_path: Path,
+    test_stores,
+    sample_pdf: Path,
+    sample_profile: CandidateProfile,
+):
+    memory_store, credential_store = test_stores
+    html_file = tmp_path / "checkbox_form.html"
+    html_file.write_text(
+        """<!DOCTYPE html>
+        <html><body><form>
+          <label for="coop_cb">Are you currently enrolled in a co-op program?</label>
+          <input id="coop_cb" type="checkbox" required />
+          <label for="consent_cb">I agree to the privacy policy *</label>
+          <input id="consent_cb" type="checkbox" required />
+        </form></body></html>""",
+        encoding="utf-8",
+    )
+    port = _free_port()
+    manager = BrowserManager(
+        cdp_port=port,
+        user_data_dir=tmp_path / "browser_profile",
+        headless=True,
+    )
+    try:
+        filler = Tier1PlaywrightFiller(memory_store, credential_store)
+        async with manager.acquire_session() as cdp_url:
+            result = await filler.fill(
+                cdp_url=cdp_url,
+                job_url=html_file.as_uri(),
+                ats_type="generic",
+                resume_path=sample_pdf,
+                profile=sample_profile,
+                tenant_host="example.com",
+            )
+
+        assert result.filled_count == 1
+        assert any(
+            "privacy policy" in (f.get("label") or "").lower()
+            for f in result.remaining_fields
+        )
+        async with async_playwright() as p:
+            browser = await p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+            try:
+                page = next(
+                    pg
+                    for ctx in browser.contexts
+                    for pg in ctx.pages
+                    if "checkbox_form.html" in pg.url
+                )
+                assert await page.locator("#coop_cb").is_checked() is True
+                assert await page.locator("#consent_cb").is_checked() is False
             finally:
                 await browser.close()
     finally:

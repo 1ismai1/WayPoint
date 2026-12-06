@@ -245,33 +245,10 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
         return profile.github_url or profile.portfolio_url or None
     if any(tok in meta for tok in ("portfolio", "website", "personal site")):
         return profile.portfolio_url or None
-    if any(tok in meta for tok in ("street", "address")):
-        return profile.address or None
-    if "city" in meta:
-        return profile.city or None
-    if "province" in meta or "state" in meta:
-        return profile.province_state or None
-    if "postal" in meta or "zip" in meta:
-        return profile.postal_code or None
-    if "country" in meta and "authorized" not in meta:
-        return profile.country or None
-    if "location" in meta:
-        return profile.location or None
-    if any(tok in meta for tok in ("university", "school", "college")):
-        return profile.university or None
-    if "degree" in meta:
-        return profile.degree or None
-    if any(tok in meta for tok in ("major", "field of study", "discipline")):
-        return profile.major or None
-    if "graduation" in meta or "grad date" in meta:
-        return profile.graduation_date or None
-    if "gpa" in meta:
-        return profile.gpa or None
-
     if any(tok in meta for tok in ("authorized", "work auth", "eligible to work", "legally")):
         if "canada" in meta:
             return "Yes" if profile.work_authorization_canada else "No"
-        if any(tok in meta for tok in ("united states", "u.s.", " usa")):
+        if "united states" in meta or "u.s." in meta or re.search(r"\busa?\b", meta):
             return "Yes" if profile.work_authorization_us else "No"
         return (
             "Yes"
@@ -282,7 +259,7 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
     if "sponsorship" in meta or "sponsor" in meta:
         if "canada" in meta:
             return "Yes" if profile.requires_sponsorship_canada else "No"
-        if any(tok in meta for tok in ("united states", "u.s.", " usa")):
+        if "united states" in meta or "u.s." in meta or re.search(r"\busa?\b", meta):
             return "Yes" if profile.requires_sponsorship_us else "No"
         return "Yes" if profile.requires_sponsorship else "No"
 
@@ -291,12 +268,35 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
 
     if "gender" in meta:
         return profile.gender or None
-    if "ethnicity" in meta or "race" in meta:
+    if "ethnicity" in meta or re.search(r"\brace\b", meta):
         return profile.ethnicity or None
     if "veteran" in meta:
         return profile.veteran_status or None
     if "disability" in meta:
         return profile.disability_status or None
+
+    if re.search(r"\b(street|address)\b", meta):
+        return profile.address or None
+    if re.search(r"\bcity\b", meta):
+        return profile.city or None
+    if re.search(r"\b(province|state)\b", meta) and "united states" not in meta:
+        return profile.province_state or None
+    if re.search(r"\b(postal|zip)\b", meta):
+        return profile.postal_code or None
+    if re.search(r"\bcountry\b", meta):
+        return profile.country or None
+    if re.search(r"\blocation\b", meta):
+        return profile.location or None
+    if any(tok in meta for tok in ("university", "school", "college")):
+        return profile.university or None
+    if re.search(r"\bdegree\b", meta):
+        return profile.degree or None
+    if any(tok in meta for tok in ("major", "field of study", "discipline")):
+        return profile.major or None
+    if "graduation" in meta or "grad date" in meta:
+        return profile.graduation_date or None
+    if re.search(r"\bgpa\b", meta):
+        return profile.gpa or None
 
     return None
 
@@ -403,9 +403,9 @@ class Tier1PlaywrightFiller:
                 continue
 
             already_filled = (
-                bool(field.get("value", "").strip())
-                if field.get("tag") != "checkbox" and field_type != "radio"
-                else bool(field.get("checked"))
+                bool(field.get("checked"))
+                if field_type in ("checkbox", "radio")
+                else bool(field.get("value", "").strip())
             )
             if already_filled:
                 continue
@@ -607,11 +607,10 @@ async def capture_user_interventions(
                             continue
 
                         if field.get("tag") == "select":
-                            answer = (
-                                field.get("selected_text")
-                                or field.get("value")
-                                or ""
-                            ).strip()
+                            raw_val = (field.get("value") or "").strip()
+                            if not raw_val:
+                                continue
+                            answer = (field.get("selected_text") or raw_val).strip()
                         elif field_type in ("checkbox", "radio"):
                             if not field.get("checked"):
                                 continue

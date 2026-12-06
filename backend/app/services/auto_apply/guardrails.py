@@ -81,8 +81,13 @@ _DETECT_AUTH_GATE_JS = """
   // 1. CAPTCHA widgets, iframes, and challenge prompts
   const isNotHidden = (el) => {
     if (!el) return false;
-    const style = window.getComputedStyle(el);
-    return style.display !== 'none' && style.visibility !== 'hidden';
+    for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+      const style = window.getComputedStyle(cur);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+        return false;
+      }
+    }
+    return true;
   };
   const explicitCaptchaSelectors = [
     'iframe[src*="recaptcha"]',
