@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     ollama_reasoning_model: str = "qwen4:35b-a3b"
     ollama_agent_model: str = "qwen3:8b"
+    # Model that grades jobs during scans (fit score, term, drafted answers).
+    # 8B is ~3-4x faster; set OLLAMA_SCORING_MODEL=qwen4:35b-a3b in backend/.env to go back.
+    ollama_scoring_model: str = "qwen3:8b"
     ollama_keep_alive: str = "5m"
     ollama_num_ctx: int = 12288
     fit_score_threshold: int = 70

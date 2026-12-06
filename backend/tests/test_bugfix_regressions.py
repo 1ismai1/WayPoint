@@ -428,3 +428,17 @@ async def test_scan_scores_hand_promoted_and_carried_over_jobs(tmp_path, monkeyp
         b = session.query(Job).filter_by(company="B").one()
         assert b.fit_score == 60 and b.status == JobStatus.READY_FOR_REVIEW.value
     assert count_unscored_jobs(sf) == 0
+
+
+@pytest.mark.asyncio
+async def test_gatekeeper_grades_with_scoring_model() -> None:
+    from types import SimpleNamespace
+
+    llm = AsyncMock()
+    llm.settings = SimpleNamespace(ollama_scoring_model="qwen3:8b", ollama_reasoning_model="qwen4:35b-a3b")
+    llm.chat_json.return_value = {"term_months": 4, "fit_score": 80, "career_ops_tier": 1}
+    profile_store = AsyncMock()
+    profile_store.to_llm_context = lambda: {}
+    gk = Gatekeeper(llm_client=llm, profile_store=profile_store, threshold=70)
+    await gk.evaluate(job_title="Firmware Co-op", company="Acme", jd_text="4-month co-op.")
+    assert llm.chat_json.call_args.kwargs["model"] == "qwen3:8b"

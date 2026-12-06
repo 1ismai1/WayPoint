@@ -270,11 +270,13 @@ class Gatekeeper:
         )
 
         settings_obj = getattr(self.llm_client, "settings", None)
-        reasoning_model = getattr(settings_obj, "ollama_reasoning_model", None)
+        scoring_model = getattr(settings_obj, "ollama_scoring_model", None) or getattr(
+            settings_obj, "ollama_reasoning_model", None
+        )
         raw = await self.llm_client.chat_json(
             prompt=prompt,
             system=_GATEKEEPER_SYSTEM_PROMPT,
-            model=reasoning_model,
+            model=scoring_model,
             schema_hint=_GATEKEEPER_SCHEMA_HINT,
         )
 
