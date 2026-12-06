@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
+from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Job, JobStatus
@@ -21,6 +23,7 @@ from app.services.auto_apply.tier2_browser_use import (
     Tier2Result,
 )
 from app.services.credential_store import CredentialStore
+from app.services.jd_fetcher import is_job_board_url, resolve_job_board_apply_url
 from app.services.memory_store import MemoryStore
 from app.services.profile_store import ProfileStore
 
@@ -99,6 +102,8 @@ class AutoApplyOrchestrator:
             tier1_filler, "credential_store", None
         )
         self.notifier = notifier or notify_windows
+        self._resolve_apply_url = resolve_job_board_apply_url
+        self._apply_url_override: dict[int, str] = {}
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
 
     def _collect_known_secrets(self, tenant_host: str) -> list[str]:
@@ -207,10 +212,66 @@ class AutoApplyOrchestrator:
         self, job_id: int, db_session_factory: sessionmaker
     ) -> JobStatus:
         """Execute Tier 1 -> optional Tier 2 auto-apply pipeline for a READY_FOR_REVIEW job."""
+        if not await self._swap_job_board_for_apply_url(job_id, db_session_factory):
+            return JobStatus.SKIPPED
         self._transition_job(
             db_session_factory, job_id, JobStatus.FILLING, JobStatus.READY_FOR_REVIEW
         )
         return await self._execute_filling_pipeline(job_id, db_session_factory)
+
+    async def _swap_job_board_for_apply_url(
+        self, job_id: int, db_session_factory: sessionmaker
+    ) -> bool:
+        """LinkedIn/Indeed pages are listings, not forms: point the job at the employer's form.
+
+        Returns False (job moved to SKIPPED with a reason) when there is no
+        employer link to follow, e.g. LinkedIn Easy Apply.
+        """
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                raise ValueError(f"Job {job_id} not found")
+            if job.status != JobStatus.READY_FOR_REVIEW.value:
+                raise ValueError(
+                    f"Job {job_id} must be {JobStatus.READY_FOR_REVIEW.value} "
+                    f"for this action (current: {job.status})"
+                )
+            job_url, company, title = job.url, job.company, job.title
+        if not is_job_board_url(job_url):
+            return True
+
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            apply_url = await self._resolve_apply_url(job_url, client)
+
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if apply_url:
+                taken = session.scalar(select(Job.id).where(Job.url == apply_url, Job.id != job_id))
+                if taken is None:
+                    job.url = apply_url
+                job.ats_type = detect_ats(apply_url)
+                session.commit()
+                if taken is not None:
+                    # Same posting already scouted from the employer's board; fill that URL.
+                    self._apply_url_override[job_id] = apply_url
+                return True
+            reason = (
+                "No company application link on this job-board listing (LinkedIn Easy Apply or "
+                "Indeed-only). Open the posting and apply there yourself."
+            )
+            job.dealbreaker_reason = reason
+            job.transition_to(JobStatus.SKIPPED)
+            session.commit()
+
+        await self._emit_event(
+            job_id=job_id,
+            stage="error",
+            status=JobStatus.SKIPPED.value,
+            message=f"Skipped {company} — {title}: {reason}",
+            secrets=[],
+            data={"reason": "job_board_no_apply_link", "url": job_url},
+        )
+        return False
 
     async def resume_job(
         self, job_id: int, db_session_factory: sessionmaker
@@ -219,22 +280,24 @@ class AutoApplyOrchestrator:
         self._transition_job(
             db_session_factory, job_id, JobStatus.FILLING, JobStatus.NEEDS_HUMAN_AUTH
         )
-        return await self._execute_filling_pipeline(job_id, db_session_factory)
+        return await self._execute_filling_pipeline(job_id, db_session_factory, resume=True)
 
     async def _execute_filling_pipeline(
-        self, job_id: int, db_session_factory: sessionmaker
+        self, job_id: int, db_session_factory: sessionmaker, resume: bool = False
     ) -> JobStatus:
         with db_session_factory() as session:
             job = session.get(Job, job_id)
             if job is None:
                 raise ValueError(f"Job {job_id} not found")
-            job_url = job.url
+            job_url = self._apply_url_override.get(job_id, job.url)
             job_title = job.title
             job_company = job.company
             raw_ats = job.ats_type
             raw_resume = job.resume_path
             raw_drafted = job.drafted_answers_json
 
+        if job_id in self._apply_url_override:
+            raw_ats = detect_ats(job_url)
         ats_type: ATSType = (raw_ats or detect_ats(job_url))  # type: ignore[assignment]
         tenant_host = (urlparse(job_url).hostname or "").lower()
         secrets = self._collect_known_secrets(tenant_host)
@@ -261,6 +324,7 @@ class AutoApplyOrchestrator:
                     resume_path=resume_path,
                     profile=profile,
                     tenant_host=tenant_host,
+                    reuse_open_page=resume,
                 )
 
                 await self._emit_event(
@@ -300,6 +364,31 @@ class AutoApplyOrchestrator:
                         "WayPoint: Human Verification Needed",
                         f"{tier1_result.auth_pause_reason.upper()} required for {job_company} — {job_title}.",
                         secrets,
+                    )
+                    return JobStatus.NEEDS_HUMAN_AUTH
+
+                if (
+                    tier1_result.filled_count == 0
+                    and not tier1_result.remaining_fields
+                    and not tier1_result.reached_review_step
+                ):
+                    # Nothing to fill: a job description page, an "Apply" button that
+                    # still has to be clicked, or a sign-in wall Tier 1 didn't spot.
+                    # Tier 2 on an empty page just stalls, so hand it to the human.
+                    self._transition_job(
+                        db_session_factory, job_id, JobStatus.NEEDS_HUMAN_AUTH
+                    )
+                    await self._emit_event(
+                        job_id=job_id,
+                        stage="auth_paused",
+                        status=JobStatus.NEEDS_HUMAN_AUTH.value,
+                        message=(
+                            f"No application form found for {job_company} — {job_title}. "
+                            "In the automation browser, click Apply (sign in if asked) until the "
+                            "form shows, then press Resume."
+                        ),
+                        secrets=secrets,
+                        data={"reason": "no_form_found"},
                     )
                     return JobStatus.NEEDS_HUMAN_AUTH
 
@@ -353,6 +442,7 @@ class AutoApplyOrchestrator:
                         profile_context=profile_context,
                         learned_answers=learned_answers,
                         drafted_answers=drafted_answers,
+                        page_url=tier1_result.page_url,
                     )
                 except SubmitGuardrailTriggered as guard_exc:
                     guardrail_emitted = True

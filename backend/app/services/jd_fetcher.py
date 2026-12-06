@@ -9,7 +9,7 @@ from __future__ import annotations
 import html
 import logging
 import re
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import httpx
 
@@ -84,3 +84,60 @@ async def fetch_job_description(url: str, client: httpx.AsyncClient) -> str | No
     except Exception as exc:  # noqa: BLE001 - scoring falls back to the title
         logger.info("Could not fetch job description for %s: %s", url, exc)
         return None
+
+
+# --- Job boards (LinkedIn, Indeed, ...) are listings, not application forms ---
+
+_JOB_BOARD_HOSTS = (
+    "linkedin.com",
+    "indeed.com",
+    "indeed.ca",
+    "glassdoor.com",
+    "glassdoor.ca",
+    "ziprecruiter.com",
+)
+_LINKEDIN_JOB_ID_RE = re.compile(r"/jobs/view/(?:[^/?#]*?-)?(\d{6,})")
+_LINKEDIN_APPLY_URL_RE = re.compile(r'<code[^>]*id="applyUrl"[^>]*>\s*<!--\s*"(.*?)"\s*-->', re.S)
+
+
+def is_job_board_url(url: str) -> bool:
+    """True for listing pages on job boards, where there is no form to fill."""
+    host = (urlparse(url).hostname or "").lower()
+    return any(host == h or host.endswith("." + h) for h in _JOB_BOARD_HOSTS)
+
+
+async def resolve_job_board_apply_url(url: str, client: httpx.AsyncClient) -> str | None:
+    """The employer's own application URL behind a job-board listing, or None.
+
+    LinkedIn's public job page carries the "Apply on company website" link in a
+    hidden <code id="applyUrl"> element. Easy Apply postings have none (they can
+    only be applied to inside LinkedIn), and Indeed hides the link behind its
+    own redirects, so those return None.
+    """
+    host = (urlparse(url).hostname or "").lower()
+    if not host.endswith("linkedin.com"):
+        return None
+    match = _LINKEDIN_JOB_ID_RE.search(urlparse(url).path)
+    if not match:
+        return None
+    try:
+        resp = await client.get(
+            f"https://www.linkedin.com/jobs/view/{match.group(1)}",
+            headers={"Accept-Language": "en-US,en;q=0.9"},
+        )
+        if resp.status_code >= 400:
+            return None
+        found = _LINKEDIN_APPLY_URL_RE.search(resp.text)
+    except httpx.HTTPError as exc:
+        logger.info("Could not read LinkedIn posting %s: %s", url, exc)
+        return None
+    if not found:
+        return None
+    apply_url = html.unescape(found.group(1))
+    # Usually wrapped as linkedin.com/jobs/view/externalApply/<id>?url=<employer url>
+    wrapped = parse_qs(urlparse(apply_url).query).get("url")
+    if wrapped:
+        apply_url = unquote(wrapped[0])
+    if not apply_url.startswith("http") or is_job_board_url(apply_url):
+        return None
+    return apply_url

@@ -179,6 +179,7 @@ class _OfflineTier2GuardrailRunner(Tier2BrowserUseRunner):
         profile_context: dict[str, Any],
         learned_answers: dict[str, str],
         drafted_answers: list[dict[str, Any]],
+        page_url: str | None = None,
     ) -> Tier2Result:
         self.prompt_seen = self.build_task_prompt(
             remaining_fields=remaining_fields,

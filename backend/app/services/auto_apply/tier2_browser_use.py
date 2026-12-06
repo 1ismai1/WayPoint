@@ -427,6 +427,7 @@ class Tier2BrowserUseRunner:
         profile_context: dict[str, Any],
         learned_answers: dict[str, str],
         drafted_answers: list[dict[str, Any]],
+        page_url: str | None = None,
     ) -> str:
         """Build a secret-free prompt for Tier 2 screening/unknown field completion."""
         safe_fields = sanitize_for_llm(remaining_fields)
@@ -434,8 +435,15 @@ class Tier2BrowserUseRunner:
         safe_learned = sanitize_for_llm(learned_answers)
         safe_drafted = sanitize_for_llm(drafted_answers)
 
+        tab_hint = (
+            f"The application form is already open in the tab at {page_url}. If your current tab is "
+            "about:blank or another page, switch to that tab first; never open a new tab or navigate away.\n"
+            if page_url
+            else ""
+        )
         return (
             "Complete ONLY the remaining required job application form fields on the currently open browser tab.\n"
+            f"{tab_hint}"
             "Strict safety rules:\n"
             "1. Never click any final submission button (Submit, Submit Application, Apply Now, Send Application, Confirm Submission, Complete Application, or the final Review Next button).\n"
             "2. Stop once all remaining fields are filled or when the Review step is reached.\n"
@@ -460,6 +468,7 @@ class Tier2BrowserUseRunner:
         profile_context: dict[str, Any],
         learned_answers: dict[str, str],
         drafted_answers: list[dict[str, Any]],
+        page_url: str | None = None,
     ) -> Tier2Result:
         """Attach to existing Chromium via CDP and fill remaining fields with qwen3:8b."""
         Settings.validate_loopback_ollama_url(self.settings.ollama_base_url)
@@ -468,6 +477,7 @@ class Tier2BrowserUseRunner:
             profile_context=profile_context,
             learned_answers=learned_answers,
             drafted_answers=drafted_answers,
+            page_url=page_url,
         )
 
         llm = ChatOpenAI(

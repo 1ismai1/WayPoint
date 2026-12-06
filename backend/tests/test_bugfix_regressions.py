@@ -442,3 +442,120 @@ async def test_gatekeeper_grades_with_scoring_model() -> None:
     gk = Gatekeeper(llm_client=llm, profile_store=profile_store, threshold=70)
     await gk.evaluate(job_title="Firmware Co-op", company="Acme", jd_text="4-month co-op.")
     assert llm.chat_json.call_args.kwargs["model"] == "qwen3:8b"
+
+
+@pytest.mark.asyncio
+async def test_linkedin_listing_resolves_to_company_apply_url() -> None:
+    import httpx
+
+    from app.services.jd_fetcher import is_job_board_url, resolve_job_board_apply_url
+
+    offsite = (
+        '<code id="applyUrl" style="display: none"><!--"https://www.linkedin.com/jobs/view/externalApply/'
+        '4495451549?url=https%3A%2F%2Fjobs%2Ekeysight%2Ecom%2Fjobs%2F123&amp;urlHash=abc"--></code>'
+    )
+    pages = {"4495451549": offsite, "999999999": "<html>Easy Apply</html>"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=pages[request.url.path.rsplit("/", 1)[-1]])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert is_job_board_url("https://ca.linkedin.com/jobs/view/4495451549")
+        assert not is_job_board_url("https://boards.greenhouse.io/acme/jobs/1")
+        assert await resolve_job_board_apply_url(
+            "https://www.linkedin.com/jobs/view/4495451549", client
+        ) == "https://jobs.keysight.com/jobs/123"
+        assert await resolve_job_board_apply_url(
+            "https://www.linkedin.com/jobs/view/999999999", client
+        ) is None
+        assert await resolve_job_board_apply_url("https://ca.indeed.com/viewjob?jk=1", client) is None
+
+
+def _orchestrator_env(tmp_path, monkeypatch, url: str, tier1_result):
+    from app.config import Settings
+    from app.services.auto_apply import (
+        AutoApplyOrchestrator,
+        Tier1PlaywrightFiller,
+        Tier2BrowserUseRunner,
+        Tier2Result,
+    )
+    from tests.test_tier2_and_orchestrator import _FakeBrowserManager, _setup_env
+
+    sf, profile_store, memory_store, cred_store, job_id = _setup_env(tmp_path, monkeypatch)
+    with sf() as session:
+        session.get(Job, job_id).url = url
+        session.get(Job, job_id).ats_type = None
+        session.commit()
+
+    calls = {"tier1": 0, "tier2": 0}
+
+    class _Tier1(Tier1PlaywrightFiller):
+        async def fill(self, **kwargs):
+            calls["tier1"] += 1
+            calls["tier1_url"] = kwargs["job_url"]
+            return tier1_result
+
+    class _Tier2(Tier2BrowserUseRunner):
+        async def run(self, **kwargs):
+            calls["tier2"] += 1
+            return Tier2Result(completed=True)
+
+    orch = AutoApplyOrchestrator(
+        browser_manager=_FakeBrowserManager(),
+        tier1_filler=_Tier1(memory_store, cred_store),
+        tier2_runner=_Tier2(Settings()),
+        profile_store=profile_store,
+        memory_store=memory_store,
+        credential_store=cred_store,
+        notifier=lambda *_: None,
+    )
+    return orch, sf, job_id, calls
+
+
+@pytest.mark.asyncio
+async def test_easy_apply_listing_is_skipped_without_opening_browser(tmp_path, monkeypatch) -> None:
+    from app.services.auto_apply import Tier1Result
+
+    orch, sf, job_id, calls = _orchestrator_env(
+        tmp_path, monkeypatch, "https://www.linkedin.com/jobs/view/4495451549", Tier1Result()
+    )
+    orch._resolve_apply_url = AsyncMock(return_value=None)
+
+    assert await orch.run_job(job_id, sf) == JobStatus.SKIPPED
+    assert calls["tier1"] == 0
+    with sf() as session:
+        job = session.get(Job, job_id)
+        assert job.status == JobStatus.SKIPPED.value
+        assert "Easy Apply" in job.dealbreaker_reason
+
+
+@pytest.mark.asyncio
+async def test_linkedin_job_fills_the_company_form(tmp_path, monkeypatch) -> None:
+    from app.services.auto_apply import Tier1Result
+
+    orch, sf, job_id, calls = _orchestrator_env(
+        tmp_path, monkeypatch, "https://www.linkedin.com/jobs/view/4495451549",
+        Tier1Result(filled_count=5, reached_review_step=True),
+    )
+    orch._resolve_apply_url = AsyncMock(return_value="https://boards.greenhouse.io/keysight/jobs/42")
+
+    assert await orch.run_job(job_id, sf) == JobStatus.AWAITING_SUBMIT
+    assert calls["tier1_url"] == "https://boards.greenhouse.io/keysight/jobs/42"
+    with sf() as session:
+        job = session.get(Job, job_id)
+        assert job.url == "https://boards.greenhouse.io/keysight/jobs/42"
+        assert job.ats_type == "greenhouse"
+
+
+@pytest.mark.asyncio
+async def test_page_without_a_form_pauses_for_human_instead_of_tier2(tmp_path, monkeypatch) -> None:
+    from app.services.auto_apply import Tier1Result
+
+    orch, sf, job_id, calls = _orchestrator_env(
+        tmp_path, monkeypatch, "https://careers.example.com/jobs/7", Tier1Result()
+    )
+
+    assert await orch.run_job(job_id, sf) == JobStatus.NEEDS_HUMAN_AUTH
+    assert calls["tier2"] == 0
+    with sf() as session:
+        assert session.get(Job, job_id).status == JobStatus.NEEDS_HUMAN_AUTH.value

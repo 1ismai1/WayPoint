@@ -25,6 +25,7 @@ class Tier1Result(BaseModel):
     reached_review_step: bool = False
     auth_pause_reason: str | None = None
     elapsed_ms: int = 0
+    page_url: str | None = None
 
 
 _INSPECT_CONTROLS_JS = """
@@ -480,9 +481,16 @@ class Tier1PlaywrightFiller:
         resume_path: Path,
         profile: CandidateProfile,
         tenant_host: str,
+        reuse_open_page: bool = False,
     ) -> Tier1Result:
-        """Connect over CDP, fill deterministic fields, respect Submit guardrails, and disconnect."""
+        """Connect over CDP, fill deterministic fields, respect Submit guardrails, and disconnect.
+
+        reuse_open_page: on Resume, keep working in the tab the human left open
+        (they may have clicked Apply onto another page or site) instead of
+        reloading the original job URL.
+        """
         started = time.monotonic()
+        final_page_url: str | None = None
         filled_total = 0
         remaining_fields: list[dict[str, Any]] = []
         reached_review_step = False
@@ -500,6 +508,13 @@ class Tier1PlaywrightFiller:
                     (pg for pg in context.pages if pg.url.startswith(job_url)),
                     None,
                 )
+                if reuse_open_page:
+                    open_pages = [
+                        pg for pg in context.pages
+                        if not pg.is_closed() and pg.url not in ("", "about:blank")
+                    ]
+                    if open_pages:
+                        page = open_pages[-1]  # most recently opened tab
                 if page is None:
                     blank = next(
                         (pg for pg in context.pages if pg.url == "about:blank"), None
@@ -581,6 +596,7 @@ class Tier1PlaywrightFiller:
                         auth_pause_reason = await detect_otp_or_captcha(page)
                         if auth_pause_reason is not None:
                             break
+                final_page_url = page.url
             finally:
                 # Disconnect CDP client only; keeps managed Chromium subprocess alive
                 await browser.close()
@@ -592,6 +608,7 @@ class Tier1PlaywrightFiller:
             reached_review_step=reached_review_step,
             auth_pause_reason=auth_pause_reason,
             elapsed_ms=elapsed_ms,
+            page_url=final_page_url,
         )
 
 
