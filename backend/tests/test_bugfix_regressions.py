@@ -348,3 +348,46 @@ async def test_worker_fills_missing_description_before_scoring(tmp_path, monkeyp
     assert "STM32 bootloaders" in gatekeeper.evaluate.call_args.kwargs["jd_text"]
     with sf() as session:
         assert "STM32" in session.query(Job).one().description
+
+
+
+@pytest.mark.asyncio
+async def test_low_fit_student_role_is_rejected() -> None:
+    llm = AsyncMock()
+    llm.chat_json.return_value = {"term_months": "unknown", "term_unknown": True, "fit_score": 12, "career_ops_tier": 4}
+    profile_store = AsyncMock()
+    profile_store.to_llm_context = lambda: {}
+    gk = Gatekeeper(llm_client=llm, profile_store=profile_store, threshold=70)
+    result = await gk.evaluate(job_title="Firmware Intern", company="Acme", jd_text="Summer internship.")
+    assert result.decision == "REJECTED"
+    assert "Low fit" in (result.reject_reason or "")
+
+
+def test_startup_rejects_jobs_scored_by_older_rules(tmp_path, monkeypatch) -> None:
+    from app.main import _reject_stale_scored_jobs
+
+    deps = _build_test_deps(tmp_path, monkeypatch)
+    sf = deps["session_factory"]
+    with sf() as session:
+        session.add_all([
+            Job(url="https://x.test/1", title="Sr. Engineer, PCB Power Design", company="T",
+                status=JobStatus.SCOUTED.value, fit_score=2),
+            Job(url="https://x.test/2", title="Field Hardware Engineer", company="G",
+                status=JobStatus.READY_FOR_REVIEW.value, fit_score=3),
+            Job(url="https://x.test/3", title="Firmware Intern", company="A",
+                status=JobStatus.SCOUTED.value, fit_score=20),
+            Job(url="https://x.test/4", title="Firmware Co-op", company="B",
+                status=JobStatus.READY_FOR_REVIEW.value, fit_score=85),
+            Job(url="https://x.test/5", title="Hardware Intern", company="C",
+                status=JobStatus.SCOUTED.value),
+        ])
+        session.commit()
+        _reject_stale_scored_jobs(session)
+        status = {j.url[-1]: j.status for j in session.query(Job).all()}
+    assert status == {
+        "1": JobStatus.REJECTED.value,
+        "2": JobStatus.REJECTED.value,
+        "3": JobStatus.REJECTED.value,
+        "4": JobStatus.READY_FOR_REVIEW.value,
+        "5": JobStatus.SCOUTED.value,
+    }

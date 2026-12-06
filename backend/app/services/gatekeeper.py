@@ -37,6 +37,16 @@ _STUDENT_ROLE_RE = re.compile(
     r"\bintern(?:s|ship|ships)?\b|\bco-?op\b|\bcoop\b|\bstudent\b|\bwork\s*term\b|\bplacement\b",
     re.IGNORECASE,
 )
+# Scores under this are clear mismatches: reject them instead of leaving them
+# mixed in with unscored jobs. 50-69 stays SCOUTED as a "maybe".
+LOW_FIT_REJECT_BELOW = 50
+
+
+def is_student_role(job_title: str, jd_text: str) -> bool:
+    """True when the title or the top of the JD names an intern/co-op/student role."""
+    return bool(_STUDENT_ROLE_RE.search(job_title) or _STUDENT_ROLE_RE.search(jd_text[:2000]))
+
+
 _TITLE_TERM_12_16_RE = re.compile(
     r"\b(12|16)(?:\s*(?:or|/|to|-|–|—)\s*(?:12|16))?\s*[-–—]?\s*months?\b",
     re.IGNORECASE,
@@ -204,7 +214,7 @@ class Gatekeeper:
         # Only student roles are wanted. Wide LinkedIn/Indeed searches return many
         # full-time posts; reject them here instead of spending ~30s of 35B-model
         # time on each one.
-        if not _STUDENT_ROLE_RE.search(job_title) and not _STUDENT_ROLE_RE.search(jd_text[:2000]):
+        if not is_student_role(job_title, jd_text):
             return GatekeeperResult(
                 decision="REJECTED",
                 term_months="unknown",
@@ -308,6 +318,9 @@ class Gatekeeper:
                 reject_reason_str
                 or f"Excluded {term_months}-month co-op term (4-month or 8-month only)."
             )
+        elif fit_score < LOW_FIT_REJECT_BELOW:
+            decision = "REJECTED"
+            reject_reason = f"Low fit score ({fit_score}/100)."
         elif term_unknown:
             decision = "SCOUTED"
             reject_reason = None

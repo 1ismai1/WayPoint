@@ -30,7 +30,7 @@ from app.services.daemon import (
     ensure_daemon_state,
     run_autopilot_cycle,
 )
-from app.services.gatekeeper import Gatekeeper
+from app.services.gatekeeper import LOW_FIT_REJECT_BELOW, Gatekeeper, is_student_role
 from app.services.llm_client import OllamaClient
 from app.services.memory_store import MemoryStore
 from app.services.profile_store import ProfileStore
@@ -57,6 +57,32 @@ def _recover_interrupted_fills(session: Session, state: DaemonState) -> None:
         logger.warning("Requeued job %s left in FILLING by a previous run", job.id)
     if state.current_job_id is not None:
         state.current_job_id = None
+    session.commit()
+
+
+def _reject_stale_scored_jobs(session: Session) -> None:
+    """Re-check jobs scored by older rules against the current filters.
+
+    Scoring only looks at unscored jobs, so anything scored before the
+    student-role filter or the low-fit cutoff existed would sit in the
+    Kanban forever. Reject those here on startup.
+    """
+    stale = session.scalars(
+        select(Job).where(
+            Job.status.in_([JobStatus.SCOUTED.value, JobStatus.READY_FOR_REVIEW.value]),
+            Job.fit_score.is_not(None),
+        )
+    ).all()
+    for job in stale:
+        if not is_student_role(job.title or "", job.description or ""):
+            reason = "Not an intern/co-op/student role."
+        elif job.fit_score < LOW_FIT_REJECT_BELOW:
+            reason = f"Low fit score ({job.fit_score}/100)."
+        else:
+            continue
+        job.dealbreaker_reason = reason
+        job.transition_to(JobStatus.REJECTED)
+        logger.info("Rejected stale job %s: %s", job.id, reason)
     session.commit()
 
 
@@ -168,6 +194,7 @@ def create_app(
         with fastapi_app.state.db_session_factory() as session:
             state = ensure_daemon_state(session)
             _recover_interrupted_fills(session, state)
+            _reject_stale_scored_jobs(session)
 
         if start_scheduler and not scheduler.running:
             scheduler.start()
