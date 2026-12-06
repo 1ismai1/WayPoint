@@ -14,6 +14,7 @@ import jobspy
 import pandas as pd
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import DaemonState, Job, JobStatus
@@ -300,18 +301,25 @@ class ScoutService:
 
                 seen_in_batch.add(canon_url)
                 existing_urls.add(canon_url)
-                session.add(
-                    Job(
-                        url=canon_url,
-                        title=item.title or "Engineering Intern",
-                        company=item.company or "Unknown",
-                        location=item.location or None,
-                        source=item.source,
-                        ats_type=detect_ats(canon_url),
-                        description=item.description,
-                        status=JobStatus.SCOUTED.value,
-                    )
-                )
+                # Savepoint per row: a URL staged concurrently from the UI raises
+                # IntegrityError here and must not roll back the whole scout batch.
+                try:
+                    with session.begin_nested():
+                        session.add(
+                            Job(
+                                url=canon_url,
+                                title=item.title or "Engineering Intern",
+                                company=item.company or "Unknown",
+                                location=item.location or None,
+                                source=item.source,
+                                ats_type=detect_ats(canon_url),
+                                description=item.description,
+                                status=JobStatus.SCOUTED.value,
+                            )
+                        )
+                except IntegrityError:
+                    summary.duplicates += 1
+                    continue
                 summary.inserted += 1
 
             daemon_state = session.get(DaemonState, 1)

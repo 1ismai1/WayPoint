@@ -7,7 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.services.llm_client import OllamaClient
-from app.services.profile_store import CandidateProfile, ProfileStore, _strip_secret_keys
+from app.services.profile_store import CandidateProfile, ProfileStore, strip_secret_keys
 
 _DEFENSE_CONTRACTOR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("L3Harris", re.compile(r"\bl3\s*harris\b", re.IGNORECASE)),
@@ -25,12 +25,14 @@ _RTX_COMPANY_RE = re.compile(r"\brtx\b", re.IGNORECASE)
 _RTX_CORP_JD_RE = re.compile(r"\brtx\s+(?:corp(?:oration)?|technologies)\b", re.IGNORECASE)
 
 _TERM_4_8_IN_RANGE_RE = re.compile(
-    r"(?:\b(?:4|8)\s*(?:,|/|or|to|-|–|—)\s*(?:4|8|12|16)\b"
+    # "4 or 8 months", "4/8/12-month", "8, or 12 months" (a month unit is required so
+    # "8/16-bit MCU" never counts as a term range)
+    r"(?:\b(?:4|8)(?:\s*(?:,\s*(?:or\s+|and\s+)?|/|or|and|to|-|–|—)\s*(?:4|8|12|16)\b)+\s*[-–—]?\s*months?\b"
     r"|\b(?:4|8)\s*[-–—]?\s*months?\b"
-    r"(?!\s*(?:of\s+)?(?:prior\s+|relevant\s+|work\s+)?experience\b)"
-    r"|\b(?:4|8)\s*,\s*(?:8|12|16)[^.\n]{0,20}\bmonths?\b)",
+    r"(?!\s*(?:of\s+)?(?:prior\s+|relevant\s+|work\s+)?experience\b))",
     re.IGNORECASE,
 )
+
 _TITLE_TERM_12_16_RE = re.compile(
     r"\b(12|16)(?:\s*(?:or|/|to|-|–|—)\s*(?:12|16))?\s*[-–—]?\s*months?\b",
     re.IGNORECASE,
@@ -262,6 +264,8 @@ class Gatekeeper:
             career_ops_tier = (
                 int(round(float(raw_tier))) if raw_tier is not None else _compute_tier(fit_score)
             )
+            if not 1 <= career_ops_tier <= 5:
+                career_ops_tier = _compute_tier(fit_score)
         except (TypeError, ValueError, OverflowError):
             career_ops_tier = _compute_tier(fit_score)
 
@@ -312,7 +316,7 @@ class Gatekeeper:
 
     async def refresh_answer_bank(self, profile: CandidateProfile) -> dict[str, str]:
         """Generate reusable engineering & availability answers from a sanitized profile."""
-        sanitized_profile = _strip_secret_keys(profile.model_dump(mode="json"))
+        sanitized_profile = strip_secret_keys(profile.model_dump(mode="json"))
         prompt = (
             "Generate concise, authentic first-person co-op application answers for each topic "
             "using only concrete facts from the candidate profile below.\n"

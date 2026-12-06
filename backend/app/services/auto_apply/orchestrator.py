@@ -189,11 +189,17 @@ class AutoApplyOrchestrator:
         db_session_factory: sessionmaker,
         job_id: int,
         target: JobStatus,
+        expected_from: JobStatus | None = None,
     ) -> None:
         with db_session_factory() as session:
             job = session.get(Job, job_id)
             if job is None:
                 raise ValueError(f"Job {job_id} not found")
+            current = getattr(job.status, "value", job.status)
+            if expected_from is not None and current != expected_from.value:
+                raise ValueError(
+                    f"Job {job_id} must be {expected_from.value} for this action (current: {current})"
+                )
             job.transition_to(target)
             session.commit()
 
@@ -201,14 +207,18 @@ class AutoApplyOrchestrator:
         self, job_id: int, db_session_factory: sessionmaker
     ) -> JobStatus:
         """Execute Tier 1 -> optional Tier 2 auto-apply pipeline for a READY_FOR_REVIEW job."""
-        self._transition_job(db_session_factory, job_id, JobStatus.FILLING)
+        self._transition_job(
+            db_session_factory, job_id, JobStatus.FILLING, JobStatus.READY_FOR_REVIEW
+        )
         return await self._execute_filling_pipeline(job_id, db_session_factory)
 
     async def resume_job(
         self, job_id: int, db_session_factory: sessionmaker
     ) -> JobStatus:
         """Resume a job paused in NEEDS_HUMAN_AUTH after human sign-in / OTP / CAPTCHA."""
-        self._transition_job(db_session_factory, job_id, JobStatus.FILLING)
+        self._transition_job(
+            db_session_factory, job_id, JobStatus.FILLING, JobStatus.NEEDS_HUMAN_AUTH
+        )
         return await self._execute_filling_pipeline(job_id, db_session_factory)
 
     async def _execute_filling_pipeline(

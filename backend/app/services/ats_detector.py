@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Literal
 from urllib.parse import urlparse
 
@@ -12,6 +13,10 @@ ATSType = Literal[
     "tesla_custom",
     "generic",
 ]
+
+
+# Tesla serves localized career paths such as /en_CA/careers/... or /fr/careers/...
+_TESLA_CAREERS_PATH_RE = re.compile(r"^/(?:[a-z]{2}(?:[_-][a-z]{2})?/)?careers(?:/|$)")
 
 
 def detect_ats(url: str) -> ATSType:
@@ -34,7 +39,7 @@ def detect_ats(url: str) -> ATSType:
         return "amd_icims"
 
     if (
-        host in {"tesla.com", "www.tesla.com"} and path.startswith("/careers")
+        host in {"tesla.com", "www.tesla.com"} and _TESLA_CAREERS_PATH_RE.match(path)
     ) or host == "careers.tesla.com":
         return "tesla_custom"
 

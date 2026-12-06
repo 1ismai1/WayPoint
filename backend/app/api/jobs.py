@@ -11,6 +11,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.db.models import Job, JobStatus
 from app.services.ats_detector import detect_ats
@@ -240,7 +241,15 @@ async def stage_url(request: Request, payload: StageUrlRequest) -> dict[str, Any
             job.transition_to(JobStatus.READY_FOR_REVIEW)
 
         session.add(job)
-        session.commit()
+        try:
+            session.commit()
+        except IntegrityError:
+            # Same URL inserted concurrently (e.g. by the scout daemon): return that row.
+            session.rollback()
+            existing = session.scalars(select(Job).where(Job.url == canonical_url)).first()
+            if existing is None:
+                raise
+            return serialize_job(existing, deduplicated=True)
         session.refresh(job)
         return serialize_job(job, deduplicated=False)
 

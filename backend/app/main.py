@@ -8,11 +8,13 @@ from contextlib import asynccontextmanager
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.api import auto_apply_router, daemon_router, jobs_router, profile_router
 from app.config import Settings
 from app.config import settings as default_settings
+from app.db.models import DaemonState, Job, JobStatus
 from app.db.session import init_db
 from app.services.auto_apply import (
     AutoApplyOrchestrator,
@@ -41,6 +43,21 @@ def _wire_session_factory(app: FastAPI, session_factory: sessionmaker) -> None:
     app.state.memory_store._session_factory = session_factory
     app.state.scout_service.db_session_factory = session_factory
     app.state.worker.db_session_factory = session_factory
+
+
+def _recover_interrupted_fills(session: Session, state: DaemonState) -> None:
+    """A job left in FILLING means the backend died mid-fill; requeue it.
+
+    Without this, the autopilot sees an "active" browser job forever and never
+    dispatches again after a crash or restart.
+    """
+    stuck = session.scalars(select(Job).where(Job.status == JobStatus.FILLING.value)).all()
+    for job in stuck:
+        job.transition_to(JobStatus.READY_FOR_REVIEW)
+        logger.warning("Requeued job %s left in FILLING by a previous run", job.id)
+    if state.current_job_id is not None:
+        state.current_job_id = None
+    session.commit()
 
 
 def create_app(
@@ -149,7 +166,8 @@ def create_app(
             )
 
         with fastapi_app.state.db_session_factory() as session:
-            ensure_daemon_state(session)
+            state = ensure_daemon_state(session)
+            _recover_interrupted_fills(session, state)
 
         if start_scheduler and not scheduler.running:
             scheduler.start()

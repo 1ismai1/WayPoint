@@ -328,6 +328,7 @@ _REMOVE_DOM_SUBMIT_GUARD_JS = """
     window.__wpSubmitGuardSubmitListener = null;
   }
   window.__wpSubmitGuardInstalled = false;
+  window.__wpSubmitGuardBlocked = null;
 }
 """
 
@@ -441,7 +442,11 @@ class Tier2BrowserUseRunner:
             "3. Never attempt to solve or bypass CAPTCHA, OTP, MFA, or login gates.\n"
             "4. Use only the sanitized candidate context, learned answers, and drafted answers below.\n"
             "5. Call the python tool (not finish_from_repl) to run js(...) that sets each remaining field's DOM .value "
-            "(matching by id/name/label) and dispatches input and change events, verify the DOM value with js(...), and only then call finish.\n\n"
+            "(matching by id/name/label) and dispatches input and change events, verify the DOM value with js(...), and only then call finish. "
+            "For text inputs/textareas use the native value setter so React/Vue forms keep the value "
+            "(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, v)); "
+            "for checkboxes/radios set .checked (or click the element) instead of .value; "
+            "for <select> pick the option whose text or value matches and set select.value to that option's value.\n\n"
             f"Remaining fields:\n{json.dumps(safe_fields, indent=2)}\n\n"
             f"Candidate profile context:\n{json.dumps(safe_profile, indent=2)}\n\n"
             f"Learned answers:\n{json.dumps(safe_learned, indent=2)}\n\n"

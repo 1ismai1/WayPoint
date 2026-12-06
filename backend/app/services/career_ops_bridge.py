@@ -16,7 +16,7 @@ from app.db.models import Job
 from app.services.llm_client import OllamaClient
 from app.services.profile_store import CandidateProfile, ProfileStore
 
-_SLUG_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_SLUG_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _PIPE_SEP_RE = re.compile(r"\s*\|\s*")
 _NEWLINE_RE = re.compile(r"[\r\n]+")
@@ -78,6 +78,13 @@ class _TailorPatch(BaseModel):
     project_order: list[str] | None = None
     highlighted_bullets: list[_HighlightedBulletsPatch] | None = None
     skills_order: list[str] | None = None
+
+
+def _status_value(status: object) -> str:
+    """Return the plain enum value ("SUBMITTED"), never "JobStatus.SUBMITTED"."""
+    if status is None:
+        return ""
+    return str(getattr(status, "value", status))
 
 
 def _sanitize_slug(raw: str | int, fallback: str, max_len: int = 48) -> str:
@@ -297,22 +304,23 @@ def _load_pipeline_and_history_metadata(career_ops_dir: Path) -> dict[str, dict[
 
     scan_history = career_ops_dir / "data" / "scan-history.tsv"
     if scan_history.is_file():
-        lines = scan_history.read_text(encoding="utf-8", errors="replace").splitlines()
-        if lines and lines[0].startswith("url\t"):
-            lines = lines[1:]
-        for line in lines:
-            if not line.strip():
-                continue
-            cols = line.split("\t")
-            url = cols[0].strip() if len(cols) > 0 else ""
-            if not url:
-                continue
-            metadata[url] = {
-                "source": (cols[2].strip() if len(cols) > 2 and cols[2].strip() else "career-ops"),
-                "title": cols[3].strip() if len(cols) > 3 else "",
-                "company": cols[4].strip() if len(cols) > 4 else "",
-                "location": cols[6].strip() if len(cols) > 6 else "",
-            }
+        with scan_history.open(encoding="utf-8", errors="replace") as fh:
+            for line_no, line in enumerate(fh):
+                line = line.rstrip("\r\n")
+                if line_no == 0 and line.startswith("url\t"):
+                    continue
+                if not line.strip():
+                    continue
+                cols = line.split("\t")
+                url = cols[0].strip() if len(cols) > 0 else ""
+                if not url:
+                    continue
+                metadata[url] = {
+                    "source": (cols[2].strip() if len(cols) > 2 and cols[2].strip() else "career-ops"),
+                    "title": cols[3].strip() if len(cols) > 3 else "",
+                    "company": cols[4].strip() if len(cols) > 4 else "",
+                    "location": cols[6].strip() if len(cols) > 6 else "",
+                }
 
     pipeline_md = career_ops_dir / "data" / "pipeline.md"
     if pipeline_md.is_file():
@@ -507,13 +515,17 @@ class CareerOpsBridge:
                 timeout=timeout_seconds,
             )
         except asyncio.TimeoutError as exc:
-            proc.kill()
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
             await proc.wait()
             raise TimeoutError(f"{script} timed out after {timeout_seconds}s") from exc
 
         stdout_text = stdout_bytes.decode("utf-8", errors="replace")
         stderr_text = stderr_bytes.decode("utf-8", errors="replace")
-        return proc.returncode or 0, stdout_text, stderr_text
+        returncode = proc.returncode if proc.returncode is not None else -1
+        return returncode, stdout_text, stderr_text
 
     async def run_scan(self, timeout_seconds: float = 120.0) -> list[ScannedPosting]:
         """Run `node scan.mjs --json` in career_ops_dir and parse discovered postings."""
@@ -602,6 +614,12 @@ class CareerOpsBridge:
         rendered_html = _render_tailored_html(profile, cv_parsed, patch)
         html_path.write_text(rendered_html, encoding="utf-8")
 
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_seconds
+
+        def _remaining() -> float:
+            return max(1.0, deadline - loop.time())
+
         verify_args = [str(html_path)]
         if cv_md_path.is_file():
             verify_args.extend(["--source", str(cv_md_path)])
@@ -610,7 +628,7 @@ class CareerOpsBridge:
             verify_rc, verify_out, verify_err = await self._run_node_script(
                 "verify-cv-facts.mjs",
                 verify_args,
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=_remaining(),
             )
         except TimeoutError as exc:
             return self._fallback_result(str(exc))
@@ -629,7 +647,7 @@ class CareerOpsBridge:
             pdf_rc, pdf_out, pdf_err = await self._run_node_script(
                 "generate-pdf.mjs",
                 [str(html_path), str(pdf_path)],
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=_remaining(),
             )
         except TimeoutError as exc:
             return self._fallback_result(str(exc))
@@ -665,7 +683,7 @@ class CareerOpsBridge:
         sorted_jobs = sorted(
             jobs,
             key=lambda j: (
-                str(j.status or ""),
+                _status_value(j.status),
                 (j.created_at.isoformat() if j.created_at else ""),
                 j.id or 0,
                 (j.company or "").lower(),
@@ -694,7 +712,7 @@ class CareerOpsBridge:
                 _sanitize_markdown_cell(job.title),
                 _sanitize_markdown_cell(job.location or "—"),
                 score_cell,
-                _sanitize_markdown_cell(job.status),
+                _sanitize_markdown_cell(_status_value(job.status)),
                 _sanitize_markdown_cell(pdf_cell),
                 _sanitize_markdown_cell(job.url),
                 _sanitize_markdown_cell(notes_raw or "—"),

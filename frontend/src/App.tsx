@@ -397,6 +397,10 @@ export function App() {
       setComposerNotice(
         `Submitted ${resp.job.company} · Captured ${resp.captured_answers_count} edit(s)`
       );
+      const nextRemaining = jobs.find(
+        (j) => j.id !== resp.job.id && ACTIVE_STAGED_STATUSES.has(j.status)
+      );
+      if (nextRemaining) setSelectedJobId(nextRemaining.id);
       setStageStep(1);
     } catch (err) {
       setComposerNotice(err instanceof Error ? err.message : "Mark submitted failed");
@@ -531,6 +535,7 @@ export function App() {
       const msg = getErrorMessage(err, "Failed to toggle Autopilot");
       setScanNotice(msg);
       setComposerNotice(msg);
+      if (activeView === "kanban") setKanbanError(msg);
     }
   }
 
@@ -551,6 +556,7 @@ export function App() {
       const msg = getErrorMessage(err, "Failed to switch Live/AFK mode");
       setScanNotice(msg);
       setComposerNotice(msg);
+      if (activeView === "kanban") setKanbanError(msg);
     }
   }
 
@@ -729,6 +735,8 @@ export function App() {
                   onPreviewAuthPause={handlePreviewAuthPause}
                   onResumeAuth={handleResumeAuth}
                   onMarkSubmitted={handleMarkSubmitted}
+                  candidateName={profile.full_name}
+                  githubUrl={profile.github_url}
                 />
               )}
 

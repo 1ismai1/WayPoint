@@ -12,6 +12,8 @@ interface LiveCdpStageProps {
   onPreviewAuthPause: () => void;
   onResumeAuth: () => void;
   onMarkSubmitted: () => void;
+  candidateName?: string;
+  githubUrl?: string;
 }
 
 const STEP_ITEMS: Array<{ n: 1 | 2 | 3; num: string; title: string; desc: string; pct: string }> = [
@@ -50,6 +52,8 @@ export function LiveCdpStage({
   onPreviewAuthPause,
   onResumeAuth,
   onMarkSubmitted,
+  candidateName = "",
+  githubUrl = "",
 }: LiveCdpStageProps) {
   const isAuth = authPreview || job.status === "NEEDS_HUMAN_AUTH";
   const cleanDomain = job.url.replace(/^https?:\/\//, "").slice(0, 60);
@@ -188,11 +192,13 @@ export function LiveCdpStage({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div className="p-2 rounded-[5px] border-2 border-[#086375] bg-[#F4F8F8]">
                     <div className="text-xs font-mono text-[#086375]">Legal First / Last</div>
-                    <div className="font-medium text-[#3C1642]">Alex · Firmware Candidate</div>
+                    <div className="font-medium text-[#3C1642]">{candidateName || "Candidate (set in Profile)"}</div>
                   </div>
                   <div className="p-2 rounded-[5px] border border-[#DCE6E8] bg-white">
                     <div className="text-xs font-mono text-[#64748B]">GitHub &amp; Portfolio</div>
-                    <div className="font-mono text-[#3C1642] truncate">github.com/1ismai1</div>
+                    <div className="font-mono text-[#3C1642] truncate">
+                      {githubUrl.replace(/^https?:\/\//, "") || "—"}
+                    </div>
                   </div>
                 </div>
                 <div className="p-2 rounded-[5px] border border-[#1DD3B0] bg-[#EEFBF7] flex items-center justify-between gap-2">

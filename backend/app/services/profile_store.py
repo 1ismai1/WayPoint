@@ -24,6 +24,10 @@ def _strip_secret_keys(obj: Any) -> Any:
     return obj
 
 
+# Public name for other services (gatekeeper, API) that must sanitize profile dicts.
+strip_secret_keys = _strip_secret_keys
+
+
 class CandidateProfile(BaseModel):
     """Structured candidate identity, compliance, EEO, and technical profile."""
 

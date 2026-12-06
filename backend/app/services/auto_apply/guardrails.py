@@ -56,7 +56,10 @@ def is_submit_control(
         return True
 
     if norm_auto_id == "bottom-navigation-next-button":
-        return is_review_step
+        if is_review_step:
+            return True
+        # Unknown step: a submit-type control is only safe with a known wizard label.
+        return norm_type == "submit" and norm_label not in _NON_FINAL_WIZARD_LABELS
 
     if norm_type == "submit":
         if is_review_step:

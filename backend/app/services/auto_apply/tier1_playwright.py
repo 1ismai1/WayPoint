@@ -67,11 +67,13 @@ _INSPECT_CONTROLS_JS = """
   const controls = document.querySelectorAll('input, select, textarea');
   let idx = 0;
   for (const el of controls) {
-    if (!isVisible(el) || el.disabled || el.readOnly) continue;
+    if (el.disabled || el.readOnly) continue;
     const tag = el.tagName.toLowerCase();
     const inputType = tag === 'input'
       ? (el.getAttribute('type') || 'text').toLowerCase()
       : tag;
+    // ATS upload widgets hide the real <input type="file"> behind a styled button.
+    if (inputType !== 'file' && !isVisible(el)) continue;
     if (['hidden', 'submit', 'button', 'reset', 'image'].includes(inputType)) {
       continue;
     }
@@ -145,7 +147,7 @@ _DETECT_SIGNIN_FORM_JS = """
       .filter(isVisible);
     const signInBtn = buttons.find((btn) => {
       const txt = (btn.innerText || btn.value || btn.getAttribute('aria-label') || '').toLowerCase();
-      return /\\b(sign\\s*in|log\\s*in|login)\\b/.test(txt);
+      return /\\b(sign\\s*in|sign\\s*on|log\\s*in|login)\\b/.test(txt);
     });
     if (!signInBtn) continue;
 
@@ -211,16 +213,31 @@ def _resolve_last_name(profile: CandidateProfile) -> str:
     return parts[-1] if len(parts) > 1 else ""
 
 
+def _split_identifier(value: str) -> str:
+    """Turn addressSection_city / first-name / legalName.lastName into spaced words."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", value or "")
+    return _norm(re.sub(r"[_\-.:\[\]]+", " ", spaced))
+
+
+_US_MENTION_RE = re.compile(
+    r"united states|\busa\b|\bu\.s\.?(?:a\.?)?(?=\W|$)|\bus\s+(?:citizen|work|employ|based|person)"
+    r"|\b(?:in|within|the)\s+(?:the\s+)?us\b|\(us\)"
+)
+
+
+def _mentions_us(meta: str) -> bool:
+    """True when a question is about the United States (not the pronoun "us")."""
+    return bool(_US_MENTION_RE.search(meta))
+
+
 def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> str | None:
     label = _norm(field.get("label", ""))
+    raw_attrs = [field.get("name", ""), field.get("id", ""), field.get("automation_id", "")]
     meta = " ".join(
-        [
-            label,
-            _norm(field.get("name", "")),
-            _norm(field.get("id", "")),
-            _norm(field.get("automation_id", "")),
-            _norm(field.get("placeholder", "")),
-        ]
+        [label]
+        + [_norm(v) for v in raw_attrs]
+        + [_split_identifier(v) for v in raw_attrs]
+        + [_norm(field.get("placeholder", ""))]
     )
 
     if any(tok in meta for tok in ("first name", "first_name", "firstname", "fname")):
@@ -248,7 +265,7 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
     if any(tok in meta for tok in ("authorized", "work auth", "eligible to work", "legally")):
         if "canada" in meta:
             return "Yes" if profile.work_authorization_canada else "No"
-        if "united states" in meta or "u.s." in meta or re.search(r"\busa?\b", meta):
+        if _mentions_us(meta):
             return "Yes" if profile.work_authorization_us else "No"
         return (
             "Yes"
@@ -259,7 +276,7 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
     if "sponsorship" in meta or "sponsor" in meta:
         if "canada" in meta:
             return "Yes" if profile.requires_sponsorship_canada else "No"
-        if "united states" in meta or "u.s." in meta or re.search(r"\busa?\b", meta):
+        if _mentions_us(meta):
             return "Yes" if profile.requires_sponsorship_us else "No"
         return "Yes" if profile.requires_sponsorship else "No"
 
@@ -275,16 +292,17 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
     if "disability" in meta:
         return profile.disability_status or None
 
-    if re.search(r"\b(street|address)\b", meta):
-        return profile.address or None
+    # Specific address parts first: Workday ids look like addressSection_city.
     if re.search(r"\bcity\b", meta):
         return profile.city or None
-    if re.search(r"\b(province|state)\b", meta) and "united states" not in meta:
+    if re.search(r"\b(province|state|region)\b", meta) and "united states" not in meta:
         return profile.province_state or None
     if re.search(r"\b(postal|zip)\b", meta):
         return profile.postal_code or None
     if re.search(r"\bcountry\b", meta):
         return profile.country or None
+    if re.search(r"\b(street|address)\b", meta):
+        return profile.address or None
     if re.search(r"\blocation\b", meta):
         return profile.location or None
     if any(tok in meta for tok in ("university", "school", "college")):
@@ -515,6 +533,14 @@ class Tier1PlaywrightFiller:
                         if ats_type != "workday":
                             break
 
+                        # Stop on a step with unfilled required fields: clicking Next
+                        # would only bounce off Workday validation (and lose this
+                        # step's remaining_fields for the Tier 2 hand-off).
+                        if step_remaining:
+                            if "review" in step_name.lower():
+                                reached_review_step = True
+                            break
+
                         if "review" in step_name.lower():
                             reached_review_step = True
 
@@ -524,7 +550,9 @@ class Tier1PlaywrightFiller:
                         if await next_btn.count() == 0:
                             break
 
-                        btn_label = (await next_btn.inner_text()).strip()
+                        btn_label = (await next_btn.inner_text()).strip() or (
+                            await next_btn.get_attribute("aria-label") or ""
+                        ).strip()
                         btn_type = await next_btn.get_attribute("type")
                         if is_submit_control(
                             label=btn_label,
@@ -537,7 +565,18 @@ class Tier1PlaywrightFiller:
                             break
 
                         await next_btn.click()
-                        await page.wait_for_timeout(120)
+                        # Workday swaps steps asynchronously: wait (max ~5s) for the
+                        # step title to change so the next pass never re-reads the
+                        # previous step's DOM.
+                        for _ in range(50):
+                            await page.wait_for_timeout(100)
+                            try:
+                                new_root = await self._resolve_target_root(page, ats_type)
+                                new_step = await new_root.evaluate(_DETECT_WORKDAY_STEP_JS)
+                            except PlaywrightError:
+                                continue
+                            if new_step != step_name:
+                                break
 
                         auth_pause_reason = await detect_otp_or_captcha(page)
                         if auth_pause_reason is not None:

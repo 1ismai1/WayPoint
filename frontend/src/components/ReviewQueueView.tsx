@@ -28,6 +28,8 @@ interface ReviewQueueViewProps {
   onPreviewAuthPause: () => void;
   onResumeAuth: () => void;
   onMarkSubmitted: () => void;
+  candidateName?: string;
+  githubUrl?: string;
 }
 
 const ACTIVE_QUEUE_STATUSES = new Set([
@@ -68,6 +70,8 @@ export function ReviewQueueView({
   onPreviewAuthPause,
   onResumeAuth,
   onMarkSubmitted,
+  candidateName = "",
+  githubUrl = "",
 }: ReviewQueueViewProps) {
   const [queueFilter, setQueueFilter] = useState<"active" | "rejected">("active");
   const [generatingPdf, setGeneratingPdf] = useState(false);
@@ -113,6 +117,7 @@ export function ReviewQueueView({
         stagedCount={stagedCount}
         notice={composerNotice}
         stagingBusy={stagingBusy}
+        demoMode={demoMode}
         defaultResumeName={defaultResumeName}
         onStageUrl={onStageUrl}
       />
@@ -179,7 +184,11 @@ export function ReviewQueueView({
                             : "text-[#086375]"
                         }`}
                       >
-                        {j.fit_score ? `${j.fit_score}/100` : "REJECTED"}
+                        {j.status === "REJECTED"
+                          ? "REJECTED"
+                          : j.fit_score != null
+                          ? `${j.fit_score}/100`
+                          : "—"}
                       </span>
                     </div>
                     <div
@@ -403,6 +412,8 @@ export function ReviewQueueView({
                 onPreviewAuthPause={onPreviewAuthPause}
                 onResumeAuth={onResumeAuth}
                 onMarkSubmitted={onMarkSubmitted}
+                candidateName={candidateName}
+                githubUrl={githubUrl}
               />
             </>
           ) : (

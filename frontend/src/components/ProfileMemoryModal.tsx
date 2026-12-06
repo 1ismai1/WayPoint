@@ -49,9 +49,13 @@ export function ProfileMemoryModal({
   const [newAnswer, setNewAnswer] = useState("");
   const [newScope, setNewScope] = useState("*");
 
+  // Re-sync the draft each time the modal opens so abandoned edits/notices don't linger.
   useEffect(() => {
+    if (!open) return;
     setDraftProfile(profile);
-  }, [profile]);
+    setProfileNotice("");
+    setCredNotice("");
+  }, [profile, open]);
 
   if (!open) return null;
 

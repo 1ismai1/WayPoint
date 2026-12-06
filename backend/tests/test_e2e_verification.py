@@ -479,7 +479,7 @@ async def test_live_local_ollama_gatekeeper_and_keep_alive(
 
     class _GenerousTimeoutClient(orig_async_client):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            if kwargs.get("timeout") == 120.0:
+            if (kwargs.get("timeout") or 0) >= 120.0:
                 kwargs["timeout"] = 180.0
             super().__init__(*args, **kwargs)
 
@@ -610,7 +610,7 @@ async def test_live_local_two_tier_cdp_fill_and_submit_blocker(
 
         print(
             f"\n[live_local] Two-Tier CDP run: tier1_ms={tier1_ms}ms "
-            f"tier2_s={tier2_elapsed_s:.2f}s total_s={total_elapsed_s:.2f}s "
+            f"tier2_s={(f'{tier2_elapsed_s:.2f}s' if tier2_elapsed_s is not None else 'n/a')} total_s={total_elapsed_s:.2f}s "
             f"status={final_status.value} guardrail_triggered={awaiting_ev['data'].get('guardrail_triggered')} "
             f"actions_taken={awaiting_ev['data'].get('actions_taken')}"
         )

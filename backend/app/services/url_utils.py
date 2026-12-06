@@ -22,11 +22,13 @@ _META_REFRESH_RE = re.compile(
     r'<meta\b[^>]*http-equiv\s*=\s*["\']?\s*refresh\s*["\']?[^>]*>',
     re.IGNORECASE,
 )
+_SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>(.*?)</script>", re.IGNORECASE | re.DOTALL)
 _JS_REDIRECT_RE = re.compile(
-    r"(?:window\.)?location(?:\.href|\.replace|\.assign)?\s*[=(]",
+    r"\b(?:window\.|document\.|top\.|self\.)?location(?:\.href|\.replace|\.assign)?\s*(?:=(?!=)|\()",
     re.IGNORECASE,
 )
 _JS_STUB_MAX_BYTES = 8192
+_MAX_BODY_BYTES = 512 * 1024  # never buffer large PDFs/binaries just to sniff redirects
 _FALLBACK_STATUS_CODES = {401, 403, 429, 503}
 
 
@@ -64,7 +66,9 @@ def _is_js_or_meta_redirect_stub(body: str) -> bool:
         return False
     if _META_REFRESH_RE.search(body):
         return True
-    if len(body) < _JS_STUB_MAX_BYTES and _JS_REDIRECT_RE.search(body):
+    if len(body) < _JS_STUB_MAX_BYTES and any(
+        _JS_REDIRECT_RE.search(script) for script in _SCRIPT_BLOCK_RE.findall(body)
+    ):
         return True
     return False
 
@@ -78,7 +82,15 @@ async def unwrap_and_canonicalize(
 
     try:
         async with httpx.AsyncClient(follow_redirects=True, timeout=8.0) as client:
-            response = await client.get(validated_raw)
+            async with client.stream("GET", validated_raw) as response:
+                content_type = response.headers.get("content-type", "").lower()
+                body_bytes = b""
+                if not content_type or "html" in content_type:
+                    async for chunk in response.aiter_bytes():
+                        body_bytes += chunk
+                        if len(body_bytes) >= _MAX_BODY_BYTES:
+                            break
+                encoding = response.encoding or "utf-8"
     except httpx.HTTPError:
         if playwright_fallback is not None:
             resolved = await playwright_fallback(validated_raw)
@@ -91,10 +103,8 @@ async def unwrap_and_canonicalize(
         resolved = await playwright_fallback(resolved_response_url)
         return _canonicalize_url(resolved)
 
-    content_type = response.headers.get("content-type", "").lower()
-    if (not content_type or "html" in content_type) and _is_js_or_meta_redirect_stub(
-        response.text
-    ):
+    body_text = body_bytes.decode(encoding, errors="replace")
+    if (not content_type or "html" in content_type) and _is_js_or_meta_redirect_stub(body_text):
         if playwright_fallback is not None:
             resolved = await playwright_fallback(resolved_response_url)
             return _canonicalize_url(resolved)

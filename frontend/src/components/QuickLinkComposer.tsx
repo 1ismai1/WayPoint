@@ -4,6 +4,7 @@ interface QuickLinkComposerProps {
   stagedCount: number;
   notice: string;
   stagingBusy: boolean;
+  demoMode?: boolean;
   defaultResumeName: string;
   onStageUrl: (url: string) => Promise<void> | void;
 }
@@ -17,6 +18,7 @@ export function QuickLinkComposer({
   stagedCount,
   notice,
   stagingBusy,
+  demoMode = false,
   defaultResumeName,
   onStageUrl,
 }: QuickLinkComposerProps) {
@@ -24,7 +26,9 @@ export function QuickLinkComposer({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const target = urlInput.trim() || SAMPLE_WORKDAY_URL;
+    // The sample URL is a Demo Mode convenience only; never stage it for real.
+    const target = urlInput.trim() || (demoMode ? SAMPLE_WORKDAY_URL : "");
+    if (!target) return;
     await onStageUrl(target);
     setUrlInput("");
   }

@@ -44,7 +44,7 @@ Copy-Item backend\app\data\profile.example.json backend\app\data\profile.local.j
 Copy-Item backend\.env.example backend\.env
 ```
 
-> **Path note:** `backend/.env.example` uses CWD-relative paths (`./auto_applier.db`, `../resumes`, `../career-ops`) intended for launching `uvicorn` from `c:\WayPoint\backend`. If you launch from the repo root, use absolute paths or omit those overrides so `backend/app/config.py` resolves `BACKEND_DIR` / `REPO_ROOT` defaults automatically.
+> **Path note:** `backend/.env.example` leaves `SQLITE_PATH`, `RESUMES_DIR` and `CAREER_OPS_DIR` commented out, so `backend/app/config.py` resolves absolute defaults next to `backend/`. Only override them with absolute paths.
 
 Place your base resume PDF inside `resumes/` (matching `default_resume_filename` in `backend/app/data/profile.local.json`).
 
