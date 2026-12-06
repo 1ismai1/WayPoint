@@ -5,6 +5,7 @@ import type {
   CredentialsUpsertRequest,
   DaemonStatus,
   DaemonToggleRequest,
+  DraftedAnswer,
   GeneratePdfResponse,
   Job,
   JobStatus,
@@ -14,6 +15,7 @@ import type {
   MarkSubmittedResponse,
   ScanStartResponse,
   StageUrlRequest,
+  UpdateAnswersResponse,
 } from "../types";
 
 export class ApiError extends Error {
@@ -99,6 +101,14 @@ export const apiClient = {
       `/api/auto-apply/${jobId}/resume`,
       { method: "POST" },
       180000
+    );
+  },
+
+  updateScreeningAnswers(jobId: number, answers: DraftedAnswer[]): Promise<UpdateAnswersResponse> {
+    return requestJson<UpdateAnswersResponse>(
+      `/api/auto-apply/${jobId}/answers`,
+      { method: "POST", body: JSON.stringify({ answers }) },
+      30000
     );
   },
 

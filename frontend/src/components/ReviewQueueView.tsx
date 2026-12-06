@@ -29,6 +29,7 @@ interface ReviewQueueViewProps {
   onPreviewAuthPause: () => void;
   onResumeAuth: () => void;
   onMarkSubmitted: () => void;
+  onApplyAnswers?: (jobId: number, answers: DraftedAnswer[]) => Promise<void>;
   onSaveUserGrade?: (jobId: number, grade: number | null, note: string) => Promise<void> | void;
   candidateName?: string;
   githubUrl?: string;
@@ -72,6 +73,7 @@ export function ReviewQueueView({
   onPreviewAuthPause,
   onResumeAuth,
   onMarkSubmitted,
+  onApplyAnswers,
   onSaveUserGrade,
   candidateName = "",
   githubUrl = "",
@@ -96,6 +98,23 @@ export function ReviewQueueView({
       await onGeneratePdf(displayJob.id);
     } finally {
       setGeneratingPdf(false);
+    }
+  }
+
+  const [applyingAnswers, setApplyingAnswers] = useState(false);
+  // Only questions the application form really asked (read back after auto-fill).
+  const formAnswers = (displayJob?.drafted_answers ?? [])
+    .map((item, idx) => ({ item, idx }))
+    .filter(({ item }) => item.source === "form");
+  const canUpdateForm = Boolean(onApplyAnswers) && displayJob?.status === "AWAITING_SUBMIT";
+
+  async function handleApplyAnswers() {
+    if (!displayJob || !onApplyAnswers) return;
+    setApplyingAnswers(true);
+    try {
+      await onApplyAnswers(displayJob.id, displayJob.drafted_answers);
+    } finally {
+      setApplyingAnswers(false);
     }
   }
 
@@ -308,31 +327,6 @@ export function ReviewQueueView({
 
                   {onSaveUserGrade && <UserGradePanel job={displayJob} onSave={onSaveUserGrade} />}
 
-                  {displayJob.rubric.length > 0 && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {displayJob.rubric.map((r, idx) => {
-                        const label =
-                          r.label ||
-                          (r.section && r.name ? `${r.section} · ${r.name}` : r.name || "Rubric");
-                        const note = r.note || r.notes || "";
-                        return (
-                          <div
-                            key={`${label}-${idx}`}
-                            className="p-2.5 rounded-[6px] border border-[#DCE6E8] bg-[#F4F8F8]"
-                          >
-                            <div className="flex items-center justify-between gap-1 text-xs">
-                              <span className="font-mono text-[#086375]">{label}</span>
-                              <span className="font-mono font-semibold text-[#3C1642]">
-                                {String(r.score)}
-                              </span>
-                            </div>
-                            {note && <div className="text-xs text-[#475569] mt-0.5">{note}</div>}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
                   <div className="rounded-[8px] border border-[#DCE6E8] bg-[#F4F8F8] p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
                     <div className="space-y-1 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
@@ -382,21 +376,27 @@ export function ReviewQueueView({
                     </button>
                   </div>
 
-                  {displayJob.drafted_answers.length > 0 && (
+                  {formAnswers.length > 0 && (
                     <div className="rounded-[8px] border border-[#DCE6E8] divide-y divide-[#DCE6E8] bg-white overflow-hidden">
-                      <div className="px-3 py-2 bg-[#3C1642] text-white flex items-center justify-between text-xs font-mono">
-                        <span className="text-[#1DD3B0]">
-                          PRE-DRAFTED Q&amp;A (QWEN4-35B-A3B)
-                        </span>
-                        <span>EDITABLE</span>
+                      <div className="px-3 py-2 bg-[#3C1642] text-white flex items-center justify-between gap-2 text-xs font-mono">
+                        <span className="text-[#1DD3B0]">QUESTIONS FROM THE FORM</span>
+                        <button
+                          type="button"
+                          onClick={handleApplyAnswers}
+                          disabled={!canUpdateForm || applyingAnswers}
+                          title={canUpdateForm ? "" : "Run auto-fill to open the form first"}
+                          className="px-2.5 py-1 rounded-[4px] bg-[#1DD3B0] text-[#3C1642] font-semibold disabled:opacity-50"
+                        >
+                          {applyingAnswers ? "UPDATING..." : "UPDATE IN FORM"}
+                        </button>
                       </div>
-                      {displayJob.drafted_answers.map((item, idx) => (
+                      {formAnswers.map(({ item, idx }) => (
                         <div key={`${displayJob.id}-qa-${idx}`} className="p-3 space-y-1.5">
                           <label
                             htmlFor={`qa-${displayJob.id}-${idx}`}
                             className="block text-xs font-medium text-[#3C1642]"
                           >
-                            Q{idx + 1}: {item.question}
+                            {item.question}
                           </label>
                           <textarea
                             id={`qa-${displayJob.id}-${idx}`}

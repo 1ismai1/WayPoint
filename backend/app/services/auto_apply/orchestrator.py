@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from app.db.models import Job, JobStatus
 from app.services.ats_detector import ATSType, detect_ats
 from app.services.auto_apply.browser_manager import BrowserManager
+from app.services.auto_apply.screening import apply_screening_answers, read_screening_answers
 from app.services.auto_apply.tier1_playwright import Tier1PlaywrightFiller
 from app.services.auto_apply.tier2_browser_use import (
     _SECRET_KEY_TOKENS,
@@ -103,6 +104,9 @@ class AutoApplyOrchestrator:
         )
         self.notifier = notifier or notify_windows
         self._resolve_apply_url = resolve_job_board_apply_url
+        self._read_screening_answers = read_screening_answers
+        self._apply_screening_answers = apply_screening_answers
+        self.last_form_url: dict[int, str] = {}
         self._apply_url_override: dict[int, str] = {}
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
 
@@ -207,6 +211,40 @@ class AutoApplyOrchestrator:
                 )
             job.transition_to(target)
             session.commit()
+
+    async def _capture_screening_answers(
+        self,
+        job_id: int,
+        db_session_factory: sessionmaker,
+        cdp_url: str,
+        page_url: str | None,
+        remaining_fields: list[dict[str, Any]],
+        secrets: list[str],
+    ) -> None:
+        """Save the questions the form really asked, with the answers now in it."""
+        if page_url:
+            self.last_form_url[job_id] = page_url
+        labels = [str(f.get("label") or "") for f in remaining_fields]
+        try:
+            answers = await self._read_screening_answers(cdp_url, page_url, labels)
+        except Exception as exc:  # noqa: BLE001 - nice-to-have, never blocks the fill
+            logger.warning("Could not read screening answers for job %s: %r", job_id, exc)
+            return
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                return
+            job.drafted_answers_json = json.dumps(answers)
+            session.commit()
+        if answers:
+            await self._emit_event(
+                job_id=job_id,
+                stage="answers_captured",
+                status=JobStatus.FILLING.value,
+                message=f"Read {len(answers)} screening question(s) from the form",
+                secrets=secrets,
+                data={"count": len(answers)},
+            )
 
     async def run_job(
         self, job_id: int, db_session_factory: sessionmaker
@@ -393,6 +431,9 @@ class AutoApplyOrchestrator:
                     return JobStatus.NEEDS_HUMAN_AUTH
 
                 if tier1_result.reached_review_step and not tier1_result.remaining_fields:
+                    await self._capture_screening_answers(
+                        job_id, db_session_factory, cdp_url, tier1_result.page_url, [], secrets
+                    )
                     self._transition_job(
                         db_session_factory, job_id, JobStatus.AWAITING_SUBMIT
                     )
@@ -477,6 +518,14 @@ class AutoApplyOrchestrator:
                         data={"control_label": tier2_result.guardrail_label},
                     )
 
+                await self._capture_screening_answers(
+                    job_id,
+                    db_session_factory,
+                    cdp_url,
+                    tier1_result.page_url,
+                    tier1_result.remaining_fields,
+                    secrets,
+                )
                 self._transition_job(
                     db_session_factory, job_id, JobStatus.AWAITING_SUBMIT
                 )
@@ -516,3 +565,25 @@ class AutoApplyOrchestrator:
                 data={"error_type": type(exc).__name__},
             )
             raise
+
+
+    async def update_screening_answers(
+        self, job_id: int, db_session_factory: sessionmaker, answers: list[dict[str, Any]]
+    ) -> list[str]:
+        """Write the human's edited answers into the open form and save them."""
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                raise ValueError(f"Job {job_id} not found")
+            if job.status != JobStatus.AWAITING_SUBMIT.value:
+                raise ValueError(
+                    "The form isn't open in the browser any more. Run auto-fill again to edit answers."
+                )
+        applied = await self._apply_screening_answers(
+            self.browser_manager.cdp_url, self.last_form_url.get(job_id), answers
+        )
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            job.drafted_answers_json = json.dumps(answers)
+            session.commit()
+        return applied

@@ -74,7 +74,7 @@ D: Work Authorization & J-1 / Canadian Eligibility (flag security clearance or U
 E: Domain & Non-Defense Compliance (reject defense contractors)
 F: Flagship Proof-Point Overlap (OTA bootloader, DMA/FatFS telemetry logger, custom PCB)
 G: Growth Signal (how much this role grows the candidate's embedded/hardware career)
-H: Tailored Application Readiness (keywords matched/missing and concise drafted answers)
+H: Tailored Application Readiness (keywords matched/missing)
 
 Score EVERY section from 0 to 5, where 5 = excellent match and 0 = disqualifying.
 fit_score is the overall match from 0 to 100 (NOT 0-5): 100 = ideal, 70+ = worth applying, under 40 = poor.
@@ -91,8 +91,7 @@ _GATEKEEPER_SCHEMA_HINT = """{
   "career_ops_tier": "integer 1-5",
   "rubric": [{"section": "A", "name": "Core Firmware Fit", "score": "integer 0-5", "notes": ""}],
   "matched_keywords": ["C", "STM32"],
-  "missing_keywords": [],
-  "drafted_answers": [{"question": "", "answer": ""}]
+  "missing_keywords": []
 }"""
 
 _ANSWER_BANK_TOPICS = (

@@ -723,3 +723,72 @@ def test_i_applied_manually_marks_skipped_job_submitted(tmp_path, monkeypatch) -
         assert resp.json()["job"]["status"] == JobStatus.SUBMITTED.value
         assert resp.json()["captured_answers_count"] == 0
         assert client.post(f"/api/auto-apply/{done_id}/mark-submitted").status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_screening_questions_read_back_and_updated_in_live_form(tmp_path) -> None:
+    import functools
+    import http.server
+    import threading
+
+    from playwright.async_api import async_playwright
+
+    from app.services.auto_apply import BrowserManager
+    from app.services.auto_apply.screening import apply_screening_answers, read_screening_answers
+    from tests.test_tier1_and_guardrails import FIXTURES_DIR, _QuietHandler, _free_port, _ThreadingHTTPServer
+
+    server = _ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_QuietHandler, directory=str(FIXTURES_DIR)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/greenhouse_mock.html"
+    manager = BrowserManager(cdp_port=_free_port(), user_data_dir=tmp_path / "bp", headless=True)
+    try:
+        async with manager.acquire_session() as cdp_url:
+            async with async_playwright() as p:
+                browser = await p.chromium.connect_over_cdp(cdp_url)
+                page = await browser.contexts[0].new_page()
+                await page.goto(url)
+                await page.fill("#first_name", "Alex")
+                await page.fill("#custom_motivation", "Because firmware is fun.")
+                await browser.close()
+
+            answers = await read_screening_answers(cdp_url, url)
+            questions = [a["question"] for a in answers]
+            assert "Why do you want to work on embedded firmware here?" in questions
+            assert not any("First Name" in q for q in questions)  # profile fields aren't questions
+            motivation = next(a for a in answers if a["question"].startswith("Why do you want"))
+            assert motivation["answer"] == "Because firmware is fun." and motivation["source"] == "form"
+
+            motivation["answer"] = "I love bring-up and bootloaders."
+            applied = await apply_screening_answers(cdp_url, url, [motivation])
+            assert applied == [motivation["question"]]
+            again = await read_screening_answers(cdp_url, url)
+            assert next(a for a in again if a["question"] == motivation["question"])["answer"] == (
+                "I love bring-up and bootloaders."
+            )
+    finally:
+        await manager.close()
+        server.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_fill_saves_the_forms_real_questions(tmp_path, monkeypatch) -> None:
+    import json as _json
+
+    from app.services.auto_apply import Tier1Result
+
+    orch, sf, job_id, _calls = _orchestrator_env(
+        tmp_path, monkeypatch, "https://boards.greenhouse.io/acme/jobs/1",
+        Tier1Result(filled_count=5, reached_review_step=True, page_url="https://boards.greenhouse.io/acme/jobs/1"),
+    )
+    real = [{"question": "Why us?", "answer": "Bootloaders.", "source": "form", "field": {"id": "q1"}}]
+    orch._read_screening_answers = AsyncMock(return_value=real)
+    assert await orch.run_job(job_id, sf) == JobStatus.AWAITING_SUBMIT
+    with sf() as session:
+        assert _json.loads(session.get(Job, job_id).drafted_answers_json) == real
+
+    orch._apply_screening_answers = AsyncMock(return_value=["Why us?"])
+    edited = [{**real[0], "answer": "Bring-up work."}]
+    assert await orch.update_screening_answers(job_id, sf, edited) == ["Why us?"]
+    assert orch._apply_screening_answers.call_args.args[1] == "https://boards.greenhouse.io/acme/jobs/1"
+    with sf() as session:
+        assert _json.loads(session.get(Job, job_id).drafted_answers_json)[0]["answer"] == "Bring-up work."

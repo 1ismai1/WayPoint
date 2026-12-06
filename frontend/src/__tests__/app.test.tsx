@@ -290,7 +290,7 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
       expect(screen.getByText(/FASTAPI LIVE/i)).toBeInTheDocument();
     });
 
-    const textarea = screen.getByLabelText(/Q1:/i) as HTMLTextAreaElement;
+    const textarea = screen.getByLabelText(/low-level firmware debugging challenge/i) as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "Draft 1" } });
     fireEvent.change(textarea, { target: { value: "Draft 12" } });
     fireEvent.change(textarea, { target: { value: "Final debounced answer" } });

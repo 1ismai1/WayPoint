@@ -43,12 +43,14 @@ export const INITIAL_DEMO_JOBS: Job[] = [
     ],
     drafted_answers: [
       {
+        source: "form",
         question:
           "Describe a low-level firmware debugging challenge involving hardware or memory interfaces.",
         answer:
           "While building my STM32 Cortex-M4 Dual-A/B OTA Bootloader, bank-B jumps initially hard-faulted after vector table relocation. Using SWD and register inspection, I traced it to stale SysTick interrupts and unaligned VTOR offsets—fixed via atomic interrupt masking and CRC32 pre-jump verification.",
       },
       {
+        source: "form",
         question: "Are you available for a 4-month Summer 2027 term (May–Aug)?",
         answer:
           "Yes — available May 2027 through August 2027 (4-month co-op term), eligible for J-1 visa sponsorship.",
@@ -84,6 +86,7 @@ export const INITIAL_DEMO_JOBS: Job[] = [
     ],
     drafted_answers: [
       {
+        source: "form",
         question:
           "Detail your experience bringing up serial peripherals without vendor HAL abstractions.",
         answer:
@@ -120,6 +123,7 @@ export const INITIAL_DEMO_JOBS: Job[] = [
     ],
     drafted_answers: [
       {
+        source: "form",
         question: "How have you validated firmware resilience against mid-update power loss?",
         answer:
           "Built a Python fault-injection test harness paired with a Go chunked signing server that cuts transfer mid-flash; dual-bank metadata + CRC32 triggers deterministic fallback to the last golden slot.",
@@ -155,6 +159,7 @@ export const INITIAL_DEMO_JOBS: Job[] = [
     ],
     drafted_answers: [
       {
+        source: "form",
         question: "Describe a hardware-software integration issue you resolved end-to-end.",
         answer:
           "Designed a custom Altium 4-layer STM32 IMU shield and calibrated timer prescalers against reference pulses to hold clock drift under 0.06% across continuous DMA logging.",
@@ -190,6 +195,7 @@ export const INITIAL_DEMO_JOBS: Job[] = [
     ],
     drafted_answers: [
       {
+        source: "form",
         question: "How have you used Python to automate hardware or FPGA verification?",
         answer:
           "Wrote automated Python regression scripts driving serial fault injection and parsing captured timing logs to verify deterministic recovery across corner cases.",
@@ -225,6 +231,7 @@ export const INITIAL_DEMO_JOBS: Job[] = [
     ],
     drafted_answers: [
       {
+        source: "form",
         question: "Share an example of a PCB you designed and brought up yourself.",
         answer:
           "Designed a custom STM32 IMU data-logger shield in Altium Designer, handled schematic capture, ground partitioning, bring-up probing, and power-cycling validation.",
@@ -505,6 +512,7 @@ export function buildDemoStagedJob(rawUrl: string, nextId: number): Job {
     ],
     drafted_answers: [
       {
+        source: "form",
         question: "Why are you interested in this firmware/embedded co-op role?",
         answer:
           "My recent bare-metal STM32 OTA bootloader and custom Altium IMU data-logger work maps directly to low-level peripheral bring-up and deterministic fault recovery.",

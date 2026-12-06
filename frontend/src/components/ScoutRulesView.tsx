@@ -24,7 +24,6 @@ const PORTAL_GRID = [
 ];
 
 export function ScoutRulesView({
-  jobs,
   daemonStatus,
   scanBusy,
   scanNotice,
@@ -33,8 +32,6 @@ export function ScoutRulesView({
   onToggleJobSpy,
   onScanNow,
 }: ScoutRulesViewProps) {
-  const rejectedJobs = jobs.filter((j) => j.status === "REJECTED");
-
   return (
     <div className="space-y-4">
       <div className="rounded-[10px] border border-[#DCE6E8] bg-white p-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -168,21 +165,6 @@ export function ScoutRulesView({
               <div>• Blocklist: Defense &amp; military contractors rejected before scoring</div>
             </div>
 
-            <div className="space-y-2">
-              {rejectedJobs.map((rj) => (
-                <div
-                  key={rj.id}
-                  className="p-2.5 rounded-[6px] border border-red-200 bg-red-50 text-red-900 flex flex-wrap items-center justify-between gap-2 text-xs"
-                >
-                  <span className="font-semibold">
-                    {rj.company} — {rj.title}
-                  </span>
-                  <span className="font-mono">
-                    {rj.dealbreaker_reason || "REJECTED: Gatekeeper dealbreaker"}
-                  </span>
-                </div>
-              ))}
-            </div>
           </div>
         </div>
       </div>

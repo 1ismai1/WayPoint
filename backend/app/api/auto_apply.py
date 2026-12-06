@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
+from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.api.jobs import serialize_job
@@ -28,6 +30,28 @@ _MANUAL_SUBMIT_FROM = {
     JobStatus.SKIPPED.value,
     JobStatus.REJECTED.value,
 }
+
+
+class ScreeningAnswersRequest(BaseModel):
+    answers: list[dict[str, Any]]
+
+
+@router.post("/{job_id}/answers")
+async def update_answers(request: Request, job_id: int, payload: ScreeningAnswersRequest) -> dict:
+    """Write edited screening answers into the open application form (never submits)."""
+    orchestrator: AutoApplyOrchestrator = request.app.state.orchestrator
+    try:
+        applied = await orchestrator.update_screening_answers(
+            job_id, request.app.state.db_session_factory, payload.answers
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    with request.app.state.db_session_factory() as session:
+        job = serialize_job(session.get(Job, job_id))
+    missing = [a.get("question") for a in payload.answers if a.get("question") not in applied]
+    return {"job": job, "applied": applied, "not_found": missing}
 
 
 @router.get("/events")

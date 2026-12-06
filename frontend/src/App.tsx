@@ -475,6 +475,21 @@ export function App() {
     }
   }
 
+  async function handleApplyAnswers(jobId: number, answers: DraftedAnswer[]) {
+    if (demoMode) return;
+    try {
+      const resp = await apiClient.updateScreeningAnswers(jobId, answers);
+      setJobs((prev) => prev.map((j) => (j.id === resp.job.id ? resp.job : j)));
+      setComposerNotice(
+        resp.not_found.length
+          ? `Updated ${resp.applied.length} answer(s); couldn't find ${resp.not_found.length} field(s) on the page`
+          : `Updated ${resp.applied.length} answer(s) in the form`
+      );
+    } catch (err) {
+      setComposerNotice(getErrorMessage(err, "Couldn't update the form"));
+    }
+  }
+
   async function handleSaveUserGrade(jobId: number, grade: number | null, note: string) {
     if (demoMode) {
       setJobs((prev) =>
@@ -773,6 +788,7 @@ export function App() {
                   onFlushDraftedAnswers={handleFlushDraftedAnswers}
                   onSelectResume={handleSelectResume}
                   onSaveUserGrade={handleSaveUserGrade}
+                  onApplyAnswers={handleApplyAnswers}
                   onGeneratePdf={handleGeneratePdf}
                   onSetStageStep={(step) => {
                     setAuthPreview(false);

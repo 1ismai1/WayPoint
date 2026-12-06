@@ -32,6 +32,15 @@ export interface RubricItem {
 export interface DraftedAnswer {
   question: string;
   answer: string;
+  /** "form": read from the live application form after auto-fill. */
+  source?: string;
+  field?: Record<string, unknown>;
+}
+
+export interface UpdateAnswersResponse {
+  job: Job;
+  applied: string[];
+  not_found: string[];
 }
 
 export interface Job {

@@ -138,6 +138,69 @@ export function LiveCdpStage({
     );
   }
 
+  if (!demoMode) {
+    // Live mode: just the controls, where the job stands, and the real event trace.
+    return (
+      <div className="rounded-[10px] border border-[#3C1642]/25 bg-white overflow-hidden shadow-focal">
+        <div className="px-4 py-2.5 bg-[#3C1642] text-white flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-mono mono-eyebrow text-[#1DD3B0]">AUTO-FILL</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onRunAutoFill}
+              disabled={simRunning}
+              className="px-3 py-1 rounded-[5px] bg-[#086375] hover:bg-[#1DD3B0] hover:text-[#3C1642] disabled:opacity-70 text-white border border-[#1DD3B0]/60 text-xs font-mono cursor-pointer transition"
+            >
+              {simRunning ? "RUNNING..." : "RUN AUTO-FILL ->"}
+            </button>
+            <button
+              type="button"
+              onClick={onMarkSubmitted}
+              className="px-3 py-1 rounded-[5px] bg-[#1DD3B0] hover:bg-white text-[#3C1642] font-semibold text-xs font-mono cursor-pointer transition"
+            >
+              {filledByWaypoint ? "MARK SUBMITTED" : "I APPLIED MANUALLY"}
+            </button>
+          </div>
+        </div>
+        {isAuth ? (
+          <div className="p-3.5">
+            <div className="p-3 rounded-[6px] border border-amber-300 bg-amber-50 text-amber-950 space-y-2">
+              <div className="text-xs font-mono font-semibold">YOUR TURN IN CHROMIUM</div>
+              <p className="text-xs leading-relaxed">
+                Sign in, enter the code, or click Apply until the form shows, then resume.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={onResumeAuth}
+                  className="px-3 py-1.5 rounded-[5px] bg-[#3C1642] text-[#1DD3B0] text-xs font-mono cursor-pointer hover:bg-[#086375] hover:text-white transition"
+                >
+                  RESUME -&gt;
+                </button>
+                {openPostingLink}
+              </div>
+            </div>
+          </div>
+        ) : statusPanel ? (
+          statusPanel
+        ) : (
+          <div className="p-3.5 text-xs font-mono text-[#086375]">Filling the form in Chromium…</div>
+        )}
+        {jobEvents.length > 0 && (
+          <div className="m-3.5 mt-0 rounded-[6px] bg-[#2A0E2F] p-2.5 space-y-1 text-xs font-mono text-white">
+            <div className="text-[#1DD3B0] mono-eyebrow">SSE EXECUTION TRACE</div>
+            {jobEvents.map((ev, idx) => (
+              <div key={`${ev.timestamp}-${idx}`} className="flex items-start gap-2 text-white/90">
+                <span className="text-[#1DD3B0] shrink-0">[{ev.stage}]</span>
+                <span className="break-words">{ev.message}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="rounded-[10px] border border-[#3C1642]/25 bg-white overflow-hidden shadow-focal">
       <div className="px-4 py-2.5 border-b border-[#2A0E2F] bg-[#3C1642] text-white flex flex-wrap items-center justify-between gap-2 grain-panel">
