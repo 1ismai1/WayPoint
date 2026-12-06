@@ -251,6 +251,14 @@ export function ReviewQueueView({
                     <h2 className="text-xl font-semibold editorial-display mt-1 text-white">
                       {displayJob.company} — {displayJob.title}
                     </h2>
+                    <a
+                      href={displayJob.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-block mt-1 text-xs font-mono text-[#1DD3B0] underline hover:text-white"
+                    >
+                      Open posting ↗
+                    </a>
                     <p className="text-xs font-mono text-white/75 mt-1">
                       {displayJob.location || "Remote / Flexible"} ·{" "}
                       {displayJob.notes ||

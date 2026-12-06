@@ -332,7 +332,8 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     });
 
     expect(activeSource).not.toBeNull();
-    expect(screen.getByText(/STEP 1 OF 4 · MY INFORMATION/i)).toBeInTheDocument();
+    // Live mode: an idle READY_FOR_REVIEW job shows its real state, not the step mock.
+    expect(screen.getByText(/NOT STARTED/i)).toBeInTheDocument();
 
     // Background job 102 emits auth_paused & guardrail_triggered while job 101 is selected
     act(() => {
@@ -350,8 +351,8 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
       );
     });
 
-    // Selected job 101 stage must remain on Step 1 (not hijacked by job 102)
-    expect(screen.getByText(/STEP 1 OF 4 · MY INFORMATION/i)).toBeInTheDocument();
+    // Selected job 101 must keep its own state (not hijacked by job 102)
+    expect(screen.getByText(/NOT STARTED/i)).toBeInTheDocument();
     expect(screen.queryByText(/NEEDS_HUMAN_AUTH · EMAIL OTP GATE/i)).not.toBeInTheDocument();
 
     // Background job 102 status badge in queue list should still reflect NEEDS_HUMAN_AUTH (OTP)

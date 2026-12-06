@@ -692,3 +692,34 @@ async def test_user_grades_are_shown_to_the_model_as_examples() -> None:
     assert "this one" not in prompt  # the job being graded is never its own example
     assert "[anchor]" in prompt
     assert result.fit_score == 75  # a proper 0-100 score is kept as-is
+
+
+def test_i_applied_manually_marks_skipped_job_submitted(tmp_path, monkeypatch) -> None:
+    deps = _build_test_deps(tmp_path, monkeypatch)
+    with deps["session_factory"]() as session:
+        session.add_all([
+            Job(url="https://www.linkedin.com/jobs/view/1", title="SW Intern", company="Rivian",
+                status=JobStatus.SKIPPED.value),
+            Job(url="https://x.test/done", title="Done", company="Z", status=JobStatus.SUBMITTED.value),
+        ])
+        session.commit()
+        skipped_id = session.query(Job).filter_by(company="Rivian").one().id
+        done_id = session.query(Job).filter_by(company="Z").one().id
+
+    app = create_app(
+        settings=deps["settings"],
+        db_session_factory=deps["session_factory"],
+        gatekeeper=deps["gatekeeper"],
+        orchestrator=deps["orchestrator"],
+        career_ops_bridge=deps["career_ops_bridge"],
+        profile_store=deps["profile_store"],
+        memory_store=deps["memory_store"],
+        credential_store=deps["credential_store"],
+        start_scheduler=False,
+    )
+    with TestClient(app) as client:
+        resp = client.post(f"/api/auto-apply/{skipped_id}/mark-submitted")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["job"]["status"] == JobStatus.SUBMITTED.value
+        assert resp.json()["captured_answers_count"] == 0
+        assert client.post(f"/api/auto-apply/{done_id}/mark-submitted").status_code == 409

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { AutoApplyEvent, Job } from "../types";
 
 interface LiveCdpStageProps {
@@ -60,6 +61,82 @@ export function LiveCdpStage({
   const resumeLabel = job.resume_path || "Firmware_SingleCol_v3.pdf";
   const atsLabel = (job.ats_type || "workday").toUpperCase();
   const jobEvents = events.filter((ev) => ev.job_id === job.id).slice(-4);
+  const filledByWaypoint = job.status === "AWAITING_SUBMIT";
+  const canMarkManual = ["SCOUTED", "READY_FOR_REVIEW", "NEEDS_HUMAN_AUTH", "SKIPPED", "REJECTED"].includes(
+    job.status
+  );
+  const openPostingLink = (
+    <a
+      href={job.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="inline-block px-3 py-1.5 rounded-[5px] border border-[#086375] text-[#086375] text-xs font-mono hover:bg-[#E8FAF5] transition"
+    >
+      OPEN POSTING ↗
+    </a>
+  );
+
+  // Outside demo mode, only show the step-by-step mock while a fill is actually
+  // running; otherwise say plainly where this job stands.
+  let statusPanel: ReactNode = null;
+  if (!demoMode && !isAuth && !simRunning && job.status !== "FILLING") {
+    const panels: Record<string, { title: string; tone: string; body: string }> = {
+      SKIPPED: {
+        title: "SKIPPED · NOT AUTO-FILLED",
+        tone: "border-amber-300 bg-amber-50 text-amber-950",
+        body:
+          job.dealbreaker_reason ||
+          "WayPoint can't fill this one. Open the posting and apply there yourself.",
+      },
+      REJECTED: {
+        title: "REJECTED BY THE GRADER",
+        tone: "border-red-200 bg-red-50 text-red-900",
+        body: job.dealbreaker_reason || "Scored below the bar. You can still apply yourself.",
+      },
+      SUBMITTED: {
+        title: "SUBMITTED ✓",
+        tone: "border-[#1DD3B0] bg-[#EEFBF7] text-[#086375]",
+        body: "Marked as applied.",
+      },
+      INTERVIEW: {
+        title: "INTERVIEW ✓",
+        tone: "border-[#1DD3B0] bg-[#EEFBF7] text-[#086375]",
+        body: "In the interview stage.",
+      },
+      AWAITING_SUBMIT: {
+        title: "AUTO-FILL FINISHED · YOUR TURN",
+        tone: "border-[#1DD3B0] bg-[#EEFBF7] text-[#086375]",
+        body:
+          "Check every field in the Chromium window (WayPoint can miss or mis-fill fields), " +
+          "submit there yourself, then click Mark Submitted.",
+      },
+    };
+    const p = panels[job.status] || {
+      title: "NOT STARTED",
+      tone: "border-[#DCE6E8] bg-[#F4F8F8] text-[#3C1642]",
+      body: "Click Run Auto-Fill to open this job in Chromium and fill the form.",
+    };
+    statusPanel = (
+      <div className="p-3.5">
+        <div className={`p-3 rounded-[6px] border space-y-2 ${p.tone}`}>
+          <div className="text-xs font-mono font-semibold">{p.title}</div>
+          <p className="text-xs leading-relaxed">{p.body}</p>
+          <div className="flex flex-wrap gap-2">
+            {openPostingLink}
+            {canMarkManual && (
+              <button
+                type="button"
+                onClick={onMarkSubmitted}
+                className="px-3 py-1.5 rounded-[5px] bg-[#3C1642] text-[#1DD3B0] text-xs font-mono cursor-pointer hover:bg-[#086375] hover:text-white transition"
+              >
+                I APPLIED MANUALLY ✓
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="rounded-[10px] border border-[#3C1642]/25 bg-white overflow-hidden shadow-focal">
@@ -90,7 +167,7 @@ export function LiveCdpStage({
             onClick={onMarkSubmitted}
             className="px-3 py-1 rounded-[5px] bg-[#1DD3B0] hover:bg-white text-[#3C1642] font-semibold text-xs font-mono cursor-pointer transition"
           >
-            MARK SUBMITTED
+            {filledByWaypoint || demoMode ? "MARK SUBMITTED" : "I APPLIED MANUALLY"}
           </button>
         </div>
       </div>
@@ -155,7 +232,9 @@ export function LiveCdpStage({
               </span>
             </div>
 
-            {isAuth ? (
+            {statusPanel ? (
+              statusPanel
+            ) : isAuth ? (
               <div className="p-3.5 space-y-3">
                 <div className="p-3 rounded-[6px] border border-amber-300 bg-amber-50 text-amber-950 space-y-2">
                   <div className="flex items-center justify-between gap-2">

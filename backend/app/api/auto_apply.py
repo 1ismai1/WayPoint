@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timezone
 from collections.abc import AsyncIterator
 from urllib.parse import urlparse
 
@@ -17,6 +18,16 @@ from app.services.career_ops_bridge import CareerOpsBridge
 from app.services.memory_store import MemoryStore
 
 router = APIRouter(prefix="/api/auto-apply", tags=["auto-apply"])
+
+# "I applied manually": the human applied outside WayPoint (Easy Apply, a site
+# it can't fill, or a job the grader rejected). Only via this explicit action.
+_MANUAL_SUBMIT_FROM = {
+    JobStatus.SCOUTED.value,
+    JobStatus.READY_FOR_REVIEW.value,
+    JobStatus.NEEDS_HUMAN_AUTH.value,
+    JobStatus.SKIPPED.value,
+    JobStatus.REJECTED.value,
+}
 
 
 @router.get("/events")
@@ -102,35 +113,46 @@ async def mark_job_submitted(request: Request, job_id: int) -> dict:
         job = session.get(Job, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
-        if job.status != JobStatus.AWAITING_SUBMIT.value:
+        # AWAITING_SUBMIT: WayPoint filled the form, so learn from the human's edits.
+        # Other statuses: the human applied on their own ("I applied manually").
+        filled_by_waypoint = job.status == JobStatus.AWAITING_SUBMIT.value
+        if not filled_by_waypoint and job.status not in _MANUAL_SUBMIT_FROM:
             raise HTTPException(
                 status_code=409,
-                detail=(
-                    f"Job {job_id} must be in AWAITING_SUBMIT before marking submitted "
-                    f"(current: {job.status})"
-                ),
+                detail=f"Job {job_id} can't be marked submitted from {job.status}",
             )
         job_url = job.url
         ats_type = job.ats_type or detect_ats(job.url)
 
-    tenant_host = (urlparse(job_url).hostname or "").lower()
-    ats_scope = ats_type if ats_type != "generic" else (tenant_host or "*")
-
-    captured = await capture_user_interventions(
-        cdp_url=orchestrator.browser_manager.cdp_url,
-        job_url_prefix=job_url,
-        memory_store=memory_store,
-        ats_scope=ats_scope,
-    )
+    captured: list = []
+    if filled_by_waypoint:
+        tenant_host = (urlparse(job_url).hostname or "").lower()
+        ats_scope = ats_type if ats_type != "generic" else (tenant_host or "*")
+        captured = await capture_user_interventions(
+            cdp_url=orchestrator.browser_manager.cdp_url,
+            job_url_prefix=job_url,
+            memory_store=memory_store,
+            ats_scope=ats_scope,
+        )
 
     with db_session_factory() as session:
         job = session.get(Job, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
-        try:
-            job.transition_to(JobStatus.SUBMITTED)
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if filled_by_waypoint:
+            try:
+                job.transition_to(JobStatus.SUBMITTED)
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+        elif job.status in _MANUAL_SUBMIT_FROM:
+            # Explicit human action, outside the automation state machine.
+            job.status = JobStatus.SUBMITTED.value
+            job.updated_at = datetime.now(timezone.utc)
+        else:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Job {job_id} can't be marked submitted from {job.status}",
+            )
         session.commit()
         session.refresh(job)
 

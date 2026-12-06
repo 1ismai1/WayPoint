@@ -100,6 +100,16 @@ export function KanbanView({
                           </span>
                         </div>
                       </button>
+                      <div className="px-3 pb-2 -mt-1">
+                        <a
+                          href={j.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs font-mono text-[#086375] underline hover:text-[#3C1642]"
+                        >
+                          Open posting ↗
+                        </a>
+                      </div>
 
                       {j.status === "SCOUTED" && (
                         <div className="px-3 pb-2.5 pt-1 border-t border-[#DCE6E8] bg-[#F4F8F8]">
