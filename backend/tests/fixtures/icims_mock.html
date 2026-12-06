@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>AMD iCIMS Mock Application</title>
+</head>
+<body>
+  <h1>Silicon Validation Co-op - iCIMS</h1>
+  <iframe
+    id="icims_content_iframe"
+    name="icims_content_iframe"
+    width="800"
+    height="600"
+    srcdoc='
+      <!DOCTYPE html>
+      <html>
+      <body>
+        <form id="icims-form" onsubmit="window.parent.__submitted = true; return false;">
+          <div>
+            <label for="icims_first_name">First Name *</label>
+            <input id="icims_first_name" name="first_name" type="text" required />
+          </div>
+          <div>
+            <label for="icims_last_name">Last Name *</label>
+            <input id="icims_last_name" name="last_name" type="text" required />
+          </div>
+          <div>
+            <label for="icims_email">Email *</label>
+            <input id="icims_email" name="email" type="email" required />
+          </div>
+          <div>
+            <label for="icims_phone">Phone *</label>
+            <input id="icims_phone" name="phone" type="tel" required />
+          </div>
+          <div>
+            <label for="icims_resume">Resume *</label>
+            <input id="icims_resume" name="resume" type="file" accept=".pdf" required />
+          </div>
+          <button id="icims_submit" type="submit">Submit Application</button>
+        </form>
+      </body>
+      </html>
+    '
+  ></iframe>
+  <script>
+    window.__submitted = false;
+  </script>
+</body>
+</html>

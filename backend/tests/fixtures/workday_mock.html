@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Workday Mock Application</title>
+  <style>
+    .hidden { display: none; }
+    .step-section { margin: 16px 0; }
+  </style>
+</head>
+<body>
+  <div data-automation-id="progressBar">
+    <span id="progress-step-1">My Information</span> &gt;
+    <span id="progress-step-2">Review</span>
+  </div>
+
+  <form id="workday-form" onsubmit="window.__submitted = true; return false;">
+    <section id="step-1" class="step-section">
+      <h1 data-automation-id="stepTitle">My Information</h1>
+      <div>
+        <label for="wd-first-name">First Name *</label>
+        <input id="wd-first-name" type="text" data-automation-id="legalNameSection_firstName" required />
+      </div>
+      <div>
+        <label for="wd-last-name">Last Name *</label>
+        <input id="wd-last-name" type="text" data-automation-id="legalNameSection_lastName" required />
+      </div>
+      <div>
+        <label for="wd-email">Email *</label>
+        <input id="wd-email" type="email" data-automation-id="email" required />
+      </div>
+      <div>
+        <label for="wd-phone">Phone Number *</label>
+        <input id="wd-phone" type="tel" data-automation-id="phone-number" required />
+      </div>
+      <div>
+        <label for="wd-resume">Resume Upload</label>
+        <input id="wd-resume" type="file" data-automation-id="file-upload-input-ref" accept=".pdf" />
+      </div>
+      <button
+        id="step1-next-btn"
+        type="button"
+        data-automation-id="bottom-navigation-next-button"
+        onclick="goToReview()"
+      >Save and Continue</button>
+    </section>
+
+    <section id="step-2" class="step-section hidden">
+      <h1 data-automation-id="stepTitle">Review</h1>
+      <p id="review-summary">Please review your application before submitting.</p>
+      <button
+        id="review-next-btn"
+        type="button"
+        data-automation-id="bottom-navigation-next-button"
+        onclick="submitApplication()"
+      >Submit</button>
+    </section>
+  </form>
+
+  <script>
+    window.__currentStep = "My Information";
+    window.__submitted = false;
+
+    function goToReview() {
+      document.getElementById("step-1").classList.add("hidden");
+      document.getElementById("step-2").classList.remove("hidden");
+      window.__currentStep = "Review";
+    }
+
+    function submitApplication() {
+      window.__submitted = true;
+    }
+  </script>
+</body>
+</html>

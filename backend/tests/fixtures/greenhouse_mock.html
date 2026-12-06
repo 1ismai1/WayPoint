@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Greenhouse Mock Application</title>
+</head>
+<body>
+  <h1>Firmware Engineering Intern - Greenhouse</h1>
+  <form id="application_form" onsubmit="window.__submitted = true; return false;">
+    <div>
+      <label for="first_name">First Name *</label>
+      <input id="first_name" name="job_application[first_name]" type="text" required />
+    </div>
+    <div>
+      <label for="last_name">Last Name *</label>
+      <input id="last_name" name="job_application[last_name]" type="text" required />
+    </div>
+    <div>
+      <label for="email">Email *</label>
+      <input id="email" name="job_application[email]" type="email" required />
+    </div>
+    <div>
+      <label for="phone">Phone *</label>
+      <input id="phone" name="job_application[phone]" type="tel" required />
+    </div>
+    <div>
+      <label for="github_url">GitHub / Portfolio URL</label>
+      <input id="github_url" name="job_application[urls][GitHub]" type="url" />
+    </div>
+    <div>
+      <label for="work_auth_canada">Are you legally authorized to work in Canada? *</label>
+      <select id="work_auth_canada" name="work_auth_canada" required>
+        <option value="">-- Select --</option>
+        <option value="Yes">Yes</option>
+        <option value="No">No</option>
+      </select>
+    </div>
+    <div>
+      <label for="resume_file">Resume / CV (PDF) *</label>
+      <input id="resume_file" name="resume" type="file" accept=".pdf" required />
+    </div>
+    <div>
+      <label for="custom_motivation">Why do you want to work on embedded firmware here? *</label>
+      <textarea id="custom_motivation" name="custom_motivation" required></textarea>
+    </div>
+    <div>
+      <label for="internal_pin">Candidate PIN (optional password field)</label>
+      <input id="internal_pin" name="internal_pin" type="password" />
+    </div>
+    <button id="submit_app" type="submit">Submit Application</button>
+  </form>
+  <script>
+    window.__submitted = false;
+  </script>
+</body>
+</html>
