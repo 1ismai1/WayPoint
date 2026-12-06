@@ -15,6 +15,7 @@ from app.services.auto_apply.tier2_browser_use import (
     check_dom_guard_triggered,
     guarded_dom_click,
     install_dom_submit_guard,
+    remove_dom_submit_guard,
     sanitize_for_llm,
 )
 
@@ -35,5 +36,6 @@ __all__ = [
     "install_dom_submit_guard",
     "is_submit_control",
     "notify_windows",
+    "remove_dom_submit_guard",
     "sanitize_for_llm",
 ]

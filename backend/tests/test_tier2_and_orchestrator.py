@@ -1,5 +1,6 @@
 import asyncio
 import json
+import socket
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,7 @@ from app.services.auto_apply import (
     check_dom_guard_triggered,
     guarded_dom_click,
     install_dom_submit_guard,
+    remove_dom_submit_guard,
 )
 from app.services.credential_store import CredentialStore
 from app.services.memory_store import MemoryStore
@@ -470,3 +472,347 @@ async def test_orchestrator_halts_in_needs_human_auth_and_resumes_after_signin(
     assert "tier2_start" in stages
     assert "awaiting_submit" in stages
     assert len(toasts) == 2
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@pytest.mark.asyncio
+async def test_dom_submit_guard_removed_after_run_and_allows_human_submit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import app.services.auto_apply.tier2_browser_use as tier2_mod
+
+    # 1. Direct remove_dom_submit_guard() restores normal human click behavior
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page()
+            await page.set_content(
+                """
+                <!doctype html>
+                <html>
+                  <body>
+                    <script>window.__submitted = false;</script>
+                    <form onsubmit="event.preventDefault(); window.__submitted = true;">
+                      <button id="submit-btn" type="submit" onclick="window.__submitted = true;">
+                        Submit Application
+                      </button>
+                    </form>
+                  </body>
+                </html>
+                """
+            )
+            await install_dom_submit_guard(page)
+            await page.locator("#submit-btn").click()
+            assert await page.evaluate("() => window.__submitted") is False
+
+            await remove_dom_submit_guard(page)
+            await page.locator("#submit-btn").click()
+            assert await page.evaluate("() => window.__submitted") is True
+        finally:
+            await browser.close()
+
+    # 2. End-to-end Tier2BrowserUseRunner.run() teardown over real CDP leaves human Submit working
+    port = _free_port()
+    manager = BrowserManager(
+        cdp_port=port,
+        user_data_dir=tmp_path / "cdp_profile",
+        headless=True,
+    )
+
+    class _NoOpAgent:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def run(self, max_steps: int = 15):
+            return SimpleNamespace(
+                status="completed",
+                error=None,
+                steps=1,
+                final_result=lambda: "Done",
+            )
+
+    monkeypatch.setattr(tier2_mod, "Agent", _NoOpAgent)
+    runner = Tier2BrowserUseRunner(Settings())
+
+    try:
+        async with manager.acquire_session() as cdp_url:
+            async with async_playwright() as p:
+                pw_browser = await p.chromium.connect_over_cdp(cdp_url)
+                ctx = pw_browser.contexts[0]
+                page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+                await page.goto("about:blank")
+                await page.set_content(
+                    """
+                    <!doctype html>
+                    <html>
+                      <body>
+                        <script>window.__submitted = false;</script>
+                        <button id="submit-btn" type="submit" onclick="window.__submitted = true;">
+                          Submit Application
+                        </button>
+                      </body>
+                    </html>
+                    """
+                )
+                await pw_browser.close()
+
+            result = await runner.run(
+                cdp_url=cdp_url,
+                remaining_fields=[],
+                profile_context={},
+                learned_answers={},
+                drafted_answers=[],
+            )
+            assert result.completed is True
+
+            # Human user now clicks Submit in the kept-alive Chromium tab
+            async with async_playwright() as p:
+                pw_browser = await p.chromium.connect_over_cdp(cdp_url)
+                page = pw_browser.contexts[0].pages[0]
+                await page.locator("#submit-btn").click()
+                assert await page.evaluate("() => window.__submitted") is True
+                await pw_browser.close()
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_dom_guard_detect_step_name_prioritizes_workday_step_title_over_h1():
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page()
+            await page.set_content(
+                """
+                <!doctype html>
+                <html>
+                  <body>
+                    <h1>Acme Careers - Firmware Intern</h1>
+                    <h2 data-automation-id="stepTitle">Review</h2>
+                    <script>window.__advanced = false;</script>
+                    <button
+                      id="review-next"
+                      type="button"
+                      data-automation-id="bottom-navigation-next-button"
+                      onclick="window.__advanced = true;"
+                    >
+                      Next
+                    </button>
+                  </body>
+                </html>
+                """
+            )
+            await install_dom_submit_guard(page)
+            await page.locator("#review-next").click()
+            assert await page.evaluate("() => window.__advanced") is False
+            with pytest.raises(SubmitGuardrailTriggered) as exc_info:
+                await check_dom_guard_triggered(page)
+            assert exc_info.value.automation_id == "bottom-navigation-next-button"
+            assert exc_info.value.step_name == "Review"
+        finally:
+            await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_build_learned_answers_excludes_unrelated_scopes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    session_factory, profile_store, memory_store, cred_store, job_id = _setup_env(
+        tmp_path, monkeypatch
+    )
+
+    memory_store.record_answer(
+        question_text="Why do you want to work here?",
+        field_type="textarea",
+        answer="Because I love OtherCompany!",
+        ats_scope="othercompany.myworkdayjobs.com",
+    )
+    memory_store.record_answer(
+        question_text="Are you authorized to work in Canada?",
+        field_type="select",
+        answer="Yes",
+        ats_scope="*",
+    )
+    memory_store.record_answer(
+        question_text="GitHub URL",
+        field_type="text",
+        answer="https://github.com/alex-example",
+        ats_scope="greenhouse",
+    )
+
+    captured_learned: dict[str, str] = {}
+
+    class _PartialTier1(Tier1PlaywrightFiller):
+        async def fill(self, **kwargs) -> Tier1Result:
+            return Tier1Result(
+                filled_count=1,
+                remaining_fields=[{"label": "Why Acme?", "required": True}],
+                reached_review_step=False,
+            )
+
+    class _CaptureTier2(Tier2BrowserUseRunner):
+        async def run(self, **kwargs) -> Tier2Result:
+            captured_learned.update(kwargs["learned_answers"])
+            return Tier2Result(completed=True, actions_taken=1)
+
+    orchestrator = AutoApplyOrchestrator(
+        browser_manager=_FakeBrowserManager(),
+        tier1_filler=_PartialTier1(memory_store, cred_store),
+        tier2_runner=_CaptureTier2(Settings()),
+        profile_store=profile_store,
+        memory_store=memory_store,
+        credential_store=cred_store,
+        notifier=lambda _t, _m: None,
+    )
+
+    status = await orchestrator.run_job(job_id, session_factory)
+    assert status == JobStatus.AWAITING_SUBMIT
+    assert "Why do you want to work here?" not in captured_learned
+    assert captured_learned["Are you authorized to work in Canada?"] == "Yes"
+    assert captured_learned["GitHub URL"] == "https://github.com/alex-example"
+
+
+@pytest.mark.asyncio
+async def test_tier2_error_status_raises_and_orchestrator_rolls_back_to_ready_for_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import app.services.auto_apply.tier2_browser_use as tier2_mod
+
+    session_factory, profile_store, memory_store, cred_store, job_id = _setup_env(
+        tmp_path, monkeypatch
+    )
+    ats_secret = "VaultSecretRollback!555"
+    cred_store.set_credentials("boards.greenhouse.io", "candidate@example.com", ats_secret)
+
+    class _ErrorAgent:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def run(self, max_steps: int = 15):
+            return SimpleNamespace(
+                status="error",
+                error=f"Ollama connection refused with {ats_secret}",
+                steps=0,
+                final_result=lambda: None,
+            )
+
+    monkeypatch.setattr(tier2_mod, "Agent", _ErrorAgent)
+
+    class _PartialTier1(Tier1PlaywrightFiller):
+        async def fill(self, **kwargs) -> Tier1Result:
+            return Tier1Result(
+                filled_count=2,
+                remaining_fields=[{"label": "Portfolio", "required": True}],
+                reached_review_step=False,
+            )
+
+    orchestrator = AutoApplyOrchestrator(
+        browser_manager=_FakeBrowserManager(),
+        tier1_filler=_PartialTier1(memory_store, cred_store),
+        tier2_runner=Tier2BrowserUseRunner(Settings()),
+        profile_store=profile_store,
+        memory_store=memory_store,
+        credential_store=cred_store,
+        notifier=lambda _t, _m: None,
+    )
+
+    events: list[dict] = []
+    sub_task = asyncio.create_task(_collect_events(orchestrator, events))
+    await asyncio.sleep(0)
+
+    try:
+        with pytest.raises(RuntimeError, match="Tier 2 agent failed"):
+            await orchestrator.run_job(job_id, session_factory)
+    finally:
+        sub_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sub_task
+
+    with session_factory() as session:
+        job = session.get(Job, job_id)
+        assert job is not None
+        assert job.status == JobStatus.READY_FOR_REVIEW.value
+
+    error_events = [e for e in events if e["stage"] == "error"]
+    assert len(error_events) == 1
+    assert error_events[0]["status"] == JobStatus.READY_FOR_REVIEW.value
+    serialized = json.dumps(error_events[0])
+    assert ats_secret not in serialized
+    assert "[REDACTED]" in serialized
+
+
+@pytest.mark.asyncio
+async def test_tier2_dom_guard_protects_and_cleans_up_new_tabs_opened_during_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import app.services.auto_apply.tier2_browser_use as tier2_mod
+
+    port = _free_port()
+    manager = BrowserManager(
+        cdp_port=port,
+        user_data_dir=tmp_path / "cdp_popup_profile",
+        headless=True,
+    )
+    runner = Tier2BrowserUseRunner(Settings())
+
+    try:
+        async with manager.acquire_session() as cdp_url:
+            class _PopupOpeningAgent:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                async def run(self, max_steps: int = 15):
+                    async with async_playwright() as p:
+                        b = await p.chromium.connect_over_cdp(cdp_url)
+                        try:
+                            ctx = b.contexts[0]
+                            popup = await ctx.new_page()
+                            html = (
+                                "<!doctype html><html><body>"
+                                "<script>window.__popupSubmitted = false;</script>"
+                                "<button id='popup-submit' type='submit' "
+                                "onclick='window.__popupSubmitted = true;'>Submit Application</button>"
+                                "</body></html>"
+                            )
+                            await popup.goto(f"data:text/html,{html}")
+                            await popup.locator("#popup-submit").click()
+                            assert await popup.evaluate("() => window.__popupSubmitted") is False
+                        finally:
+                            await b.close()
+                    return SimpleNamespace(
+                        status="completed",
+                        error=None,
+                        steps=1,
+                        final_result=lambda: "Done",
+                    )
+
+            monkeypatch.setattr(tier2_mod, "Agent", _PopupOpeningAgent)
+
+            with pytest.raises(SubmitGuardrailTriggered) as exc_info:
+                await runner.run(
+                    cdp_url=cdp_url,
+                    remaining_fields=[{"label": "Extra", "required": True}],
+                    profile_context={},
+                    learned_answers={},
+                    drafted_answers=[],
+                )
+            assert exc_info.value.control_label == "Submit Application"
+
+            # Guard must also be cleaned up on the newly opened popup tab in finally
+            async with async_playwright() as p:
+                b = await p.chromium.connect_over_cdp(cdp_url)
+                try:
+                    popup = next(
+                        pg for pg in b.contexts[0].pages if pg.url.startswith("data:text/html")
+                    )
+                    await popup.locator("#popup-submit").click()
+                    assert await popup.evaluate("() => window.__popupSubmitted") is True
+                finally:
+                    await b.close()
+    finally:
+        await manager.close()

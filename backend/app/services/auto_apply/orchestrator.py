@@ -177,6 +177,8 @@ class AutoApplyOrchestrator:
         chosen: dict[str, tuple[int, str]] = {}
         for entry in entries:
             prio = scope_priority.get((entry.ats_scope or "*").lower(), 0)
+            if prio == 0:
+                continue
             prev = chosen.get(entry.question_text)
             if prev is None or prio > prev[0]:
                 chosen[entry.question_text] = (prio, entry.answer)

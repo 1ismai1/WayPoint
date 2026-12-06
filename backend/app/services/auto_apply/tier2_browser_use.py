@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from contextlib import AsyncExitStack
@@ -163,9 +164,21 @@ class GuardedController(Controller):
 
 _DOM_SUBMIT_GUARD_JS = """
 () => {
-  if (window.__wpSubmitGuardInstalled) return;
+  window.__wpSubmitGuardActive = true;
+  if (typeof window.__wpSubmitGuardBlocked === 'undefined') {
+    window.__wpSubmitGuardBlocked = null;
+  }
+
+  if (window.__wpSubmitGuardClickListener && window.__wpSubmitGuardSubmitListener) {
+    window.removeEventListener('click', window.__wpSubmitGuardClickListener, true);
+    window.removeEventListener('submit', window.__wpSubmitGuardSubmitListener, true);
+    window.addEventListener('click', window.__wpSubmitGuardClickListener, true);
+    window.addEventListener('submit', window.__wpSubmitGuardSubmitListener, true);
+    window.__wpSubmitGuardInstalled = true;
+    return;
+  }
+
   window.__wpSubmitGuardInstalled = true;
-  window.__wpSubmitGuardBlocked = null;
 
   const submitPatterns = [
     /\\bsubmit\\b/,
@@ -198,14 +211,26 @@ _DOM_SUBMIT_GUARD_JS = """
 
   const detectStepName = () => {
     if (window.__wpStepName) return String(window.__wpStepName);
-    const candidates = document.querySelectorAll(
-      '[data-automation-id="stepTitle"], [data-automation-id="step-title"], [data-automation-id="progressBarActiveStep"], h1, h2'
-    );
-    for (const el of candidates) {
-      const txt = (el.textContent || '').trim();
-      if (txt) return txt;
+    const prioritySelectors = [
+      '[data-automation-id="stepTitle"]',
+      '[data-automation-id="step-title"]',
+      '[data-automation-id="progressBarActiveStep"]',
+    ];
+    for (const sel of prioritySelectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        const txt = (el.textContent || '').trim();
+        if (txt) return txt;
+      }
     }
-    return '';
+    const headings = Array.from(document.querySelectorAll('h1, h2'))
+      .map((el) => (el.textContent || '').trim())
+      .filter(Boolean);
+    const reviewHeading = headings.find((txt) => {
+      const lower = norm(txt);
+      return reviewTokens.some((tok) => lower.includes(tok));
+    });
+    if (reviewHeading) return reviewHeading;
+    return headings[0] || '';
   };
 
   const isSubmitControlJS = (label, autoId, stepName, controlType) => {
@@ -236,67 +261,85 @@ _DOM_SUBMIT_GUARD_JS = """
     ).trim();
   };
 
-  document.addEventListener(
-    'click',
-    (event) => {
-      const target = event.target && event.target.closest
-        ? event.target.closest('button, input[type="submit"], input[type="button"], a, [role="button"]')
-        : null;
-      if (!target) return;
-      const label = readLabel(target);
-      const autoId = target.getAttribute('data-automation-id') || null;
-      const stepName = detectStepName() || null;
-      const controlType = (target.getAttribute('type') || target.tagName || '').toLowerCase();
+  const onClickCapture = (event) => {
+    if (!window.__wpSubmitGuardActive) return;
+    const target = event.target && event.target.closest
+      ? event.target.closest('button, input[type="submit"], input[type="button"], a, [role="button"]')
+      : null;
+    if (!target) return;
+    const label = readLabel(target);
+    const autoId = target.getAttribute('data-automation-id') || null;
+    const stepName = detectStepName() || null;
+    const controlType = (target.getAttribute('type') || target.tagName || '').toLowerCase();
 
-      if (isSubmitControlJS(label, autoId, stepName, controlType)) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
+    if (isSubmitControlJS(label, autoId, stepName, controlType)) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      window.__wpSubmitGuardBlocked = {
+        control_label: label || 'Submit',
+        automation_id: autoId,
+        step_name: stepName,
+      };
+    }
+  };
+
+  const onSubmitCapture = (event) => {
+    if (!window.__wpSubmitGuardActive) return;
+    const submitter = event.submitter || null;
+    const label = submitter ? readLabel(submitter) : 'Submit';
+    const autoId = submitter ? (submitter.getAttribute('data-automation-id') || null) : null;
+    const stepName = detectStepName() || null;
+    const controlType = submitter
+      ? (submitter.getAttribute('type') || 'submit').toLowerCase()
+      : 'submit';
+
+    if (isSubmitControlJS(label, autoId, stepName, controlType)) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      if (!window.__wpSubmitGuardBlocked) {
         window.__wpSubmitGuardBlocked = {
           control_label: label || 'Submit',
           automation_id: autoId,
           step_name: stepName,
         };
       }
-    },
-    true
-  );
+    }
+  };
 
-  document.addEventListener(
-    'submit',
-    (event) => {
-      const submitter = event.submitter || null;
-      const label = submitter ? readLabel(submitter) : 'Submit';
-      const autoId = submitter ? (submitter.getAttribute('data-automation-id') || null) : null;
-      const stepName = detectStepName() || null;
-      const controlType = submitter
-        ? (submitter.getAttribute('type') || 'submit').toLowerCase()
-        : 'submit';
-
-      if (isSubmitControlJS(label, autoId, stepName, controlType)) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        if (!window.__wpSubmitGuardBlocked) {
-          window.__wpSubmitGuardBlocked = {
-            control_label: label || 'Submit',
-            automation_id: autoId,
-            step_name: stepName,
-          };
-        }
-      }
-    },
-    true
-  );
+  window.__wpSubmitGuardClickListener = onClickCapture;
+  window.__wpSubmitGuardSubmitListener = onSubmitCapture;
+  window.addEventListener('click', onClickCapture, true);
+  window.addEventListener('submit', onSubmitCapture, true);
 }
 """
 
 
-async def install_dom_submit_guard(page: Page, step_name: str = "") -> None:
+_REMOVE_DOM_SUBMIT_GUARD_JS = """
+() => {
+  window.__wpSubmitGuardActive = false;
+  if (window.__wpSubmitGuardClickListener) {
+    window.removeEventListener('click', window.__wpSubmitGuardClickListener, true);
+    window.__wpSubmitGuardClickListener = null;
+  }
+  if (window.__wpSubmitGuardSubmitListener) {
+    window.removeEventListener('submit', window.__wpSubmitGuardSubmitListener, true);
+    window.__wpSubmitGuardSubmitListener = null;
+  }
+  window.__wpSubmitGuardInstalled = false;
+}
+"""
+
+
+async def install_dom_submit_guard(
+    page: Page, step_name: str = "", *, add_init: bool = True
+) -> None:
     """Install a capture-phase DOM click and form-submit guard on page and frames."""
-    if step_name:
-        await page.add_init_script(f"window.__wpStepName = {json.dumps(step_name)};")
-    await page.add_init_script(f"({_DOM_SUBMIT_GUARD_JS})();")
+    if add_init:
+        if step_name:
+            await page.add_init_script(f"window.__wpStepName = {json.dumps(step_name)};")
+        await page.add_init_script(f"({_DOM_SUBMIT_GUARD_JS})();")
 
     targets = [page, *[f for f in page.frames if f != page.main_frame]]
     for target in targets:
@@ -306,6 +349,16 @@ async def install_dom_submit_guard(page: Page, step_name: str = "") -> None:
                     "(name) => { window.__wpStepName = name; }", step_name
                 )
             await target.evaluate(_DOM_SUBMIT_GUARD_JS)
+        except PlaywrightError:
+            continue
+
+
+async def remove_dom_submit_guard(page: Page) -> None:
+    """Deactivate and remove DOM capture-phase Submit guard listeners on page and frames."""
+    targets = [page, *[f for f in page.frames if f != page.main_frame]]
+    for target in targets:
+        try:
+            await target.evaluate(_REMOVE_DOM_SUBMIT_GUARD_JS)
         except PlaywrightError:
             continue
 
@@ -427,39 +480,92 @@ class Tier2BrowserUseRunner:
             judge=False,
         )
 
-        attached_pages: list[Page] = []
         async with AsyncExitStack() as stack:
+            pw_browser = None
+            page_guard_tasks: set[asyncio.Task[Any]] = set()
+            ctx_handlers: list[tuple[Any, Any]] = []
+            page_handlers: list[tuple[Page, Any]] = []
+
             if await _is_cdp_reachable(cdp_url):
                 try:
                     pw = await stack.enter_async_context(async_playwright())
                     pw_browser = await pw.chromium.connect_over_cdp(cdp_url)
 
-                    async def _disconnect_pw() -> None:
+                    async def _cleanup_pw() -> None:
+                        for ctx, handler in ctx_handlers:
+                            try:
+                                ctx.remove_listener("page", handler)
+                            except Exception:  # noqa: BLE001
+                                pass
+                        for pg, handler in page_handlers:
+                            try:
+                                pg.remove_listener("domcontentloaded", handler)
+                            except Exception:  # noqa: BLE001
+                                pass
+                        if page_guard_tasks:
+                            await asyncio.gather(*page_guard_tasks, return_exceptions=True)
+                        for ctx in pw_browser.contexts:
+                            for pg in ctx.pages:
+                                if not pg.is_closed():
+                                    await remove_dom_submit_guard(pg)
                         try:
                             await pw_browser.close()
                         except (PlaywrightError, OSError):
                             pass
 
-                    stack.push_async_callback(_disconnect_pw)
+                    stack.push_async_callback(_cleanup_pw)
+
+                    def _schedule_page_guard(new_page: Page) -> None:
+                        async def _guard_new() -> None:
+                            try:
+                                await install_dom_submit_guard(new_page, add_init=False)
+                            except (PlaywrightError, OSError):
+                                pass
+
+                        def _on_dom_loaded(_pg: Page) -> None:
+                            t = asyncio.create_task(_guard_new())
+                            page_guard_tasks.add(t)
+                            t.add_done_callback(page_guard_tasks.discard)
+
+                        new_page.on("domcontentloaded", _on_dom_loaded)
+                        page_handlers.append((new_page, _on_dom_loaded))
+
+                        task = asyncio.create_task(_guard_new())
+                        page_guard_tasks.add(task)
+                        task.add_done_callback(page_guard_tasks.discard)
+
                     for ctx in pw_browser.contexts:
+                        await ctx.add_init_script(f"({_DOM_SUBMIT_GUARD_JS})();")
+                        ctx.on("page", _schedule_page_guard)
+                        ctx_handlers.append((ctx, _schedule_page_guard))
                         for pg in ctx.pages:
                             if not pg.is_closed():
-                                await install_dom_submit_guard(pg)
-                                attached_pages.append(pg)
+                                await install_dom_submit_guard(pg, add_init=False)
                 except (PlaywrightError, OSError, TimeoutError) as exc:
                     logger.debug("Skipping live DOM guard attachment: %s", exc)
+                    pw_browser = None
 
             history = await agent.run(max_steps=15)
 
-            for pg in attached_pages:
-                if not pg.is_closed():
-                    await check_dom_guard_triggered(pg)
+            if pw_browser is not None:
+                if page_guard_tasks:
+                    await asyncio.gather(*page_guard_tasks, return_exceptions=True)
+                for ctx in pw_browser.contexts:
+                    for pg in ctx.pages:
+                        if not pg.is_closed():
+                            await check_dom_guard_triggered(pg)
+
+        status = getattr(history, "status", None)
+        error = getattr(history, "error", None)
+        if status == "error" or error:
+            raise RuntimeError(f"Tier 2 agent failed: {error or status}")
 
         steps = getattr(history, "steps", 0) or 0
         final_fn = getattr(history, "final_result", None)
         summary = final_fn() if callable(final_fn) else getattr(history, "text", "")
+        completed = (status == "completed") if status is not None else True
         return Tier2Result(
-            completed=True,
+            completed=completed,
             guardrail_triggered=False,
             actions_taken=int(steps),
             summary=str(summary or ""),
