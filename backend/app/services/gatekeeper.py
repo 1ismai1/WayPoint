@@ -33,6 +33,10 @@ _TERM_4_8_IN_RANGE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_STUDENT_ROLE_RE = re.compile(
+    r"\bintern(?:s|ship|ships)?\b|\bco-?op\b|\bcoop\b|\bstudent\b|\bwork\s*term\b|\bplacement\b",
+    re.IGNORECASE,
+)
 _TITLE_TERM_12_16_RE = re.compile(
     r"\b(12|16)(?:\s*(?:or|/|to|-|–|—)\s*(?:12|16))?\s*[-–—]?\s*months?\b",
     re.IGNORECASE,
@@ -195,6 +199,19 @@ class Gatekeeper:
                 fit_score=0,
                 career_ops_tier=5,
                 reject_reason="Defense contractor excluded by policy: RTX.",
+            )
+
+        # Only student roles are wanted. Wide LinkedIn/Indeed searches return many
+        # full-time posts; reject them here instead of spending ~30s of 35B-model
+        # time on each one.
+        if not _STUDENT_ROLE_RE.search(job_title) and not _STUDENT_ROLE_RE.search(jd_text[:2000]):
+            return GatekeeperResult(
+                decision="REJECTED",
+                term_months="unknown",
+                term_unknown=True,
+                fit_score=0,
+                career_ops_tier=5,
+                reject_reason="Not an intern/co-op/student role.",
             )
 
         title_match = _TITLE_TERM_12_16_RE.search(job_title)

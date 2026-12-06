@@ -280,3 +280,17 @@ async def test_scout_imports_career_ops_pending_pipeline_even_when_scan_fails(tm
     with deps["session_factory"]() as session:
         job = session.query(Job).one()
         assert job.company == "Tenstorrent" and job.title == "Firmware Intern"
+
+
+@pytest.mark.asyncio
+async def test_full_time_roles_rejected_without_llm_call() -> None:
+    llm = AsyncMock()
+    gk = Gatekeeper(llm_client=llm, profile_store=AsyncMock(), threshold=70)
+    result = await gk.evaluate(
+        job_title="Senior Firmware Engineer",
+        company="Acme",
+        jd_text="We are hiring a full-time firmware engineer with 5+ years of experience.",
+    )
+    assert result.decision == "REJECTED"
+    assert "intern" in (result.reject_reason or "").lower()
+    llm.chat_json.assert_not_called()
