@@ -632,7 +632,7 @@ def test_daemon_status_toggle_scan_now_and_scheduler_config(
             assert db_state.enabled is True
             assert db_state.mode == "live"
 
-        scan_resp = client.post("/api/daemon/scan-now")
+        scan_resp = client.post("/api/daemon/scan-now?wait=true")
         assert scan_resp.status_code == 200
         scan_data = scan_resp.json()
         assert scan_data["scout"]["inserted"] == 1
@@ -990,7 +990,7 @@ def test_worker_and_scan_now_handle_orchestrator_exception_gracefully(
         )
         assert toggle_resp.status_code == 200
 
-        scan_resp = client.post("/api/daemon/scan-now")
+        scan_resp = client.post("/api/daemon/scan-now?wait=true")
         assert scan_resp.status_code == 200
         body = scan_resp.json()
         assert body["worker"]["dispatched_job_id"] == job_id

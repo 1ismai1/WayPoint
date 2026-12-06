@@ -12,7 +12,7 @@ import type {
   LearnedAnswer,
   LearnedAnswerCreateRequest,
   MarkSubmittedResponse,
-  ScanNowResponse,
+  ScanStartResponse,
   StageUrlRequest,
 } from "../types";
 
@@ -185,7 +185,8 @@ export const apiClient = {
     });
   },
 
-  scanNow(): Promise<ScanNowResponse> {
-    return requestJson<ScanNowResponse>("/api/daemon/scan-now", { method: "POST" }, 120000);
+  /** Starts a scan in the background; poll fetchDaemonStatus() for progress. */
+  scanNow(): Promise<ScanStartResponse> {
+    return requestJson<ScanStartResponse>("/api/daemon/scan-now", { method: "POST" }, 15000);
   },
 };

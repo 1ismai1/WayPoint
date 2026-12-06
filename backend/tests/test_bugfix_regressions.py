@@ -200,3 +200,83 @@ def test_jobspy_defaults_on_for_new_installs() -> None:
     from app.services.daemon.worker import parse_daemon_meta
 
     assert parse_daemon_meta(None)[1] is True
+
+
+def test_scan_now_runs_in_background_and_reports_via_status(tmp_path, monkeypatch) -> None:
+    import asyncio as _asyncio
+    import time
+
+    from app.services.daemon import ScoutSummary
+
+    deps = _build_test_deps(tmp_path, monkeypatch)
+    app = create_app(
+        settings=deps["settings"],
+        db_session_factory=deps["session_factory"],
+        gatekeeper=deps["gatekeeper"],
+        orchestrator=deps["orchestrator"],
+        career_ops_bridge=deps["career_ops_bridge"],
+        profile_store=deps["profile_store"],
+        memory_store=deps["memory_store"],
+        credential_store=deps["credential_store"],
+        start_scheduler=False,
+    )
+
+    async def slow_cycle(enable_jobspy: bool = False) -> ScoutSummary:
+        await _asyncio.sleep(0.3)
+        return ScoutSummary(inserted=3)
+
+    monkeypatch.setattr(app.state.scout_service, "run_cycle", slow_cycle)
+    monkeypatch.setattr(
+        app.state.worker, "run_batch_and_dispatch", AsyncMock(return_value={"evaluated": 3})
+    )
+
+    with TestClient(app) as client:
+        started = client.post("/api/daemon/scan-now").json()
+        assert started == {"started": True, "scan_running": True}
+        # A second click while running does not start another scan
+        assert client.post("/api/daemon/scan-now").json()["started"] is False
+        assert client.get("/api/daemon/status").json()["scan_running"] is True
+
+        deadline = time.time() + 5
+        status = {}
+        while time.time() < deadline:
+            status = client.get("/api/daemon/status").json()
+            if not status["scan_running"] and status["last_scan_result"]:
+                break
+            time.sleep(0.05)
+        assert status["scan_running"] is False
+        assert status["last_scan_result"]["scout"]["inserted"] == 3
+        assert status["last_scan_error"] is None
+
+
+@pytest.mark.asyncio
+async def test_scout_imports_career_ops_pending_pipeline_even_when_scan_fails(tmp_path, monkeypatch) -> None:
+    from app.services.daemon import ScoutService
+
+    deps = _build_test_deps(tmp_path, monkeypatch)
+    bridge = deps["career_ops_bridge"]
+    data_dir = deps["settings"].career_ops_dir / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "pipeline.md").write_text(
+        "# Pipeline\n\n## Pending\n\n"
+        "- [ ] https://job-boards.greenhouse.io/tenstorrent/jobs/1 | Tenstorrent | Firmware Intern | Toronto | posted: 2026-11-13\n"
+        "- [x] https://job-boards.greenhouse.io/tenstorrent/jobs/2 | Tenstorrent | Done already | Toronto\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(bridge, "run_scan", AsyncMock(side_effect=TimeoutError("scan.mjs timed out")))
+    scout = ScoutService(
+        db_session_factory=deps["session_factory"],
+        career_ops_bridge=bridge,
+        greenhouse_boards=[],
+        lever_companies=[],
+        ashby_companies=[],
+    )
+    summary = await scout.run_cycle(enable_jobspy=False)
+    assert summary.inserted == 1
+    assert any("timed out" in e for e in summary.errors)
+    # Second cycle: already imported -> duplicate, not re-inserted
+    again = await scout.run_cycle(enable_jobspy=False)
+    assert again.inserted == 0 and again.duplicates == 1
+    with deps["session_factory"]() as session:
+        job = session.query(Job).one()
+        assert job.company == "Tenstorrent" and job.title == "Firmware Intern"

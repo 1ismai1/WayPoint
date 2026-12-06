@@ -582,11 +582,34 @@ export function App() {
         setScanNotice("Demo Scan complete: 0 new duplicates · 6 portals verified");
         return;
       }
-      const res = await apiClient.scanNow();
-      await loadLiveWorkspace();
+      const start = await apiClient.scanNow();
       setScanNotice(
-        `Scouted ${res.scout.inserted} new · Evaluated ${res.worker.evaluated ?? 0}`
+        start.started
+          ? "Scan started: checking company boards, LinkedIn and Indeed. New jobs appear as they're found and scored."
+          : "A scan is already running. Jobs will appear as they're found and scored."
       );
+      // Full scans take minutes (boards + JobSpy + AI scoring); poll instead of waiting.
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 5000));
+        const [status, liveJobs] = await Promise.all([
+          apiClient.fetchDaemonStatus(),
+          apiClient.fetchJobs(),
+        ]);
+        setDaemonStatus(status);
+        setJobs(liveJobs);
+        if (!status.scan_running) {
+          if (status.last_scan_error) {
+            setScanNotice(`Scan failed: ${status.last_scan_error}`);
+          } else {
+            const res = status.last_scan_result;
+            setScanNotice(
+              `Scouted ${res?.scout.inserted ?? 0} new · Evaluated ${res?.worker.evaluated ?? 0}`
+            );
+          }
+          break;
+        }
+        setScanNotice(`Scanning… ${liveJobs.length} job(s) in your list so far`);
+      }
     } catch (err) {
       setScanNotice(getErrorMessage(err, "Scout & Worker scan failed"));
     } finally {

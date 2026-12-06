@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
+import asyncio
+import logging
+
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
@@ -11,6 +14,8 @@ from app.services.daemon.worker import (
     parse_daemon_meta,
     run_autopilot_cycle,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/daemon", tags=["daemon"])
 
@@ -42,6 +47,11 @@ def _serialize_daemon_status(request: Request) -> dict[str, Any]:
             "next_run_at": None,
             "updated_at": state.updated_at.isoformat() if state.updated_at else None,
         }
+
+    lock = getattr(request.app.state, "autopilot_lock", None)
+    payload["scan_running"] = bool(lock is not None and lock.locked())
+    payload["last_scan_result"] = getattr(request.app.state, "last_scan_result", None)
+    payload["last_scan_error"] = getattr(request.app.state, "last_scan_error", None)
 
     if scheduler is not None:
         job = scheduler.get_job("autopilot_scout_cycle")
@@ -79,15 +89,43 @@ def toggle_daemon(request: Request, payload: DaemonToggleRequest) -> dict[str, A
     return _serialize_daemon_status(request)
 
 
-@router.post("/scan-now")
-async def scan_now(request: Request) -> dict[str, Any]:
-    """Trigger an immediate Scout cycle followed by a VRAM-batched Worker cycle."""
+async def _run_cycle_now(app_state: Any) -> dict[str, Any]:
     result = await run_autopilot_cycle(
-        db_session_factory=request.app.state.db_session_factory,
-        scout_service=request.app.state.scout_service,
-        worker=request.app.state.worker,
-        autopilot_lock=request.app.state.autopilot_lock,
+        db_session_factory=app_state.db_session_factory,
+        scout_service=app_state.scout_service,
+        worker=app_state.worker,
+        autopilot_lock=app_state.autopilot_lock,
         require_enabled=False,
     )
     assert result is not None
     return result
+
+
+@router.post("/scan-now")
+async def scan_now(request: Request, wait: bool = False) -> dict[str, Any]:
+    """Trigger an immediate Scout cycle followed by a VRAM-batched Worker cycle.
+
+    A full cycle (career-ops boards + JobSpy searches + LLM scoring of every new
+    job) takes far longer than a browser request should wait, so by default it
+    runs in the background and the UI polls GET /status (scan_running,
+    last_scan_result). Pass ?wait=true to block until it finishes.
+    """
+    if wait:
+        return await _run_cycle_now(request.app.state)
+
+    app_state = request.app.state
+    running: asyncio.Task | None = getattr(app_state, "scan_task", None)
+    if (running is not None and not running.done()) or app_state.autopilot_lock.locked():
+        return {"started": False, "scan_running": True}
+
+    async def _background() -> None:
+        app_state.last_scan_error = None
+        try:
+            app_state.last_scan_result = await _run_cycle_now(app_state)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Background scan failed")
+            app_state.last_scan_error = str(exc)
+
+    app_state.scan_task = asyncio.create_task(_background())
+    await asyncio.sleep(0)  # let the task take the autopilot lock
+    return {"started": True, "scan_running": True}

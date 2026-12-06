@@ -195,6 +195,14 @@ export interface DaemonStatus {
   scheduler_running: boolean;
   next_run_at: string | null;
   updated_at: string | null;
+  scan_running?: boolean;
+  last_scan_result?: ScanNowResponse | null;
+  last_scan_error?: string | null;
+}
+
+export interface ScanStartResponse {
+  started: boolean;
+  scan_running: boolean;
 }
 
 export interface DaemonToggleRequest {

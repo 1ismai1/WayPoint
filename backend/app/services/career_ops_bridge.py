@@ -527,7 +527,24 @@ class CareerOpsBridge:
         returncode = proc.returncode if proc.returncode is not None else -1
         return returncode, stdout_text, stderr_text
 
-    async def run_scan(self, timeout_seconds: float = 120.0) -> list[ScannedPosting]:
+    def read_pending_pipeline(self) -> list[ScannedPosting]:
+        """Return the unchecked `- [ ] url | company | title | ...` lines of data/pipeline.md."""
+        pipeline_md = self.settings.career_ops_dir / "data" / "pipeline.md"
+        if not pipeline_md.is_file():
+            return []
+        postings: list[ScannedPosting] = []
+        with pipeline_md.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if not line.lstrip().startswith("- [ ]"):
+                    continue
+                posting = _parse_pipeline_line(line.rstrip("\r\n"))
+                if posting is not None:
+                    postings.append(posting)
+        return postings
+
+    # A full scan reads 40+ boards and career-ops retries rate-limited Workday
+    # boards in up to 3 delayed rounds, so 2 minutes routinely killed it mid-run.
+    async def run_scan(self, timeout_seconds: float = 900.0) -> list[ScannedPosting]:
         """Run `node scan.mjs --json` in career_ops_dir and parse discovered postings."""
         returncode, stdout_text, stderr_text = await self._run_node_script(
             "scan.mjs",

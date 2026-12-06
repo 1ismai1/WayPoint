@@ -88,7 +88,7 @@ _JOBSPY_LOCATIONS = (
 )
 # Every role group x every country; override with "jobspy_searches" in career-ops/boards.json.
 DEFAULT_JOBSPY_SEARCHES: list[dict[str, Any]] = [
-    {"term": f"{roles} {_INTERN_TERMS}", **loc, "results_wanted": 40, "hours_old": 72}
+    {"term": f"{roles} {_INTERN_TERMS}", **loc, "results_wanted": 25, "hours_old": 72}
     for roles in _JOBSPY_ROLE_GROUPS
     for loc in _JOBSPY_LOCATIONS
 ]
@@ -298,37 +298,61 @@ class ScoutService:
         return postings
 
     async def _canonicalize_posting_url(self, raw_url: str) -> str:
+        # Direct ATS links (Greenhouse, Lever, Workday, ...) never redirect through
+        # trackers; skip the network round-trip and just strip tracking params.
+        if detect_ats(raw_url) != "generic":
+            return _canonicalize_url(raw_url)
         try:
             return await unwrap_and_canonicalize(raw_url)
         except httpx.HTTPError:
             return _canonicalize_url(raw_url)
 
     async def run_cycle(self, enable_jobspy: bool = False) -> ScoutSummary:
-        """Run one discovery cycle across career-ops, direct ATS APIs, and opt-in JobSpy."""
-        summary = ScoutSummary()
-        raw_postings: list[_RawPosting] = []
+        """Run one discovery cycle across career-ops, direct ATS APIs, and opt-in JobSpy.
 
+        Each source is saved as soon as it finishes, so jobs show up in the UI
+        (and get scored) even while the slower JobSpy searches are still running.
+        """
+        summary = ScoutSummary()
+
+        career_ops_postings: list[_RawPosting] = []
         try:
             scanned = await self.career_ops_bridge.run_scan()
-            for item in scanned:
-                raw_postings.append(
-                    _RawPosting(
-                        title=item.title or "Engineering Intern",
-                        company=item.company or "Unknown",
-                        url=item.url,
-                        location=item.location,
-                        source=item.source or "career-ops",
-                    )
-                )
+            career_ops_postings.extend(self._from_scanned(scanned))
         except Exception as exc:  # noqa: BLE001
             summary.errors.append(f"career-ops: {exc}")
-
-        raw_postings.extend(await self._poll_direct_ats_endpoints(summary.errors))
+        # career-ops records every posting it reports in its own history and never
+        # reports it again; its pending pipeline is the durable copy, so re-read it
+        # every cycle (already-imported URLs are skipped as duplicates).
+        try:
+            career_ops_postings.extend(
+                self._from_scanned(self.career_ops_bridge.read_pending_pipeline())
+            )
+        except Exception as exc:  # noqa: BLE001
+            summary.errors.append(f"career-ops pipeline: {exc}")
+        career_ops_postings.extend(await self._poll_direct_ats_endpoints(summary.errors))
+        await self._store_postings(career_ops_postings, summary)
 
         if enable_jobspy:
-            raw_postings.extend(await self._poll_jobspy(summary.errors))
+            await self._store_postings(await self._poll_jobspy(summary.errors), summary)
 
-        summary.discovered = len(raw_postings)
+        return summary
+
+    @staticmethod
+    def _from_scanned(scanned: Sequence[Any]) -> list[_RawPosting]:
+        return [
+            _RawPosting(
+                title=item.title or "Engineering Intern",
+                company=item.company or "Unknown",
+                url=item.url,
+                location=item.location,
+                source=item.source or "career-ops",
+            )
+            for item in scanned
+        ]
+
+    async def _store_postings(self, raw_postings: list[_RawPosting], summary: ScoutSummary) -> None:
+        summary.discovered += len(raw_postings)
 
         canonicalized: list[tuple[str, _RawPosting]] = []
         for item in raw_postings:
@@ -374,5 +398,3 @@ class ScoutService:
             if daemon_state is not None:
                 daemon_state.last_scout_at = datetime.now(timezone.utc)
             session.commit()
-
-        return summary
