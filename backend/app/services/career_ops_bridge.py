@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from app.config import Settings
 from app.db.models import Job
@@ -61,6 +61,23 @@ class TailoredPdfResult(BaseModel):
     used_fallback: bool
     fact_check_passed: bool
     diff_report: str | None = None
+
+
+class _HighlightedBulletsPatch(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    project_or_role: str
+    bullets: list[str] | None = None
+
+
+class _TailorPatch(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    headline: str | None = None
+    summary: str | None = None
+    project_order: list[str] | None = None
+    highlighted_bullets: list[_HighlightedBulletsPatch] | None = None
+    skills_order: list[str] | None = None
 
 
 def _sanitize_slug(raw: str | int, fallback: str, max_len: int = 48) -> str:
@@ -570,15 +587,17 @@ class CareerOpsBridge:
         )
 
         try:
-            patch = await self.llm_client.chat_json(
+            raw_patch = await self.llm_client.chat_json(
                 prompt=prompt,
                 system=_SYSTEM_TAILOR_PROMPT,
                 model=self.settings.ollama_reasoning_model,
                 schema_hint=_TAILOR_SCHEMA_HINT,
             )
+            validated_patch = _TailorPatch.model_validate(raw_patch)
         except Exception as exc:
             return self._fallback_result(f"LLM tailoring failed: {exc}")
 
+        patch = validated_patch.model_dump()
         html_path, pdf_path = self._resolve_output_paths(job_id, company)
         rendered_html = _render_tailored_html(profile, cv_parsed, patch)
         html_path.write_text(rendered_html, encoding="utf-8")
@@ -602,6 +621,10 @@ class CareerOpsBridge:
             report = "\n".join(part for part in [verify_err.strip(), verify_out.strip()] if part)
             return self._fallback_result(report or f"verify-cv-facts.mjs exited with {verify_rc}")
 
+        # Remove any stale PDF so an overflow run that exits 0 without writing
+        # <pdf_path> cannot masquerade as a freshly generated tailored CV.
+        pdf_path.unlink(missing_ok=True)
+
         try:
             pdf_rc, pdf_out, pdf_err = await self._run_node_script(
                 "generate-pdf.mjs",
@@ -616,6 +639,12 @@ class CareerOpsBridge:
         if pdf_rc != 0:
             report = "\n".join(part for part in [pdf_err.strip(), pdf_out.strip()] if part)
             return self._fallback_result(report or f"generate-pdf.mjs exited with {pdf_rc}")
+
+        if not pdf_path.is_file():
+            report = "\n".join(part for part in [pdf_err.strip(), pdf_out.strip()] if part)
+            return self._fallback_result(
+                report or f"generate-pdf.mjs exited 0 without producing PDF: {pdf_path.name}"
+            )
 
         return TailoredPdfResult(
             pdf_path=pdf_path,

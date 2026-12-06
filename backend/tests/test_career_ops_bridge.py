@@ -135,6 +135,7 @@ async def test_generate_tailored_pdf_passes_fact_check_and_returns_tailored_path
         if "verify-cv-facts.mjs" in script_name:
             return _FakeProcess(returncode=0, stdout=b"CV fact check passed\n")
         if "generate-pdf.mjs" in script_name:
+            Path(args[3]).write_bytes(b"%PDF-1.4\n%tailored\n")
             return _FakeProcess(returncode=0, stdout=b"PDF generated\n")
         raise AssertionError(f"Unexpected command: {args}")
 
@@ -536,4 +537,97 @@ async def test_generate_tailored_pdf_falls_back_when_generate_pdf_fails(
     assert result.fact_check_passed is False
     assert result.pdf_path == static_resume.resolve()
     assert "Playwright browser missing" in (result.diff_report or "")
+
+
+@pytest.mark.asyncio
+async def test_generate_tailored_pdf_falls_back_when_generate_pdf_exits_zero_without_pdf(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings, profile_store, static_resume = _make_bridge_env(tmp_path)
+    output_dir = settings.career_ops_dir / "output"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stale_pdf = output_dir / "cv-99-Rivian.pdf"
+    stale_pdf.write_bytes(b"%PDF-1.4\n%stale\n")
+
+    mock_llm = SimpleNamespace(
+        chat_json=AsyncMock(
+            return_value={
+                "headline": "Firmware Intern",
+                "summary": "Bare-metal STM32 firmware.",
+                "project_order": [],
+                "highlighted_bullets": [],
+                "skills_order": [],
+            }
+        )
+    )
+
+    async def fake_exec(*args: str, **kwargs):
+        if "verify-cv-facts.mjs" in args[1]:
+            return _FakeProcess(returncode=0, stdout=b"CV fact check passed\n")
+        if "generate-pdf.mjs" in args[1]:
+            # Simulate generate-pdf.mjs writing an overflow draft and exiting 0 without writing args[3]
+            return _FakeProcess(
+                returncode=0,
+                stdout=b"",
+                stderr=b"Page budget overflow: wrote cv-99-Rivian.pdf.overflow.pdf\n",
+            )
+        raise AssertionError(f"Unexpected command: {args}")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    bridge = CareerOpsBridge(settings=settings, llm_client=mock_llm, profile_store=profile_store)
+    result = await bridge.generate_tailored_pdf(
+        job_id=99,
+        company="Rivian",
+        jd_text="Firmware intern.",
+    )
+
+    assert not stale_pdf.exists()
+    assert result.used_fallback is True
+    assert result.fact_check_passed is False
+    assert result.pdf_path == static_resume.resolve()
+    assert "overflow" in (result.diff_report or "").lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_patch",
+    [
+        ["not", "a", "dict"],
+        None,
+        {"headline": "Firmware", "skills_order": "C, C++"},
+        {"headline": "Firmware", "project_order": 123},
+        {
+            "headline": "Firmware",
+            "highlighted_bullets": [{"project_or_role": "Proj", "bullets": "single-string"}],
+        },
+        {"headline": "Firmware", "highlighted_bullets": "bad"},
+    ],
+)
+async def test_generate_tailored_pdf_falls_back_on_malformed_llm_patch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bad_patch,
+) -> None:
+    settings, profile_store, static_resume = _make_bridge_env(tmp_path)
+    mock_llm = SimpleNamespace(chat_json=AsyncMock(return_value=bad_patch))
+
+    async def fail_if_called(*args: str, **kwargs):
+        raise AssertionError("Subprocess should not run when LLM patch is malformed")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fail_if_called)
+
+    bridge = CareerOpsBridge(settings=settings, llm_client=mock_llm, profile_store=profile_store)
+    result = await bridge.generate_tailored_pdf(
+        job_id=101,
+        company="Qualcomm",
+        jd_text="Embedded firmware.",
+    )
+
+    assert result.used_fallback is True
+    assert result.fact_check_passed is False
+    assert result.pdf_path == static_resume.resolve()
+    assert "LLM tailoring failed" in (result.diff_report or "")
+
 
