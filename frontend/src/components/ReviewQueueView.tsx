@@ -7,6 +7,7 @@ import { QuickLinkComposer } from "./QuickLinkComposer";
 interface ReviewQueueViewProps {
   jobs: Job[];
   selectedJob: Job | null;
+  demoMode: boolean;
   stagedCount: number;
   composerNotice: string;
   stagingBusy: boolean;
@@ -19,7 +20,8 @@ interface ReviewQueueViewProps {
   onSelectJob: (jobId: number) => void;
   onStageUrl: (url: string) => Promise<void>;
   onUpdateDraftedAnswers: (jobId: number, answers: DraftedAnswer[]) => void;
-  onSelectResume: (jobId: number, resumePath: string) => void;
+  onFlushDraftedAnswers: (jobId: number) => void;
+  onSelectResume: (jobId: number, resumePath: string) => Promise<void> | void;
   onGeneratePdf: (jobId: number) => Promise<void>;
   onSetStageStep: (step: 1 | 2 | 3) => void;
   onRunAutoFill: () => void;
@@ -45,6 +47,7 @@ function formatAtsBadge(atsType: string | null): string {
 export function ReviewQueueView({
   jobs,
   selectedJob,
+  demoMode,
   stagedCount,
   composerNotice,
   stagingBusy,
@@ -57,6 +60,7 @@ export function ReviewQueueView({
   onSelectJob,
   onStageUrl,
   onUpdateDraftedAnswers,
+  onFlushDraftedAnswers,
   onSelectResume,
   onGeneratePdf,
   onSetStageStep,
@@ -377,6 +381,7 @@ export function ReviewQueueView({
                             rows={3}
                             value={item.answer}
                             onChange={(e) => handleAnswerChange(idx, e.target.value)}
+                            onBlur={() => onFlushDraftedAnswers(displayJob.id)}
                             className="w-full rounded-[5px] border border-[#DCE6E8] bg-[#F4F8F8] focus:bg-white focus:border-[#086375] p-2 text-xs text-[#3C1642] leading-relaxed focus:outline-none"
                           />
                         </div>
@@ -388,6 +393,7 @@ export function ReviewQueueView({
 
               <LiveCdpStage
                 job={displayJob}
+                demoMode={demoMode}
                 stageStep={stageStep}
                 simRunning={simRunning}
                 authPreview={authPreview}

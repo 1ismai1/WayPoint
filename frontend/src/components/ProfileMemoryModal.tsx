@@ -12,11 +12,13 @@ interface ProfileMemoryModalProps {
   profile: CandidateProfile;
   credentials: CredentialStatus[];
   learnedAnswers: LearnedAnswer[];
+  errorMessage?: string;
+  onClearError?: () => void;
   onClose: () => void;
-  onSaveProfile: (profile: CandidateProfile) => Promise<void> | void;
-  onSaveCredentials: (payload: CredentialsUpsertRequest) => Promise<void> | void;
-  onAddLearnedAnswer: (payload: LearnedAnswerCreateRequest) => Promise<void> | void;
-  onDeleteLearnedAnswer: (answerId: number) => Promise<void> | void;
+  onSaveProfile: (profile: CandidateProfile) => Promise<boolean>;
+  onSaveCredentials: (payload: CredentialsUpsertRequest) => Promise<boolean>;
+  onAddLearnedAnswer: (payload: LearnedAnswerCreateRequest) => Promise<boolean>;
+  onDeleteLearnedAnswer: (answerId: number) => Promise<boolean>;
 }
 
 type ModalTab = "profile" | "credentials" | "memory";
@@ -26,6 +28,8 @@ export function ProfileMemoryModal({
   profile,
   credentials,
   learnedAnswers,
+  errorMessage,
+  onClearError,
   onClose,
   onSaveProfile,
   onSaveCredentials,
@@ -53,33 +57,41 @@ export function ProfileMemoryModal({
 
   async function handleProfileSubmit(e: React.FormEvent) {
     e.preventDefault();
-    await onSaveProfile(draftProfile);
-    setProfileNotice("Profile saved to local profile store.");
+    setProfileNotice("");
+    const ok = await onSaveProfile(draftProfile);
+    if (ok) {
+      setProfileNotice("Profile saved to local profile store.");
+    }
   }
 
   async function handleCredSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!credEmail.trim() || !credPassword) return;
-    await onSaveCredentials({
+    setCredNotice("");
+    const ok = await onSaveCredentials({
       scope: credScope.trim() || "default",
       email: credEmail.trim(),
       password: credPassword,
     });
-    setCredPassword("");
-    setCredNotice(`Saved ${credScope} credentials in OS keyring (write-only).`);
+    if (ok) {
+      setCredPassword("");
+      setCredNotice(`Saved ${credScope} credentials in OS keyring (write-only).`);
+    }
   }
 
   async function handleAddMemory(e: React.FormEvent) {
     e.preventDefault();
     if (!newQuestion.trim() || !newAnswer.trim()) return;
-    await onAddLearnedAnswer({
+    const ok = await onAddLearnedAnswer({
       question_text: newQuestion.trim(),
       answer: newAnswer.trim(),
       field_type: "text",
       ats_scope: newScope.trim() || "*",
     });
-    setNewQuestion("");
-    setNewAnswer("");
+    if (ok) {
+      setNewQuestion("");
+      setNewAnswer("");
+    }
   }
 
   return (
@@ -111,7 +123,10 @@ export function ProfileMemoryModal({
         <div className="px-5 py-2.5 bg-[#F4F8F8] border-b border-[#DCE6E8] flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => setTab("profile")}
+            onClick={() => {
+              setTab("profile");
+              onClearError?.();
+            }}
             className={`px-3 py-1.5 rounded-[5px] text-xs font-mono cursor-pointer transition ${
               tab === "profile"
                 ? "bg-[#3C1642] text-[#1DD3B0]"
@@ -122,7 +137,10 @@ export function ProfileMemoryModal({
           </button>
           <button
             type="button"
-            onClick={() => setTab("credentials")}
+            onClick={() => {
+              setTab("credentials");
+              onClearError?.();
+            }}
             className={`px-3 py-1.5 rounded-[5px] text-xs font-mono cursor-pointer transition ${
               tab === "credentials"
                 ? "bg-[#3C1642] text-[#1DD3B0]"
@@ -133,7 +151,10 @@ export function ProfileMemoryModal({
           </button>
           <button
             type="button"
-            onClick={() => setTab("memory")}
+            onClick={() => {
+              setTab("memory");
+              onClearError?.();
+            }}
             className={`px-3 py-1.5 rounded-[5px] text-xs font-mono cursor-pointer transition ${
               tab === "memory"
                 ? "bg-[#3C1642] text-[#1DD3B0]"
@@ -145,6 +166,14 @@ export function ProfileMemoryModal({
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4 text-xs">
+          {errorMessage && (
+            <div
+              role="alert"
+              className="p-2.5 rounded-[6px] border border-red-200 bg-red-50 text-red-900 font-mono"
+            >
+              {errorMessage}
+            </div>
+          )}
           {tab === "profile" && (
             <form onSubmit={handleProfileSubmit} className="space-y-4">
               {profileNotice && (

@@ -3,6 +3,47 @@ import path from "node:path";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import {
+  INITIAL_DEMO_CREDENTIALS,
+  INITIAL_DEMO_DAEMON_STATUS,
+  INITIAL_DEMO_JOBS,
+  INITIAL_DEMO_LEARNED_ANSWERS,
+  INITIAL_DEMO_PROFILE,
+} from "../data/demoData";
+
+function makeJsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function setupLiveFetchMock(
+  overrides: (url: string, init?: RequestInit) => Response | Promise<Response> | null = () => null
+) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const custom = await overrides(url, init);
+    if (custom) return custom;
+
+    if (url === "/api/jobs" && (!init?.method || init.method === "GET")) {
+      return makeJsonResponse(INITIAL_DEMO_JOBS);
+    }
+    if (url === "/api/profile" && (!init?.method || init.method === "GET")) {
+      return makeJsonResponse(INITIAL_DEMO_PROFILE);
+    }
+    if (url === "/api/credentials" && (!init?.method || init.method === "GET")) {
+      return makeJsonResponse(INITIAL_DEMO_CREDENTIALS);
+    }
+    if (url === "/api/learned-answers" && (!init?.method || init.method === "GET")) {
+      return makeJsonResponse(INITIAL_DEMO_LEARNED_ANSWERS);
+    }
+    if (url === "/api/daemon/status") {
+      return makeJsonResponse(INITIAL_DEMO_DAEMON_STATUS);
+    }
+    return makeJsonResponse({ detail: `Unhandled ${url}` }, 404);
+  });
+}
 
 function collectSourceFiles(dir: string): string[] {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -169,5 +210,152 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     expect(plumBanner).not.toBeNull();
     expect(plumBanner?.className).toContain("bg-[#3C1642]");
     expect(heading.innerHTML).not.toContain("#1DD3B0");
+  });
+
+  it("hides PREVIEW OTP PAUSE in Live mode and rolls back failed Live-mode mutations with surfaced errors", async () => {
+    const fetchMock = setupLiveFetchMock((url, init) => {
+      if (url === "/api/jobs/101" && init?.method === "PATCH") {
+        return makeJsonResponse({ detail: "Resume PDF not found on disk" }, 400);
+      }
+      if (url === "/api/daemon/toggle" && init?.method === "POST") {
+        return makeJsonResponse({ detail: "Daemon lock busy" }, 500);
+      }
+      if (url === "/api/profile" && init?.method === "PUT") {
+        return makeJsonResponse({ detail: "Invalid profile email" }, 422);
+      }
+      if (url === "/api/jobs/109" && init?.method === "PATCH") {
+        return makeJsonResponse({ detail: "Invalid status transition" }, 409);
+      }
+      return null;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/FASTAPI LIVE/i)).toBeInTheDocument();
+    });
+
+    // Finding 3: PREVIEW OTP PAUSE must not render in Live mode
+    expect(screen.queryByRole("button", { name: /PREVIEW OTP PAUSE/i })).not.toBeInTheDocument();
+
+    // Finding 1a: Failed resume selection rolls back and surfaces error
+    const resumeSelect = screen.getByLabelText(/PDF:/i) as HTMLSelectElement;
+    expect(resumeSelect.value).toBe("Firmware_SingleCol_v3.pdf");
+    fireEvent.change(resumeSelect, { target: { value: "SiliconVal_SingleCol_v2.pdf" } });
+    await waitFor(() => {
+      expect(screen.getByText(/Resume PDF not found on disk/i)).toBeInTheDocument();
+    });
+    expect(resumeSelect.value).toBe("Firmware_SingleCol_v3.pdf");
+
+    // Finding 1b: Failed Autopilot toggle rolls back and surfaces error
+    const autopilotBtn = screen.getByRole("button", { name: /AUTOPILOT: ON/i });
+    fireEvent.click(autopilotBtn);
+    await waitFor(() => {
+      expect(screen.getByText(/Daemon lock busy/i)).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /AUTOPILOT: ON/i })).toBeInTheDocument();
+
+    // Finding 1c: Failed profile save does not show success banner and displays alert
+    fireEvent.click(screen.getByRole("button", { name: /Profile & Memory/i }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /Save Profile/i }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/Invalid profile email/i);
+    expect(within(dialog).queryByText(/Profile saved/i)).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: /CLOSE/i }));
+
+    // Finding 1d: Failed Kanban status transition keeps card in Scouted and shows error alert
+    fireEvent.click(screen.getByRole("button", { name: /\[02\].*Pipeline Kanban/i }));
+    const scoutedCol = screen.getByTestId("kanban-col-SCOUTED");
+    fireEvent.click(within(scoutedCol).getByRole("button", { name: /Promote -> Review/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Invalid status transition/i);
+    expect(within(scoutedCol).getByText("Apple")).toBeInTheDocument();
+  });
+
+  it("debounces Q&A PATCH /api/jobs/{id} updates in Live mode instead of firing per keystroke", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const patchCalls: Array<{ url: string; body: string }> = [];
+    const fetchMock = setupLiveFetchMock((url, init) => {
+      if (url === "/api/jobs/101" && init?.method === "PATCH") {
+        patchCalls.push({ url, body: String(init.body || "") });
+        return makeJsonResponse(INITIAL_DEMO_JOBS[0]);
+      }
+      return null;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/FASTAPI LIVE/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByLabelText(/Q1:/i) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Draft 1" } });
+    fireEvent.change(textarea, { target: { value: "Draft 12" } });
+    fireEvent.change(textarea, { target: { value: "Final debounced answer" } });
+
+    expect(patchCalls.length).toBe(0);
+
+    await act(async () => {
+      vi.advanceTimersByTime(550);
+    });
+
+    expect(patchCalls.length).toBe(1);
+    expect(patchCalls[0].body).toContain("Final debounced answer");
+  });
+
+  it("scopes Live SSE stage transitions to the currently selected job only", async () => {
+    const fetchMock = setupLiveFetchMock();
+    vi.stubGlobal("fetch", fetchMock);
+
+    let activeSource: {
+      onmessage: ((ev: MessageEvent) => void) | null;
+      onerror: (() => void) | null;
+      close: () => void;
+    } | null = null;
+
+    class MockEventSource {
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      close = vi.fn();
+      constructor(_url: string) {
+        activeSource = this;
+      }
+    }
+    vi.stubGlobal("EventSource", MockEventSource);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/FASTAPI LIVE/i)).toBeInTheDocument();
+    });
+
+    expect(activeSource).not.toBeNull();
+    expect(screen.getByText(/STEP 1 OF 4 · MY INFORMATION/i)).toBeInTheDocument();
+
+    // Background job 102 emits auth_paused & guardrail_triggered while job 101 is selected
+    act(() => {
+      activeSource?.onmessage?.(
+        new MessageEvent("message", {
+          data: JSON.stringify({
+            job_id: 102,
+            stage: "auth_paused",
+            status: "NEEDS_HUMAN_AUTH",
+            message: "OTP pause on AMD",
+            timestamp: "2026-12-06T19:40:00Z",
+            data: {},
+          }),
+        })
+      );
+    });
+
+    // Selected job 101 stage must remain on Step 1 (not hijacked by job 102)
+    expect(screen.getByText(/STEP 1 OF 4 · MY INFORMATION/i)).toBeInTheDocument();
+    expect(screen.queryByText(/NEEDS_HUMAN_AUTH · EMAIL OTP GATE/i)).not.toBeInTheDocument();
+
+    // Background job 102 status badge in queue list should still reflect NEEDS_HUMAN_AUTH (OTP)
+    const amdRow = screen.getByRole("button", { name: /AMD.*Embedded Systems Co-op/i });
+    expect(within(amdRow).getByText("OTP")).toBeInTheDocument();
   });
 });

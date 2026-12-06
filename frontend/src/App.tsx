@@ -39,6 +39,10 @@ function cloneDemoJobs(): Job[] {
   return JSON.parse(JSON.stringify(INITIAL_DEMO_JOBS)) as Job[];
 }
 
+function getErrorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
 export function App() {
   const [activeView, setActiveView] = useState<WorkspaceView>("queue");
   const [demoMode, setDemoMode] = useState(false);
@@ -62,11 +66,20 @@ export function App() {
   const [vramGb, setVramGb] = useState("0.0");
   const [events, setEvents] = useState<AutoApplyEvent[]>([]);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [modalError, setModalError] = useState("");
+  const [kanbanError, setKanbanError] = useState("");
   const [scanBusy, setScanBusy] = useState(false);
   const [scanNotice, setScanNotice] = useState("");
 
   const timersRef = useRef<number[]>([]);
+  const qaDebounceTimersRef = useRef<Record<number, number>>({});
+  const qaPendingAnswersRef = useRef<Record<number, DraftedAnswer[]>>({});
+  const selectedJobIdRef = useRef<number>(selectedJobId);
   const nextDemoIdRef = useRef<number>(2000);
+
+  useEffect(() => {
+    selectedJobIdRef.current = selectedJobId;
+  }, [selectedJobId]);
 
   function clearTimers() {
     for (const id of timersRef.current) {
@@ -75,8 +88,19 @@ export function App() {
     timersRef.current = [];
   }
 
+  function clearQaDebounceTimers() {
+    for (const id of Object.values(qaDebounceTimersRef.current)) {
+      window.clearTimeout(id);
+    }
+    qaDebounceTimersRef.current = {};
+    qaPendingAnswersRef.current = {};
+  }
+
   useEffect(() => {
-    return () => clearTimers();
+    return () => {
+      clearTimers();
+      clearQaDebounceTimers();
+    };
   }, []);
 
   async function loadLiveWorkspace() {
@@ -121,6 +145,16 @@ export function App() {
     const unsubscribe = apiClient.subscribeAutoApplyEvents((ev) => {
       setEvents((prev) => [...prev.slice(-49), ev]);
 
+      if (ev.status) {
+        setJobs((prev) =>
+          prev.map((j) => (j.id === ev.job_id ? { ...j, status: ev.status as JobStatus } : j))
+        );
+      }
+
+      if (ev.job_id !== selectedJobIdRef.current) {
+        return;
+      }
+
       if (ev.stage === "tier1_start" || ev.stage === "tier1_done") {
         setStageStep(1);
         setAuthPreview(false);
@@ -144,12 +178,6 @@ export function App() {
         setSimRunning(false);
         setVramGb("0.0");
       }
-
-      if (ev.status) {
-        setJobs((prev) =>
-          prev.map((j) => (j.id === ev.job_id ? { ...j, status: ev.status as JobStatus } : j))
-        );
-      }
     });
 
     return unsubscribe;
@@ -160,10 +188,13 @@ export function App() {
 
   function handleToggleDemoMode() {
     clearTimers();
+    clearQaDebounceTimers();
     setSimRunning(false);
     setAuthPreview(false);
     setStageStep(1);
     setVramGb("0.0");
+    setKanbanError("");
+    setModalError("");
 
     if (demoMode) {
       void loadLiveWorkspace();
@@ -313,7 +344,7 @@ export function App() {
   }
 
   function handlePreviewAuthPause() {
-    if (!selectedJob) return;
+    if (!demoMode || !selectedJob) return;
     runDemoAutoFillSequence(selectedJob, true);
   }
 
@@ -333,6 +364,8 @@ export function App() {
       setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
       setAuthPreview(false);
       if (updated.status === "AWAITING_SUBMIT") setStageStep(3);
+    } catch (err) {
+      setComposerNotice(getErrorMessage(err, "Failed to resume auto-apply"));
     } finally {
       setSimRunning(false);
     }
@@ -370,29 +403,71 @@ export function App() {
     }
   }
 
-  async function handleUpdateDraftedAnswers(jobId: number, answers: DraftedAnswer[]) {
+  async function persistDraftedAnswers(jobId: number, answers: DraftedAnswer[]) {
+    try {
+      const updated = await apiClient.updateJob(jobId, { drafted_answers: answers });
+      setJobs((prev) =>
+        prev.map((j) =>
+          j.id === updated.id && !qaPendingAnswersRef.current[jobId] ? updated : j
+        )
+      );
+    } catch (err) {
+      setComposerNotice(getErrorMessage(err, "Failed to save drafted Q&A answers"));
+    }
+  }
+
+  function handleUpdateDraftedAnswers(jobId: number, answers: DraftedAnswer[]) {
     setJobs((prev) =>
       prev.map((j) => (j.id === jobId ? { ...j, drafted_answers: answers } : j))
     );
-    if (!demoMode) {
-      try {
-        await apiClient.updateJob(jobId, { drafted_answers: answers });
-      } catch {
-        // retain local draft until backend recovers
+    if (demoMode) return;
+
+    qaPendingAnswersRef.current[jobId] = answers;
+    const existingTimer = qaDebounceTimersRef.current[jobId];
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+    }
+    qaDebounceTimersRef.current[jobId] = window.setTimeout(() => {
+      delete qaDebounceTimersRef.current[jobId];
+      const latest = qaPendingAnswersRef.current[jobId];
+      delete qaPendingAnswersRef.current[jobId];
+      if (latest) {
+        void persistDraftedAnswers(jobId, latest);
       }
+    }, 500);
+  }
+
+  function handleFlushDraftedAnswers(jobId: number) {
+    if (demoMode) return;
+    const existingTimer = qaDebounceTimersRef.current[jobId];
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      delete qaDebounceTimersRef.current[jobId];
+    }
+    const latest = qaPendingAnswersRef.current[jobId];
+    delete qaPendingAnswersRef.current[jobId];
+    if (latest) {
+      void persistDraftedAnswers(jobId, latest);
     }
   }
 
   async function handleSelectResume(jobId: number, resumePath: string) {
+    const previousJob = jobs.find((j) => j.id === jobId);
+    const previousResumePath = previousJob?.resume_path ?? null;
+
     setJobs((prev) =>
       prev.map((j) => (j.id === jobId ? { ...j, resume_path: resumePath } : j))
     );
-    if (!demoMode) {
-      try {
-        await apiClient.updateJob(jobId, { resume_path: resumePath });
-      } catch {
-        // ignore
-      }
+    if (demoMode) return;
+
+    try {
+      const updated = await apiClient.updateJob(jobId, { resume_path: resumePath });
+      setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+    } catch (err) {
+      setJobs((prev) =>
+        prev.map((j) => (j.id === jobId ? { ...j, resume_path: previousResumePath } : j))
+      );
+      setComposerNotice(getErrorMessage(err, "Failed to update resume selection"));
     }
   }
 
@@ -412,51 +487,85 @@ export function App() {
       return;
     }
 
-    const res = await apiClient.generateTailoredPdf(jobId);
-    setPdfGeneratedMap((prev) => ({ ...prev, [jobId]: res.fact_check_passed }));
-    if (res.resume_path) {
-      setJobs((prev) =>
-        prev.map((j) => (j.id === jobId ? { ...j, resume_path: res.resume_path } : j))
-      );
+    try {
+      const res = await apiClient.generateTailoredPdf(jobId);
+      setPdfGeneratedMap((prev) => ({ ...prev, [jobId]: res.fact_check_passed }));
+      if (res.resume_path) {
+        setJobs((prev) =>
+          prev.map((j) => (j.id === jobId ? { ...j, resume_path: res.resume_path } : j))
+        );
+      }
+      if (!res.fact_check_passed) {
+        setComposerNotice("Tailored PDF fact-check failed; retained verified base PDF.");
+      }
+    } catch (err) {
+      setComposerNotice(getErrorMessage(err, "Tailored PDF generation failed"));
     }
   }
 
   async function handleTransitionStatus(jobId: number, status: JobStatus) {
+    setKanbanError("");
     if (demoMode) {
       setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, status } : j)));
       return;
     }
-    const updated = await apiClient.updateJob(jobId, { status });
-    setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+    try {
+      const updated = await apiClient.updateJob(jobId, { status });
+      setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+    } catch (err) {
+      setKanbanError(getErrorMessage(err, "Status transition failed"));
+    }
   }
 
   async function handleToggleAutopilot() {
+    const previous = daemonStatus;
     const next = !daemonStatus.autopilot_enabled;
     setDaemonStatus((prev) => ({ ...prev, autopilot_enabled: next }));
-    if (!demoMode) {
+    if (demoMode) return;
+
+    try {
       const updated = await apiClient.toggleDaemon({ autopilot_enabled: next });
       setDaemonStatus(updated);
+    } catch (err) {
+      setDaemonStatus(previous);
+      const msg = getErrorMessage(err, "Failed to toggle Autopilot");
+      setScanNotice(msg);
+      setComposerNotice(msg);
     }
   }
 
   async function handleSetLiveMode(live: boolean) {
+    const previous = daemonStatus;
     setDaemonStatus((prev) => ({
       ...prev,
       live_mode: live,
       mode: live ? "live" : "afk",
     }));
-    if (!demoMode) {
+    if (demoMode) return;
+
+    try {
       const updated = await apiClient.toggleDaemon({ live_mode: live });
       setDaemonStatus(updated);
+    } catch (err) {
+      setDaemonStatus(previous);
+      const msg = getErrorMessage(err, "Failed to switch Live/AFK mode");
+      setScanNotice(msg);
+      setComposerNotice(msg);
     }
   }
 
   async function handleToggleJobSpy() {
+    const previous = daemonStatus;
     const next = !daemonStatus.jobspy_enabled;
     setDaemonStatus((prev) => ({ ...prev, jobspy_enabled: next }));
-    if (!demoMode) {
+    if (demoMode) return;
+
+    try {
       const updated = await apiClient.toggleDaemon({ jobspy_enabled: next });
       setDaemonStatus(updated);
+    } catch (err) {
+      setDaemonStatus(previous);
+      setScanNotice(getErrorMessage(err, "Failed to toggle JobSpy"));
     }
   }
 
@@ -472,36 +581,54 @@ export function App() {
       setScanNotice(
         `Scouted ${res.scout.inserted} new · Evaluated ${res.worker.evaluated ?? 0}`
       );
+    } catch (err) {
+      setScanNotice(getErrorMessage(err, "Scout & Worker scan failed"));
     } finally {
       setScanBusy(false);
     }
   }
 
-  async function handleSaveProfile(nextProfile: CandidateProfile) {
-    setProfile(nextProfile);
-    if (!demoMode) {
+  async function handleSaveProfile(nextProfile: CandidateProfile): Promise<boolean> {
+    setModalError("");
+    if (demoMode) {
+      setProfile(nextProfile);
+      return true;
+    }
+    try {
       const saved = await apiClient.saveProfile(nextProfile);
       setProfile(saved);
+      return true;
+    } catch (err) {
+      setModalError(getErrorMessage(err, "Failed to save profile"));
+      return false;
     }
   }
 
-  async function handleSaveCredentials(payload: CredentialsUpsertRequest) {
+  async function handleSaveCredentials(payload: CredentialsUpsertRequest): Promise<boolean> {
+    setModalError("");
     if (demoMode) {
       const normScope = payload.scope.trim().toLowerCase() || "default";
       setCredentials((prev) => {
         const filtered = prev.filter((c) => c.scope !== normScope);
         return [...filtered, { scope: normScope, configured: true, email: payload.email }];
       });
-      return;
+      return true;
     }
-    const saved = await apiClient.saveCredentials(payload);
-    setCredentials((prev) => {
-      const filtered = prev.filter((c) => c.scope !== saved.scope);
-      return [...filtered, saved];
-    });
+    try {
+      const saved = await apiClient.saveCredentials(payload);
+      setCredentials((prev) => {
+        const filtered = prev.filter((c) => c.scope !== saved.scope);
+        return [...filtered, saved];
+      });
+      return true;
+    } catch (err) {
+      setModalError(getErrorMessage(err, "Failed to save credentials"));
+      return false;
+    }
   }
 
-  async function handleAddLearnedAnswer(payload: LearnedAnswerCreateRequest) {
+  async function handleAddLearnedAnswer(payload: LearnedAnswerCreateRequest): Promise<boolean> {
+    setModalError("");
     if (demoMode) {
       const created: LearnedAnswer = {
         id: Date.now(),
@@ -515,19 +642,32 @@ export function App() {
         updated_at: new Date().toISOString(),
       };
       setLearnedAnswers((prev) => [created, ...prev]);
-      return;
+      return true;
     }
-    const saved = await apiClient.upsertLearnedAnswer(payload);
-    setLearnedAnswers((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)]);
+    try {
+      const saved = await apiClient.upsertLearnedAnswer(payload);
+      setLearnedAnswers((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)]);
+      return true;
+    } catch (err) {
+      setModalError(getErrorMessage(err, "Failed to add learned answer"));
+      return false;
+    }
   }
 
-  async function handleDeleteLearnedAnswer(answerId: number) {
+  async function handleDeleteLearnedAnswer(answerId: number): Promise<boolean> {
+    setModalError("");
     if (demoMode) {
       setLearnedAnswers((prev) => prev.filter((item) => item.id !== answerId));
-      return;
+      return true;
     }
-    await apiClient.deleteLearnedAnswer(answerId);
-    setLearnedAnswers((prev) => prev.filter((item) => item.id !== answerId));
+    try {
+      await apiClient.deleteLearnedAnswer(answerId);
+      setLearnedAnswers((prev) => prev.filter((item) => item.id !== answerId));
+      return true;
+    } catch (err) {
+      setModalError(getErrorMessage(err, "Failed to delete learned answer"));
+      return false;
+    }
   }
 
   return (
@@ -561,6 +701,7 @@ export function App() {
                 <ReviewQueueView
                   jobs={jobs}
                   selectedJob={selectedJob}
+                  demoMode={demoMode}
                   stagedCount={stagedCount}
                   composerNotice={composerNotice}
                   stagingBusy={stagingBusy}
@@ -577,6 +718,7 @@ export function App() {
                   }}
                   onStageUrl={handleStageUrl}
                   onUpdateDraftedAnswers={handleUpdateDraftedAnswers}
+                  onFlushDraftedAnswers={handleFlushDraftedAnswers}
                   onSelectResume={handleSelectResume}
                   onGeneratePdf={handleGeneratePdf}
                   onSetStageStep={(step) => {
@@ -593,6 +735,7 @@ export function App() {
               {activeView === "kanban" && (
                 <KanbanView
                   jobs={jobs}
+                  errorMessage={kanbanError}
                   onInspectJob={(id) => {
                     setSelectedJobId(id);
                     setActiveView("queue");
@@ -625,7 +768,12 @@ export function App() {
         profile={profile}
         credentials={credentials}
         learnedAnswers={learnedAnswers}
-        onClose={() => setProfileModalOpen(false)}
+        errorMessage={modalError}
+        onClearError={() => setModalError("")}
+        onClose={() => {
+          setModalError("");
+          setProfileModalOpen(false);
+        }}
         onSaveProfile={handleSaveProfile}
         onSaveCredentials={handleSaveCredentials}
         onAddLearnedAnswer={handleAddLearnedAnswer}

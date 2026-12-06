@@ -2,6 +2,7 @@ import type { Job, JobStatus } from "../types";
 
 interface KanbanViewProps {
   jobs: Job[];
+  errorMessage?: string;
   onInspectJob: (jobId: number) => void;
   onTransitionStatus: (jobId: number, status: JobStatus) => Promise<void> | void;
 }
@@ -24,6 +25,7 @@ const KANBAN_COLUMNS: Array<{
 
 export function KanbanView({
   jobs,
+  errorMessage,
   onInspectJob,
   onTransitionStatus,
 }: KanbanViewProps) {
@@ -37,6 +39,15 @@ export function KanbanView({
           Validates SQLite state machine transitions
         </div>
       </div>
+
+      {errorMessage && (
+        <div
+          role="alert"
+          className="p-2.5 rounded-[6px] border border-red-200 bg-red-50 text-red-900 text-xs font-mono"
+        >
+          {errorMessage}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-3">
         {KANBAN_COLUMNS.map((col) => {

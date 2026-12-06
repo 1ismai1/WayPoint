@@ -2,6 +2,7 @@ import type { AutoApplyEvent, Job } from "../types";
 
 interface LiveCdpStageProps {
   job: Job;
+  demoMode: boolean;
   stageStep: 1 | 2 | 3;
   simRunning: boolean;
   authPreview: boolean;
@@ -39,6 +40,7 @@ const STEP_ITEMS: Array<{ n: 1 | 2 | 3; num: string; title: string; desc: string
 
 export function LiveCdpStage({
   job,
+  demoMode,
   stageStep,
   simRunning,
   authPreview,
@@ -70,13 +72,15 @@ export function LiveCdpStage({
           >
             {simRunning ? "RUNNING CDP..." : "RUN AUTO-FILL ->"}
           </button>
-          <button
-            type="button"
-            onClick={onPreviewAuthPause}
-            className="px-2.5 py-1 rounded-[5px] border border-[#54215C] bg-[#2A0E2F] hover:border-[#1DD3B0] text-white/90 text-xs font-mono cursor-pointer transition"
-          >
-            PREVIEW OTP PAUSE
-          </button>
+          {demoMode && (
+            <button
+              type="button"
+              onClick={onPreviewAuthPause}
+              className="px-2.5 py-1 rounded-[5px] border border-[#54215C] bg-[#2A0E2F] hover:border-[#1DD3B0] text-white/90 text-xs font-mono cursor-pointer transition"
+            >
+              PREVIEW OTP PAUSE
+            </button>
+          )}
           <button
             type="button"
             onClick={onMarkSubmitted}
