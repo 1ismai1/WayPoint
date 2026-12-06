@@ -200,6 +200,7 @@ class AutopilotWorker:
 
         dispatched_job_id: int | None = None
         dispatch_status: str | None = None
+        dispatch_error: str | None = None
 
         # Phase 2: Dispatch at most one browser session in Live mode when idle
         if resolved_live:
@@ -213,6 +214,14 @@ class AutopilotWorker:
                         self.db_session_factory,
                     )
                     dispatch_status = final_status.value
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Autopilot browser dispatch failed for job %s: %s",
+                        next_job_id,
+                        exc,
+                    )
+                    dispatch_status = "error"
+                    dispatch_error = str(exc)
                 finally:
                     self._set_current_job_id(None)
 
@@ -221,6 +230,7 @@ class AutopilotWorker:
             "live_mode": resolved_live,
             "dispatched_job_id": dispatched_job_id,
             "dispatch_status": dispatch_status,
+            "dispatch_error": dispatch_error,
         }
 
 

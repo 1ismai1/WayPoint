@@ -699,12 +699,22 @@ async def test_scout_service_deduplicates_and_isolates_jobspy(
             [
                 {
                     "job_url": "https://jobs.lever.co/rivian/999?utm_medium=indeed",
+                    "job_url_direct": float("nan"),
                     "title": "Battery Firmware Intern",
                     "company": "Rivian",
                     "location": "Remote",
                     "description": "4-month BMS firmware internship",
                     "site": "indeed",
-                }
+                },
+                {
+                    "job_url": float("nan"),
+                    "job_url_direct": "https://boards.greenhouse.io/tenstorrent/jobs/888?utm_source=linkedin",
+                    "title": "Silicon Validation Co-op",
+                    "company": "Tenstorrent",
+                    "location": "Toronto, ON",
+                    "description": "4-month post-silicon bring-up",
+                    "site": "linkedin",
+                },
             ]
         )
 
@@ -723,11 +733,11 @@ async def test_scout_service_deduplicates_and_isolates_jobspy(
     assert summary_off.duplicates == 1
     assert jobspy_calls == []
 
-    # With JobSpy enabled
+    # With JobSpy enabled (verifies NaN job_url still preserves valid job_url_direct)
     summary_on = await scout.run_cycle(enable_jobspy=True)
     assert len(jobspy_calls) == 1
-    assert summary_on.discovered == 4
-    assert summary_on.inserted == 1
+    assert summary_on.discovered == 5
+    assert summary_on.inserted == 2
     assert summary_on.duplicates == 3
 
 
@@ -799,10 +809,41 @@ def test_auto_apply_endpoints_generate_pdf_and_sse_events(
     )
 
     with TestClient(app) as client:
+        # 1. Selecting a resume via PATCH stores relative path resolvable by ProfileStore
+        patch_resume = client.patch(
+            f"/api/jobs/{job_id}",
+            json={"resume_path": "Alex_Resume.pdf"},
+        )
+        assert patch_resume.status_code == 200
+        assert patch_resume.json()["resume_path"] == "Alex_Resume.pdf"
+        assert deps["profile_store"].resolve_resume_path(
+            patch_resume.json()["resume_path"]
+        ) == (deps["settings"].resumes_dir / "Alex_Resume.pdf").resolve()
+
+        # 2. Generating a tailored PDF copies it into resumes_dir/tailored and stores relative path
         pdf_resp = client.post(f"/api/jobs/{job_id}/generate-pdf")
         assert pdf_resp.status_code == 200
         assert pdf_resp.json()["fact_check_passed"] is True
-        assert client.get(f"/api/jobs/{job_id}").json()["resume_path"] == str(tailored_pdf)
+        expected_rel = f"tailored/cv-{job_id}-Acme.pdf"
+        assert pdf_resp.json()["resume_path"] == expected_rel
+        stored_resume_path = client.get(f"/api/jobs/{job_id}").json()["resume_path"]
+        assert stored_resume_path == expected_rel
+        resolved_tailored = deps["profile_store"].resolve_resume_path(stored_resume_path)
+        assert resolved_tailored == (
+            deps["settings"].resumes_dir / "tailored" / f"cv-{job_id}-Acme.pdf"
+        ).resolve()
+        assert resolved_tailored.is_file()
+
+        # 3. Selecting an absolute tailored PDF inside career-ops/output via PATCH also normalizes to relative
+        patch_abs = client.patch(
+            f"/api/jobs/{job_id}",
+            json={"resume_path": str(tailored_pdf)},
+        )
+        assert patch_abs.status_code == 200
+        assert patch_abs.json()["resume_path"] == expected_rel
+        assert deps["profile_store"].resolve_resume_path(
+            patch_abs.json()["resume_path"]
+        ).is_file()
 
         run_resp = client.post(f"/api/auto-apply/{job_id}")
         assert run_resp.status_code == 200
@@ -896,3 +937,66 @@ async def test_auto_apply_sse_events_streams_redacted_events(
     assert "secret-pw-123" not in payload["message"]
     assert "[REDACTED]" in payload["message"]
     assert len(deps["orchestrator"]._subscribers) == 0
+
+
+def test_worker_and_scan_now_handle_orchestrator_exception_gracefully(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    deps = _build_test_deps(tmp_path, monkeypatch)
+    session_factory = deps["session_factory"]
+
+    with session_factory() as session:
+        job = Job(
+            url="https://boards.greenhouse.io/acme/jobs/7001",
+            title="Firmware Intern",
+            company="Acme",
+            ats_type="greenhouse",
+            fit_score=90,
+            status=JobStatus.READY_FOR_REVIEW.value,
+        )
+        session.add(job)
+        session.commit()
+        session.refresh(job)
+        job_id = job.id
+
+    async def fake_run_scan(timeout_seconds: float = 120.0):
+        return []
+
+    monkeypatch.setattr(deps["career_ops_bridge"], "run_scan", fake_run_scan)
+
+    async def failing_run_job(jid: int, db_factory) -> JobStatus:
+        raise RuntimeError("CDP connection failed")
+
+    monkeypatch.setattr(deps["orchestrator"], "run_job", failing_run_job)
+
+    app = create_app(
+        settings=deps["settings"],
+        db_session_factory=session_factory,
+        gatekeeper=deps["gatekeeper"],
+        orchestrator=deps["orchestrator"],
+        career_ops_bridge=deps["career_ops_bridge"],
+        profile_store=deps["profile_store"],
+        memory_store=deps["memory_store"],
+        credential_store=deps["credential_store"],
+        start_scheduler=False,
+    )
+
+    with TestClient(app) as client:
+        toggle_resp = client.post(
+            "/api/daemon/toggle",
+            json={"autopilot_enabled": True, "live_mode": True},
+        )
+        assert toggle_resp.status_code == 200
+
+        scan_resp = client.post("/api/daemon/scan-now")
+        assert scan_resp.status_code == 200
+        body = scan_resp.json()
+        assert body["worker"]["dispatched_job_id"] == job_id
+        assert body["worker"]["dispatch_status"] == "error"
+        assert body["worker"]["dispatch_error"] == "CDP connection failed"
+
+        status_resp = client.get("/api/daemon/status")
+        assert status_resp.status_code == 200
+        status_data = status_resp.json()
+        assert status_data["current_job_id"] is None
+        assert status_data["last_scout_at"] is not None

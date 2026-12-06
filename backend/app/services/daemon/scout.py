@@ -233,7 +233,7 @@ class ScoutService:
 
         postings: list[_RawPosting] = []
         for row in df.to_dict(orient="records"):
-            job_url = _safe_text(row.get("job_url") or row.get("job_url_direct"))
+            job_url = _safe_text(row.get("job_url_direct")) or _safe_text(row.get("job_url"))
             if not job_url:
                 continue
             postings.append(

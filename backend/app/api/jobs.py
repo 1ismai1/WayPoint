@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -107,6 +108,27 @@ async def _best_effort_fetch_jd(url: str) -> str:
         return ""
 
 
+def _sync_pdf_into_resumes_dir(pdf_path: Path, profile_store: ProfileStore) -> str:
+    """Ensure a verified PDF resides inside resumes_dir and return its relative POSIX path."""
+    resumes_dir = profile_store.resumes_dir.resolve()
+    resumes_dir.mkdir(parents=True, exist_ok=True)
+    resolved_pdf = pdf_path.resolve()
+
+    if resolved_pdf.is_relative_to(resumes_dir) and resolved_pdf != resumes_dir:
+        return resolved_pdf.relative_to(resumes_dir).as_posix()
+
+    tailored_dir = (resumes_dir / "tailored").resolve()
+    tailored_dir.mkdir(parents=True, exist_ok=True)
+    dest = (tailored_dir / resolved_pdf.name).resolve()
+    if not dest.is_relative_to(resumes_dir):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid tailored PDF filename.",
+        )
+    shutil.copy2(resolved_pdf, dest)
+    return dest.relative_to(resumes_dir).as_posix()
+
+
 def _validate_job_resume_path(
     raw_path: str,
     profile_store: ProfileStore,
@@ -116,15 +138,17 @@ def _validate_job_resume_path(
     if ".." in candidate.parts:
         raise HTTPException(status_code=400, detail="Invalid resume_path: path traversal disallowed.")
 
+    resumes_dir = profile_store.resumes_dir.resolve()
     if not candidate.is_absolute():
         try:
-            return str(profile_store.resolve_resume_path(raw_path))
+            resolved = profile_store.resolve_resume_path(raw_path)
         except (FileNotFoundError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return resolved.relative_to(resumes_dir).as_posix()
 
     resolved = candidate.resolve()
     allowed_roots = (
-        profile_store.resumes_dir.resolve(),
+        resumes_dir,
         (bridge.settings.career_ops_dir / "output").resolve(),
     )
     if not any(resolved.is_relative_to(root) for root in allowed_roots):
@@ -134,7 +158,7 @@ def _validate_job_resume_path(
         )
     if not resolved.is_file():
         raise HTTPException(status_code=400, detail=f"Resume PDF not found: {resolved}")
-    return str(resolved)
+    return _sync_pdf_into_resumes_dir(resolved, profile_store)
 
 
 @router.get("")
@@ -281,6 +305,7 @@ async def generate_tailored_pdf(request: Request, job_id: int) -> dict[str, Any]
     """Generate a fact-checked tailored CV PDF via CareerOpsBridge for this job."""
     db_session_factory = request.app.state.db_session_factory
     bridge: CareerOpsBridge = request.app.state.career_ops_bridge
+    profile_store: ProfileStore = request.app.state.profile_store
 
     with db_session_factory() as session:
         job = session.get(Job, job_id)
@@ -295,15 +320,18 @@ async def generate_tailored_pdf(request: Request, job_id: int) -> dict[str, Any]
         jd_text=jd_text,
     )
 
+    stored_resume_path: str | None = None
     if result.fact_check_passed:
+        stored_resume_path = _sync_pdf_into_resumes_dir(result.pdf_path, profile_store)
         with db_session_factory() as session:
             job = session.get(Job, job_id)
             if job is not None:
-                job.resume_path = str(result.pdf_path)
+                job.resume_path = stored_resume_path
                 session.commit()
 
     return {
         "pdf_path": str(result.pdf_path),
+        "resume_path": stored_resume_path,
         "used_fallback": result.used_fallback,
         "fact_check_passed": result.fact_check_passed,
         "diff_report": result.diff_report,
