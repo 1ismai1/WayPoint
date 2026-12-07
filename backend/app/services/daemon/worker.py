@@ -165,9 +165,11 @@ class AutopilotWorker:
             "errors": 0,
         }
 
+        logger.info("Grading %s job(s) with the AI...", len(batch_items))
         jd_client = self._jd_client_factory()
         try:
-            for job_id, title, company, description in batch_items:
+            for n, (job_id, title, company, description) in enumerate(batch_items, 1):
+                logger.info("Grading %s/%s: job %s %s - %s", n, len(batch_items), job_id, company, title)
                 if not description.strip():
                     fetched = await fetch_job_description(urls_by_id[job_id], jd_client)
                     if fetched:
@@ -180,6 +182,7 @@ class AutopilotWorker:
                 await self._score_one(job_id, title, company, description, counters)
         finally:
             await jd_client.aclose()
+        logger.info("Grading done: %s", counters)
 
         return counters
 
@@ -207,6 +210,7 @@ class AutopilotWorker:
                 job.status = JobStatus.SCOUTED.value  # the old grade had rejected it
             apply_gatekeeper_result(job, result)
             session.commit()
+            logger.info("Re-graded job %s: %s/100 -> %s", job_id, job.fit_score, job.status)
             return {"job_id": job_id, "fit_score": job.fit_score, "status": job.status}
 
     async def _score_one(
@@ -233,6 +237,13 @@ class AutopilotWorker:
             apply_gatekeeper_result(job, result)
             session.commit()
 
+        logger.info(
+            "  job %s: %s/100 -> %s%s",
+            job_id,
+            result.fit_score,
+            result.decision,
+            f" ({result.reject_reason})" if result.reject_reason else "",
+        )
         counters["evaluated"] += 1
         if result.decision == "READY_FOR_REVIEW":
             counters["promoted"] += 1
