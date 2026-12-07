@@ -30,8 +30,19 @@
       <div><label><input type="radio" name="status" value="a" required> I'm in my final year of school</label>
            <label><input type="radio" name="status" value="b" required> I'm in an earlier year of school</label></div>
     </div>
-    <label for="school">What is the name of the school you attend?</label>
-    <input id="school" autocomplete="one-time-code">
+    <div role="radiogroup" aria-required="true" style="position:relative">
+      <span>Are you willing to relocate?</span>
+      <span style="position:relative;display:inline-block;width:20px;height:20px">
+        <input type="radio" id="rel-yes" name="relo" value="r1" aria-label="Yes, Are you willing to relocate?" readonly style="position:absolute;left:0;top:0;width:20px;height:20px;margin:0">
+        <span style="position:absolute;left:0;top:0;width:20px;height:20px;background:#fff"></span>
+      </span><label for="rel-yes">Yes</label>
+      <span style="position:relative;display:inline-block;width:20px;height:20px">
+        <input type="radio" id="rel-no" name="relo" value="r2" aria-label="No, Are you willing to relocate?" readonly style="position:absolute;left:0;top:0;width:20px;height:20px;margin:0">
+        <span style="position:absolute;left:0;top:0;width:20px;height:20px;background:#fff"></span>
+      </span><label for="rel-no">No</label>
+    </div>
+    <label for="Position_Specific_Questions_QUESTION_SETUP_6_NCGSchoolName">What is the name of the school you attend?</label>
+    <input id="Position_Specific_Questions_QUESTION_SETUP_6_NCGSchoolName" autocomplete="one-time-code">
   </section>
   <button type="submit">Submit application</button>
 </form>

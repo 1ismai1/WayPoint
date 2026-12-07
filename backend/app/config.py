@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     # Seconds to wait for one Ollama reply (cold model loads can take minutes).
     ollama_timeout_s: float = 300.0
     ollama_num_ctx: int = 12288
+    # Browser agents: Tier 3 runs a copy of the 35B model with this context
+    # window (the page DOM is long); history is compacted past 75% of the chars.
+    agent_num_ctx: int = 32768
+    agent_max_context_chars: int = 80000
     fit_score_threshold: int = 70
     cdp_port: int = 9222
     # "chrome" = your installed Google Chrome with its own WayPoint profile

@@ -367,7 +367,9 @@ async def test_eightfold_one_time_code_fields_are_not_an_otp_gate(
         try:
             assert await page.locator("#Contact_Information_firstname").input_value() == "Alex"
             assert await page.locator("#Contact_Information_phone").input_value() == "+1-555-010-9999"
-            assert await page.locator("#school").input_value() == "University of Waterloo"
+            assert await page.locator("#Position_Specific_Questions_QUESTION_SETUP_6_NCGSchoolName").input_value() == "University of Waterloo"
+            # Styled (covered) radio still gets picked.
+            assert await page.locator("#rel-yes").is_checked()
             assert await page.evaluate("() => document.getElementById('resume').files.length") == 1
             # Sponsorship answered from the question, not the "Yes" label.
             assert await page.locator('input[name="spon"][value="no"]').is_checked()

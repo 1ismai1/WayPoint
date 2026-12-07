@@ -178,6 +178,16 @@ _INSPECT_CONTROLS_JS = """
             }
           }
         }
+        if (!question) {
+          // Eightfold: aria-label="Yes, Are you willing to relocate?"
+          const al = el.getAttribute('aria-label') || '';
+          const opt = item.label || '';
+          if (opt && al.startsWith(opt + ', ')) question = al.slice(opt.length + 2);
+        }
+        const rgReq = el.closest('[role="radiogroup"]');
+        if (/\\*\\s*$/.test(question) || (rgReq && rgReq.getAttribute('aria-required') === 'true')) {
+          item.required = true;
+        }
         if (question && question !== item.label) item.question = question.replace(/\\s*\\*\\s*$/, '').trim();
         const groupRoot = el.name ? document : (el.closest('fieldset, [role="radiogroup"]') || el.parentElement);
         item.group_checked = Array.from(groupRoot.querySelectorAll(
@@ -305,9 +315,13 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
         + [_norm(field.get("placeholder", ""))]
     )
 
-    if any(tok in meta for tok in ("first name", "first_name", "firstname", "fname")):
+    # School/company "name" questions are not your name (ids like ...SchoolName
+    # used to match "lname").
+    if any(tok in meta for tok in ("school", "university", "college", "institution")):
+        return profile.university or None
+    if re.search(r"\b(first[ _]?name|fname|given[ _-]?name)\b", meta):
         return profile.first_name or None
-    if any(tok in meta for tok in ("last name", "last_name", "lastname", "lname")):
+    if re.search(r"\b(last[ _]?name|lname|surname|family[ _-]?name)\b", meta):
         return _resolve_last_name(profile) or None
     if "full name" in meta or (
         re.search(r"\bname\b", meta)
@@ -1228,6 +1242,26 @@ class Tier1PlaywrightFiller:
 
         return page, filled_total, remaining, reached_review, None
 
+    async def _click_radio(self, locator: Any) -> bool:
+        """Pick a radio; styled widgets (Eightfold) cover the input, so fall back
+        to its label, then a DOM click. True once the input reads checked."""
+        try:
+            await locator.check(timeout=1500)
+            return True
+        except PlaywrightError:
+            pass
+        try:
+            return bool(await locator.evaluate(
+                """(el) => {
+                  const lab = el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+                  (lab || el).click();
+                  if (!el.checked) el.click();
+                  return el.checked;
+                }"""
+            ))
+        except PlaywrightError:
+            return False
+
     async def _fill_visible_fields(
         self,
         root: Page | Frame,
@@ -1354,12 +1388,9 @@ class Tier1PlaywrightFiller:
                         did_fill = True
                 elif field_type == "radio":
                     if field.get("label", "") == resolved:
-                        try:
-                            await locator.check(timeout=3000)
+                        if await self._click_radio(locator):
                             did_fill = True
                             answered_groups.add(group_key)
-                        except PlaywrightError:
-                            pass  # custom widget: Tier 2 clicks it
                 else:
                     await locator.fill(str(resolved))
                     did_fill = True

@@ -488,6 +488,27 @@ class Tier2BrowserUseRunner:
         except (httpx.HTTPError, ValueError):
             return False
 
+    async def long_context_model(self, model: str) -> str:
+        """Ollama's OpenAI endpoint can't set num_ctx per request, so make (once) a
+        tagged copy of the model with a bigger context window. No weights copied."""
+        ctx = self.settings.agent_num_ctx
+        name = f"{model.replace(':', '-')}-wp{ctx // 1024}k"
+        try:
+            async with httpx.AsyncClient(timeout=120.0, trust_env=False) as client:
+                show = await client.post(f"{self.settings.ollama_base_url}/api/show", json={"model": name})
+                if show.status_code == 200:
+                    return name
+                made = await client.post(
+                    f"{self.settings.ollama_base_url}/api/create",
+                    json={"model": name, "from": model, "parameters": {"num_ctx": ctx}, "stream": False},
+                )
+                if made.status_code == 200:
+                    return name
+                logger.warning("Could not create %s: %s %s", name, made.status_code, made.text[:200])
+        except httpx.HTTPError as exc:
+            logger.warning("Could not create %s: %r", name, exc)
+        return model
+
     async def unload_model(self, model: str) -> None:
         """Free VRAM before the next model loads (keep_alive=0 unloads)."""
         try:
@@ -525,6 +546,8 @@ class Tier2BrowserUseRunner:
         )
         return (
             "Complete ONLY the remaining required job application form fields on the currently open browser tab.\n"
+            "You must ACT on the page (run js(...) / click). A written list or table of answers does nothing "
+            "and counts as failure.\n"
             f"{tab_hint}"
             "Strict safety rules:\n"
             "1. Never click any final submission button (Submit, Submit Application, Apply Now, Send Application, Confirm Submission, Complete Application, or the final Review Next button).\n"
@@ -569,9 +592,23 @@ class Tier2BrowserUseRunner:
             drafted_answers=drafted_answers,
             page_url=page_url,
         )
-        return await self._run_agent(
+        result = await self._run_agent(
             cdp_url, task_prompt, max_steps=15 if tier < 3 else 25, tier=tier
         )
+        if result.actions_taken <= 1:
+            # Answered in text without touching the page: try once more, firmly.
+            logger.info("Tier %s agent finished without acting; retrying once", tier)
+            result = await self._run_agent(
+                cdp_url,
+                task_prompt + "\nYour previous attempt only wrote text and changed nothing. "
+                "Text answers are ignored: run js(...) / click on the page now.",
+                max_steps=15 if tier < 3 else 25,
+                tier=tier,
+            )
+            if result.actions_taken <= 1:
+                result.completed = False
+                result.summary = "Agent finished without acting on the page"
+        return result
 
     def build_navigation_prompt(self, page_url: str | None = None) -> str:
         """Prompt for getting from a job posting to the first page of its form."""
@@ -621,8 +658,13 @@ class Tier2BrowserUseRunner:
         tier: int = 2,
     ) -> Tier2Result:
         big = tier >= 3
+        model = (
+            await self.long_context_model(self.settings.ollama_reasoning_model)
+            if big
+            else self.settings.ollama_agent_model
+        )
         llm = ChatOpenAI(
-            model=self.settings.ollama_reasoning_model if big else self.settings.ollama_agent_model,
+            model=model,
             base_url=f"{self.settings.ollama_base_url}/v1",
             api_key="ollama",
             temperature=0.0,
@@ -640,7 +682,10 @@ class Tier2BrowserUseRunner:
             llm=llm,
             browser=browser,
             controller=controller,
-            use_vision=big and await self.model_has_vision(self.settings.ollama_reasoning_model),
+            # browser-use 1.0: screenshots are on unless use_vision=False.
+            **({} if big and await self.model_has_vision(self.settings.ollama_reasoning_model)
+               else {"use_vision": False}),
+            max_context_chars=self.settings.agent_max_context_chars if big else None,
             judge=False,
         )
 

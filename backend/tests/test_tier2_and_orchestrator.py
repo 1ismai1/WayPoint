@@ -532,7 +532,7 @@ async def test_dom_submit_guard_removed_after_run_and_allows_human_submit(
             return SimpleNamespace(
                 status="completed",
                 error=None,
-                steps=1,
+                steps=3,
                 final_result=lambda: "Done",
             )
 
@@ -891,7 +891,7 @@ async def test_tier2_cleanup_does_not_crash_when_attachment_fails_after_connect_
             return SimpleNamespace(
                 status="completed",
                 error=None,
-                steps=1,
+                steps=3,
                 final_result=lambda: "Done",
             )
 
