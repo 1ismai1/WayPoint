@@ -42,6 +42,7 @@ const ACTIVE_QUEUE_STATUSES = new Set([
   "NEEDS_HUMAN_AUTH",
   "FILLING",
   "AWAITING_SUBMIT",
+  "SKIPPED",
 ]);
 
 function formatAtsBadge(atsType: string | null): string {
@@ -249,6 +250,11 @@ export function ReviewQueueView({
                       {j.status === "NEEDS_HUMAN_AUTH" && (
                         <span className="px-1.5 py-0.5 rounded-[4px] bg-amber-100 border border-amber-300 font-mono text-xs text-amber-900">
                           OTP
+                        </span>
+                      )}
+                      {j.status === "SKIPPED" && (
+                        <span className="px-1.5 py-0.5 rounded-[4px] bg-amber-100 border border-amber-300 font-mono text-xs text-amber-900">
+                          APPLY YOURSELF
                         </span>
                       )}
                       {j.status === "AWAITING_SUBMIT" && (

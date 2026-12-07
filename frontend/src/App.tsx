@@ -33,6 +33,8 @@ const ACTIVE_STAGED_STATUSES = new Set<JobStatus>([
   "NEEDS_HUMAN_AUTH",
   "FILLING",
   "AWAITING_SUBMIT",
+  // Skipped = WayPoint couldn't auto-fill; stays in the queue so you can apply yourself.
+  "SKIPPED",
 ]);
 
 function cloneDemoJobs(): Job[] {

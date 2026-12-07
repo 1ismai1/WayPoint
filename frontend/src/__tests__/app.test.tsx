@@ -89,7 +89,7 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     expect(screen.getByText(/APPLICATION PIPELINE/i)).toBeInTheDocument();
     expect(screen.getByText("Scouted")).toBeInTheDocument();
     expect(screen.getByText("Ready for Review")).toBeInTheDocument();
-    expect(screen.getByText("Auth Needed")).toBeInTheDocument();
+    expect(screen.getByText("Needs You")).toBeInTheDocument();
     expect(screen.getByText("Submitted")).toBeInTheDocument();
     expect(screen.getByText("Interview")).toBeInTheDocument();
 

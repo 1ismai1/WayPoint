@@ -19,7 +19,7 @@ const KANBAN_COLUMNS: Array<{
     title: "Ready for Review",
     statuses: ["READY_FOR_REVIEW", "FILLING", "AWAITING_SUBMIT"],
   },
-  { key: "NEEDS_HUMAN_AUTH", title: "Auth Needed", statuses: ["NEEDS_HUMAN_AUTH"] },
+  { key: "NEEDS_HUMAN_AUTH", title: "Needs You", statuses: ["NEEDS_HUMAN_AUTH", "SKIPPED"] },
   { key: "SUBMITTED", title: "Submitted", statuses: ["SUBMITTED"] },
   { key: "INTERVIEW", title: "Interview", statuses: ["INTERVIEW"] },
 ];
