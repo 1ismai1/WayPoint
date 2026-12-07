@@ -114,6 +114,7 @@ class AutoApplyOrchestrator:
         self.browser_manager = browser_manager
         self.tier1_filler = tier1_filler
         self.tier2_runner = tier2_runner
+        self._active_job_ids: set[int] = set()
         self.profile_store = profile_store
         self.memory_store = memory_store
         self.credential_store = credential_store or getattr(
@@ -267,12 +268,20 @@ class AutoApplyOrchestrator:
         self, job_id: int, db_session_factory: sessionmaker
     ) -> JobStatus:
         """Execute Tier 1 -> optional Tier 2 auto-apply pipeline for a READY_FOR_REVIEW job."""
-        if not await self._swap_job_board_for_apply_url(job_id, db_session_factory):
-            return JobStatus.SKIPPED
-        self._transition_job(
-            db_session_factory, job_id, JobStatus.FILLING, JobStatus.READY_FOR_REVIEW
-        )
-        return await self._execute_filling_pipeline(job_id, db_session_factory)
+        self._active_job_ids.add(job_id)
+        try:
+            if not await self._swap_job_board_for_apply_url(job_id, db_session_factory):
+                return JobStatus.SKIPPED
+            self._transition_job(
+                db_session_factory, job_id, JobStatus.FILLING, JobStatus.READY_FOR_REVIEW
+            )
+            return await self._execute_filling_pipeline(job_id, db_session_factory)
+        finally:
+            self._active_job_ids.discard(job_id)
+
+    def is_running(self, job_id: int) -> bool:
+        """True while a fill for this job is actually in progress in this process."""
+        return job_id in self._active_job_ids
 
     async def _swap_job_board_for_apply_url(
         self, job_id: int, db_session_factory: sessionmaker
@@ -337,10 +346,16 @@ class AutoApplyOrchestrator:
         self, job_id: int, db_session_factory: sessionmaker
     ) -> JobStatus:
         """Resume a job paused in NEEDS_HUMAN_AUTH after human sign-in / OTP / CAPTCHA."""
-        self._transition_job(
-            db_session_factory, job_id, JobStatus.FILLING, JobStatus.NEEDS_HUMAN_AUTH
-        )
-        return await self._execute_filling_pipeline(job_id, db_session_factory, resume=True)
+        self._active_job_ids.add(job_id)
+        try:
+            self._transition_job(
+                db_session_factory, job_id, JobStatus.FILLING, JobStatus.NEEDS_HUMAN_AUTH
+            )
+            return await self._execute_filling_pipeline(
+                job_id, db_session_factory, resume=True
+            )
+        finally:
+            self._active_job_ids.discard(job_id)
 
     async def _execute_filling_pipeline(
         self, job_id: int, db_session_factory: sessionmaker, resume: bool = False

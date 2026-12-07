@@ -7,6 +7,7 @@ interface LiveCdpStageProps {
   stageStep: 1 | 2 | 3;
   simRunning: boolean;
   authPreview: boolean;
+  runError?: string;
   events: AutoApplyEvent[];
   onSetStageStep: (step: 1 | 2 | 3) => void;
   onRunAutoFill: () => void;
@@ -47,6 +48,7 @@ export function LiveCdpStage({
   stageStep,
   simRunning,
   authPreview,
+  runError = "",
   events,
   onSetStageStep,
   onRunAutoFill,
@@ -162,6 +164,19 @@ export function LiveCdpStage({
             </button>
           </div>
         </div>
+        {runError && !simRunning && (
+          <div className="m-3.5 mb-0 p-3 rounded-[6px] border border-red-300 bg-red-50 text-red-900 text-xs space-y-2">
+            <div className="font-mono font-semibold">COULDN'T START</div>
+            <p className="leading-relaxed">{runError}</p>
+            <button
+              type="button"
+              onClick={onRunAutoFill}
+              className="px-3 py-1.5 rounded-[5px] bg-[#3C1642] text-[#1DD3B0] font-mono cursor-pointer hover:bg-[#086375] hover:text-white transition"
+            >
+              TRY AGAIN
+            </button>
+          </div>
+        )}
         {isAuth ? (
           <div className="p-3.5">
             <div className="p-3 rounded-[6px] border border-amber-300 bg-amber-50 text-amber-950 space-y-2">

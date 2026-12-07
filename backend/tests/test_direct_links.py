@@ -268,3 +268,53 @@ def test_grade_endpoint_scores_requested_count_in_background(tmp_path, monkeypat
             time.sleep(0.05)
         assert limits == [10]
         assert status["last_grade_result"]["promoted"] == 2
+
+
+# ---- Run button works from any sensible state -------------------------------
+
+
+def test_run_starts_from_scouted_and_stale_filling_but_not_submitted(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+    from tests.test_daemon_and_api import _build_test_deps
+
+    deps = _build_test_deps(tmp_path, monkeypatch)
+    factory = deps["session_factory"]
+    ids = {}
+    with factory() as s:
+        for name, status in (("scouted", "SCOUTED"), ("stale", "FILLING"), ("done", "SUBMITTED")):
+            job = Job(url=f"https://boards.greenhouse.io/a/jobs/{name}", title="Firmware Intern",
+                      company="Acme", status=status)
+            s.add(job)
+            s.flush()
+            ids[name] = job.id
+        s.commit()
+
+    orch = deps["orchestrator"]
+    seen: list[str] = []
+
+    async def fake_run(job_id, session_factory):
+        with session_factory() as s:
+            seen.append(s.get(Job, job_id).status)
+        return JobStatus.AWAITING_SUBMIT
+
+    monkeypatch.setattr(orch, "run_job", fake_run)
+    app = create_app(
+        settings=deps["settings"], db_session_factory=factory, gatekeeper=deps["gatekeeper"],
+        orchestrator=orch, career_ops_bridge=deps["career_ops_bridge"],
+        profile_store=deps["profile_store"], memory_store=deps["memory_store"],
+        credential_store=deps["credential_store"], start_scheduler=False,
+    )
+    with TestClient(app) as client:
+        assert client.post(f"/api/auto-apply/{ids['scouted']}").status_code == 200
+        assert client.post(f"/api/auto-apply/{ids['stale']}").status_code == 200
+        resp = client.post(f"/api/auto-apply/{ids['done']}")
+        assert resp.status_code == 409 and "submitted" in resp.json()["detail"]
+        orch._active_job_ids.add(ids["stale"])
+        with factory() as s:
+            s.get(Job, ids["stale"]).status = "FILLING"
+            s.commit()
+        busy = client.post(f"/api/auto-apply/{ids['stale']}")
+        assert busy.status_code == 409 and "already running" in busy.json()["detail"]
+    assert seen == ["READY_FOR_REVIEW", "READY_FOR_REVIEW"]

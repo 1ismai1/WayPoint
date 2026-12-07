@@ -58,6 +58,7 @@ export function App() {
   const [daemonStatus, setDaemonStatus] = useState<DaemonStatus>(INITIAL_DEMO_DAEMON_STATUS);
 
   const [composerNotice, setComposerNotice] = useState("");
+  const [runError, setRunError] = useState("");
   const [stagingBusy, setStagingBusy] = useState(false);
   const [pdfGeneratedMap, setPdfGeneratedMap] = useState<Record<number, boolean>>({});
   const [stageStep, setStageStep] = useState<1 | 2 | 3>(1);
@@ -325,6 +326,7 @@ export function App() {
     }
 
     setSimRunning(true);
+    setRunError("");
     setAuthPreview(false);
     setStageStep(1);
     setVramGb("5.8");
@@ -337,7 +339,9 @@ export function App() {
         setStageStep(3);
       }
     } catch (err) {
-      setComposerNotice(err instanceof Error ? err.message : "Auto-apply error");
+      setRunError(err instanceof Error ? err.message : "Auto-apply error");
+      // The job may have moved (e.g. skipped): show where it stands now.
+      apiClient.fetchJobs().then(setJobs).catch(() => undefined);
     } finally {
       setSimRunning(false);
       setVramGb("0.0");
@@ -837,9 +841,11 @@ export function App() {
                   stageStep={stageStep}
                   simRunning={simRunning}
                   authPreview={authPreview}
+                  runError={runError}
                   events={events}
                   onSelectJob={(id) => {
                     setSelectedJobId(id);
+                    setRunError("");
                     setAuthPreview(false);
                     setStageStep(1);
                   }}

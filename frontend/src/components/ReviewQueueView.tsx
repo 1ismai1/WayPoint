@@ -17,6 +17,7 @@ interface ReviewQueueViewProps {
   stageStep: 1 | 2 | 3;
   simRunning: boolean;
   authPreview: boolean;
+  runError?: string;
   events: AutoApplyEvent[];
   onSelectJob: (jobId: number) => void;
   onStageUrl: (url: string) => Promise<void>;
@@ -62,6 +63,7 @@ export function ReviewQueueView({
   stageStep,
   simRunning,
   authPreview,
+  runError = "",
   events,
   onSelectJob,
   onStageUrl,
@@ -452,6 +454,7 @@ export function ReviewQueueView({
                 stageStep={stageStep}
                 simRunning={simRunning}
                 authPreview={authPreview}
+                runError={runError}
                 events={events}
                 onSetStageStep={onSetStageStep}
                 onRunAutoFill={onRunAutoFill}

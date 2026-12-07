@@ -32,6 +32,16 @@ _MANUAL_SUBMIT_FROM = {
 }
 
 
+# Statuses the Run button may start a fresh fill from.
+_RUN_FROM = {
+    JobStatus.SCOUTED.value,
+    JobStatus.NEEDS_HUMAN_AUTH.value,
+    JobStatus.AWAITING_SUBMIT.value,
+    JobStatus.SKIPPED.value,
+    JobStatus.REJECTED.value,
+}
+
+
 class ScreeningAnswersRequest(BaseModel):
     answers: list[dict[str, Any]]
 
@@ -89,6 +99,24 @@ async def start_auto_apply(request: Request, job_id: int) -> dict:
         job = session.get(Job, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+        # Pressing Run is the human's explicit go-ahead: start from wherever the
+        # job is (not staged yet, paused, skipped, filled before, rejected).
+        if job.status == JobStatus.FILLING.value:
+            if orchestrator.is_running(job_id):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Auto-fill is already running for this job. Wait for it to finish.",
+                )
+            job.status = JobStatus.READY_FOR_REVIEW.value  # stale: a previous run died
+        elif job.status in _RUN_FROM:
+            job.status = JobStatus.READY_FOR_REVIEW.value
+        elif job.status != JobStatus.READY_FOR_REVIEW.value:
+            raise HTTPException(
+                status_code=409,
+                detail=f"This job is marked {job.status.replace('_', ' ').lower()}, "
+                "so there is nothing to fill.",
+            )
+        session.commit()
 
     try:
         await orchestrator.run_job(job_id, db_session_factory)
