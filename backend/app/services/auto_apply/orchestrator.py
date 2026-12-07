@@ -29,6 +29,7 @@ from app.services.auto_apply.tier2_browser_use import (
 )
 from app.services.credential_store import CredentialStore
 from app.services.direct_link_finder import (
+    is_job_board_skip_reason,
     DirectLinkFinder,
     default_portal_paths,
     load_portal_boards,
@@ -307,6 +308,9 @@ class AutoApplyOrchestrator:
                 )
             job_url, company, title = job.url, job.company, job.title
             location = job.location
+            if not is_job_board_url(job_url) and is_job_board_skip_reason(job.dealbreaker_reason):
+                job.dealbreaker_reason = None  # stale: the job already has the employer's link
+                session.commit()
         if not is_job_board_url(job_url):
             return True
 
@@ -322,6 +326,8 @@ class AutoApplyOrchestrator:
                 if taken is None:
                     job.listing_url = job.listing_url or job_url
                     job.url = apply_url
+                if is_job_board_skip_reason(job.dealbreaker_reason):
+                    job.dealbreaker_reason = None
                 job.ats_type = detect_ats(apply_url)
                 session.commit()
                 if taken is not None:
@@ -464,7 +470,12 @@ class AutoApplyOrchestrator:
                                     f"Agent ended on {nav.final_url}"
                                     if moved
                                     else "Agent did not get past the posting page"
-                                ) + (f": {nav.summary[:160]}" if getattr(nav, "summary", "") else ""),
+                                ) + (
+                                    f": {nav.summary[:160]}"
+                                    if str(getattr(nav, "summary", "") or "").strip().lower()
+                                    not in ("", "null", "none")
+                                    else ""
+                                ),
                                 secrets=secrets,
                                 data={"final_url": getattr(nav, "final_url", None)},
                             )

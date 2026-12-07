@@ -385,3 +385,23 @@ async def test_eightfold_one_time_code_fields_are_not_an_otp_gate(
         assert not any(f["field_type"] == "radio" and "sponsorship" in f["label"] for f in result.remaining_fields)
     finally:
         await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_signin_chooser_takes_email_route_and_declines_cookies(
+    tmp_path, base_url, stores, resume, profile
+):
+    """Workday 'Sign in with Apple / Google / email' + cookie banner (ASML)."""
+    _, creds = stores
+    creds.set_credentials("everything", "candidate@example.com", "pw-not-printed")
+    manager, port, result = await _run_fill(
+        tmp_path, stores, resume, profile, f"{base_url}/workday_like_signin_chooser.html"
+    )
+    try:
+        assert result.auth_pause_reason is None
+        assert result.page_url and "generic_apply_step2.html" in result.page_url
+        assert any("Sign in with email".lower() in n.lower() for n in result.notes)
+        assert any("decline" in n.lower() for n in result.notes)
+        assert not any("apple" in n.lower() and "never" not in n.lower() for n in result.notes)
+    finally:
+        await manager.close()

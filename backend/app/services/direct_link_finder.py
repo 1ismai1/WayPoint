@@ -100,6 +100,15 @@ def title_score(wanted: str, candidate: str, company: str = "") -> float:
 
 MATCH_THRESHOLD = 0.75
 
+_SKIP_REASON_RE = re.compile(
+    r"job-board listing|company's own site|linkedin easy apply|no company application link", re.I
+)
+
+
+def is_job_board_skip_reason(reason: str | None) -> bool:
+    """True for the 'couldn't find the employer's posting' note, stale once a link is found."""
+    return bool(reason) and bool(_SKIP_REASON_RE.search(reason or ""))
+
 
 def _site_query(title: str, company: str = "") -> str:
     """Short keyword search for a careers site: the title's core words (+ intern/co-op)."""

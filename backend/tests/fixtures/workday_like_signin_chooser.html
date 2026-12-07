@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html><head><title>Sign In</title></head>
+<body>
+  <div id="cookie-note" style="position:fixed;top:0;left:0;right:0;background:#fff">
+    This website uses cookies for a variety of purposes.
+    <button onclick="window.__cookie='declined'; this.parentElement.remove()">Decline</button>
+    <button onclick="window.__cookie='accepted'; this.parentElement.remove()">Accept Cookies</button>
+  </div>
+  <div style="margin-top:80px">
+    <h2>Sign In</h2>
+    <div id="choose">
+      <button onclick="window.__thirdParty='apple'">Sign in with Apple</button>
+      <button onclick="window.__thirdParty='google'">Sign in with Google</button>
+      <p>OR</p>
+      <button onclick="document.getElementById('choose').remove(); document.getElementById('login').style.display='block'">Sign in with email</button>
+    </div>
+    <form id="login" style="display:none" onsubmit="event.preventDefault(); window.location.href = 'generic_apply_step1.html';">
+      <label for="u">Email Address</label><input id="u" name="email" type="email">
+      <label for="p">Password</label><input id="p" name="password" type="password">
+      <button type="submit">Sign In</button>
+      <a href="#">Create Account</a>
+    </form>
+  </div>
+</body></html>

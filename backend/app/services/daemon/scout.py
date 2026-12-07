@@ -21,6 +21,7 @@ from app.db.models import DaemonState, Job, JobStatus
 from app.services.ats_detector import detect_ats
 from app.services.career_ops_bridge import CareerOpsBridge
 from app.services.direct_link_finder import (
+    is_job_board_skip_reason,
     DirectLinkFinder,
     default_portal_paths,
     load_portal_boards,
@@ -433,6 +434,8 @@ class ScoutService:
                 job.listing_url = listing
                 job.url = direct
                 job.ats_type = detect_ats(direct)
+                if is_job_board_skip_reason(job.dealbreaker_reason):
+                    job.dealbreaker_reason = None
             session.commit()
         logger.info(
             "Direct links: %s found of %s checked (%s)",

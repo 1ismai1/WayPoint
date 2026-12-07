@@ -603,6 +603,64 @@ _FIND_GUEST_OPTION_JS = """
 }
 """
 
+# Sign-in pages that first ask "how": Apple / Google / email (Workday). Only the
+# email route is ever taken, never a third-party (Apple, Google...) login.
+_FIND_EMAIL_SIGNIN_OPTION_JS = """
+() => {
+  const isVisible = (el) => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  document.querySelectorAll('[data-wp-email-signin]').forEach((n) => n.removeAttribute('data-wp-email-signin'));
+  const re = /^((sign|log) ?in|login|continue|sign up|create (an )?account) (with|using|via) (your )?(email|e-mail)( address)?$|^(use|continue with) (your )?(email|e-mail)( address)?$/;
+  for (const el of document.querySelectorAll('a, button, [role="button"], input[type="button"]')) {
+    if (!isVisible(el)) continue;
+    const label = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+    if (label.length <= 50 && re.test(label)) {
+      el.setAttribute('data-wp-email-signin', '1');
+      return label;
+    }
+  }
+  return null;
+}
+"""
+
+# Cookie banners: prefer Decline / Reject (fewest cookies), else Accept. A
+# button counts when a nearby container talks about cookies.
+_DISMISS_COOKIE_JS = """
+() => {
+  const isVisible = (el) => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const inBanner = (el) => {
+    for (let n = el.parentElement, i = 0; n && n !== document.body && i < 6; n = n.parentElement, i++) {
+      const hint = [n.id || '', typeof n.className === 'string' ? n.className : '', n.getAttribute('aria-label') || ''].join(' ');
+      if (/(cookie|consent|onetrust|gdpr|truste)/i.test(hint)) return true;
+      const text = (n.innerText || '');
+      if (text.length < 1500 && /cookie/i.test(text)) return true;
+    }
+    return false;
+  };
+  const rank = [/^(decline|reject|reject all|decline all|necessary only|only necessary|accept (only )?(necessary|essential)( cookies)?|refuse)/, /^(accept|accept all|allow|allow all|i accept|agree|ok|got it)( cookies)?$/];
+  const buttons = Array.from(document.querySelectorAll('button, a, [role="button"]')).filter(isVisible);
+  for (const re of rank) {
+    for (const el of buttons) {
+      const label = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+      if (label && label.length <= 40 && re.test(label) && inBanner(el)) {
+        el.click();
+        return label;
+      }
+    }
+  }
+  return null;
+}
+"""
+
 _NEEDS_EMAIL_VERIFY_JS = """
 () => /(verify your email|verification (email|link)|check your (email|inbox)|confirm your email|activation (email|link)|activate your account|sent (you )?an? (email|link)|we('ve| have) sent)/i
   .test(document.body ? document.body.innerText : '')
@@ -992,6 +1050,8 @@ class Tier1PlaywrightFiller:
         inbox_attempts = 0
         captcha_noted = False
         guest_clicked = False
+        email_signin_clicked = False
+        cookie_dismissed = False
 
         for _ in range(GENERIC_MAX_STEPS):
             gate = await detect_otp_or_captcha(page)
@@ -1021,12 +1081,32 @@ class Tier1PlaywrightFiller:
                 return page, filled_total, remaining, reached_review, gate
             root = await self._resolve_target_root(page, ats_type)
 
+            if not cookie_dismissed:
+                try:
+                    cookie = await root.evaluate(_DISMISS_COOKIE_JS)
+                except PlaywrightError:
+                    cookie = None
+                if cookie:
+                    cookie_dismissed = True
+                    self._note(f"cookie banner: clicked {cookie!r}")
+                    await page.wait_for_timeout(500)
+
             guest = await root.evaluate(_FIND_GUEST_OPTION_JS)
             if guest and not guest_clicked:
                 guest_clicked = True
                 self._note(f"clicking {guest!r} (no account needed)")
                 page = await self._click_and_settle(
                     context, page, root, '[data-wp-guest="1"]', ats_type
+                )
+                continue
+
+            email_option = await root.evaluate(_FIND_EMAIL_SIGNIN_OPTION_JS)
+            if email_option and not email_signin_clicked:
+                # "Sign in with Apple / Google / email": take the email route.
+                email_signin_clicked = True
+                self._note(f"clicking {email_option!r} (never Apple/Google)")
+                page = await self._click_and_settle(
+                    context, page, root, '[data-wp-email-signin="1"]', ats_type
                 )
                 continue
 

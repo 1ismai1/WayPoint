@@ -150,6 +150,17 @@ def _reject_low_user_grades(session: Session) -> None:
     session.commit()
 
 
+def _clear_stale_job_board_reasons(session: Session) -> None:
+    """'No company link (LinkedIn Easy Apply)' notes on jobs that now point at the employer."""
+    from app.services.direct_link_finder import is_job_board_skip_reason
+    from app.services.jd_fetcher import is_job_board_url
+
+    for job in session.scalars(select(Job).where(Job.dealbreaker_reason.is_not(None))).all():
+        if is_job_board_skip_reason(job.dealbreaker_reason) and not is_job_board_url(job.url):
+            job.dealbreaker_reason = None
+    session.commit()
+
+
 def create_app(
     *,
     settings: Settings | None = None,
@@ -285,6 +296,7 @@ def create_app(
             _repair_rubric_scale_rejections(session, resolved_settings.fit_score_threshold)
             _reject_stale_scored_jobs(session)
             _reject_low_user_grades(session)
+            _clear_stale_job_board_reasons(session)
 
         if start_scheduler and not scheduler.running:
             scheduler.start()
