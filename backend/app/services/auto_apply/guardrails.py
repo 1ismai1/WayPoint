@@ -69,6 +69,52 @@ def is_submit_control(
     return False
 
 
+# Buttons that OPEN an application (on a job-description page), as opposed to
+# sending one. "Apply now" is in both camps, so it is only treated as an entry
+# control when the page has no form fields and isn't a review step.
+_ENTRY_APPLY_LABEL_RE = re.compile(
+    r"^(?:apply|apply now|apply online|apply here|apply today|apply for (?:this|the) "
+    r"(?:job|position|role|opportunity)|apply to (?:this|the) (?:job|position|role)|"
+    r"apply for job|start (?:your |my )?application|begin (?:your )?application|"
+    r"apply with (?:your )?(?:resume|cv)|i'?m interested|apply manually)$"
+)
+
+# Wizard buttons that move forward without sending anything.
+FORWARD_WIZARD_LABELS = frozenset(
+    {
+        "next",
+        "next step",
+        "continue",
+        "save and continue",
+        "save & continue",
+        "save and next",
+        "save & next",
+        "proceed",
+        "continue to next step",
+    }
+)
+
+
+def is_entry_apply_control(
+    label: str,
+    page_has_form_fields: bool,
+    step_name: str | None = None,
+) -> bool:
+    """True for an Apply/Start-application button that only opens the form.
+
+    Safe to click only on a page with no application fields (a job description)
+    and never on a review/summary step, where the same words could submit.
+    """
+    if page_has_form_fields:
+        return False
+    norm_step = " ".join((step_name or "").strip().lower().split())
+    if any(token in norm_step for token in _REVIEW_STEP_TOKENS):
+        return False
+    norm_label = " ".join((label or "").strip().lower().replace("\u2019", "'").split())
+    norm_label = norm_label.rstrip(" >\u203a\u2192")
+    return bool(_ENTRY_APPLY_LABEL_RE.match(norm_label))
+
+
 _DETECT_AUTH_GATE_JS = """
 () => {
   const isVisible = (el) => {

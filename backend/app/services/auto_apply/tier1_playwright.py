@@ -11,7 +11,12 @@ from pydantic import BaseModel, Field
 
 from app.db.models import LearnedAnswer
 from app.services.ats_detector import ATSType
-from app.services.auto_apply.guardrails import detect_otp_or_captcha, is_submit_control
+from app.services.auto_apply.guardrails import (
+    FORWARD_WIZARD_LABELS,
+    detect_otp_or_captcha,
+    is_entry_apply_control,
+    is_submit_control,
+)
 from app.services.credential_store import CredentialStore
 from app.services.memory_store import MemoryStore
 from app.services.profile_store import CandidateProfile
@@ -335,6 +340,101 @@ def _match_select_option(options: list[dict[str, str]], target: str) -> str | No
     return None
 
 
+
+# Snapshot of a generic (non-Workday) page: how many real application fields it
+# has, whether it looks like a review step, and the clickable controls that
+# could open the form (Apply...) or move the wizard forward (Next/Continue).
+_PAGE_STATE_JS = """
+() => {
+  const isVisible = (el) => {
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (el.offsetParent === null && style.position !== 'fixed') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const norm = (v) => (v || '').replace(/\\s+/g, ' ').trim();
+  const chrome = 'header, nav, footer, [role="search"], [role="navigation"], [role="banner"], [role="contentinfo"]';
+  const cookieRe = /(cookie|consent|onetrust|gdpr|truste|privacy-banner)/i;
+  const inCookieBanner = (el, includeSelf) => {
+    for (let n = includeSelf ? el : el.parentElement; n && n !== document.body; n = n.parentElement) {
+      const hint = [n.id || '', typeof n.className === 'string' ? n.className : '', n.getAttribute('aria-label') || ''].join(' ');
+      if (cookieRe.test(hint)) return true;
+    }
+    return false;
+  };
+
+  document.querySelectorAll('[data-wp-cand]').forEach((n) => n.removeAttribute('data-wp-cand'));
+
+  let fieldCount = 0;
+  let hasFile = false;
+  let hasTextarea = false;
+  for (const el of document.querySelectorAll('input, select, textarea')) {
+    if (el.disabled) continue;
+    const tag = el.tagName.toLowerCase();
+    const type = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : tag;
+    if (['hidden', 'submit', 'button', 'reset', 'image', 'search', 'password'].includes(type)) continue;
+    if (type === 'file') {
+      if (el.closest('form') || isVisible(el)) { hasFile = true; fieldCount += 1; }
+      continue;
+    }
+    if (!isVisible(el)) continue;
+    if (el.closest(chrome) || inCookieBanner(el, false)) continue;
+    const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label') || ''].join(' ').toLowerCase();
+    if (/(search|keyword|query|filter|newsletter|subscribe)/.test(hint)) continue;
+    if (tag === 'textarea') hasTextarea = true;
+    fieldCount += 1;
+  }
+
+  const headingText = Array.from(document.querySelectorAll(
+    'h1, h2, h3, legend, [role="heading"], [aria-current="step"], [data-automation-id="stepTitle"]'
+  )).filter(isVisible).map((n) => norm(n.textContent)).join(' | ').toLowerCase();
+  const review = /(review (your|my|and|&) ?(application|submit)?|^review$|\\| review|review \\||application summary|confirm (your )?submission|review & submit|review and submit)/.test(headingText);
+
+  const controls = [];
+  let idx = 0;
+  for (const el of document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')) {
+    if (!isVisible(el)) continue;
+    const label = norm(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+    if (!label || label.length > 60) continue;
+    const low = label.toLowerCase();
+    const href = (el.getAttribute('href') || '').toLowerCase();
+    if (href.startsWith('mailto:') || href.startsWith('tel:')) continue;
+    let kind = null;
+    if (/(apply|application|interested)/.test(low)) kind = 'entry';
+    else if (/^(next|continue|proceed|save (and|&) (continue|next)|next step|continue to next step)\\b/.test(low)) kind = 'forward';
+    else if (/^(accept|allow|i accept|agree)/.test(low) && inCookieBanner(el, true)) kind = 'cookie';
+    if (!kind) continue;
+    const token = String(idx++);
+    el.setAttribute('data-wp-cand', token);
+    controls.push({
+      token,
+      kind,
+      label,
+      control_type: (el.getAttribute('type') || el.tagName || '').toLowerCase(),
+      automation_id: el.getAttribute('data-automation-id') || null,
+      external_oauth: /(linkedin|indeed|glassdoor|facebook|google)\\./.test(href),
+    });
+  }
+  return { fieldCount, hasFile, hasTextarea, review, headingText: headingText.slice(0, 300), controls };
+}
+"""
+
+# Cheap fingerprint used to notice an SPA re-render after a click.
+_PAGE_SIGNATURE_JS = """
+() => {
+  const parts = [location.href];
+  document.querySelectorAll('h1, h2, h3, legend').forEach((n) => parts.push((n.textContent || '').trim().slice(0, 60)));
+  document.querySelectorAll('input, select, textarea').forEach((n) => parts.push(n.name || n.id || n.type || ''));
+  return parts.join('|').slice(0, 4000);
+}
+"""
+
+GENERIC_MAX_STEPS = 12
+ENTRY_MAX_HOPS = 3
+
+
 class Tier1PlaywrightFiller:
     """Deterministic sub-3s Playwright fast-filler for known ATS forms."""
 
@@ -360,15 +460,25 @@ class Tier1PlaywrightFiller:
         return page
 
     async def _handle_sign_in(
-        self, root: Page | Frame, page: Page, tenant_host: str
+        self,
+        root: Page | Frame,
+        page: Page,
+        tenant_host: str,
+        pause_without_creds: bool = False,
     ) -> str | None:
+        """Sign in with saved credentials when a login form is showing.
+
+        pause_without_creds: on generic sites, a login wall with no saved (or
+        working) login pauses for the human ("sign_in") instead of being
+        treated as an application form.
+        """
         info = await root.evaluate(_DETECT_SIGNIN_FORM_JS)
         if not isinstance(info, dict) or not info.get("found"):
             return None
 
         creds = self.credential_store.get_credentials(tenant_host)
         if creds is None:
-            return None
+            return "sign_in" if pause_without_creds else None
 
         email, password = creds
         if info.get("hasEmail"):
@@ -382,8 +492,189 @@ class Tier1PlaywrightFiller:
         ):
             await root.locator('[data-wp-signin-btn="1"]').click()
             await page.wait_for_timeout(150)
+            if pause_without_creds:
+                # Give the login a moment to land, then check it actually worked.
+                try:
+                    await page.wait_for_load_state("domcontentloaded", timeout=10000)
+                except PlaywrightError:
+                    pass
+                await page.wait_for_timeout(1500)
 
-        return await detect_otp_or_captcha(page)
+        gate = await detect_otp_or_captcha(page)
+        if gate is not None:
+            return gate
+        if pause_without_creds:
+            try:
+                still = await root.evaluate(_DETECT_SIGNIN_FORM_JS)
+            except PlaywrightError:
+                still = None
+            if isinstance(still, dict) and still.get("found"):
+                return "sign_in"
+        return None
+
+    async def _click_and_settle(
+        self,
+        context: Any,
+        page: Page,
+        root: Page | Frame,
+        selector: str,
+        ats_type: ATSType = "generic",
+    ) -> Page:
+        """Click a control and wait for whatever it opens: a new tab, a new URL,
+        or an in-place re-render. Returns the page to keep working in."""
+        before_pages = list(context.pages)
+        try:
+            before_sig = await root.evaluate(_PAGE_SIGNATURE_JS)
+        except PlaywrightError:
+            before_sig = ""
+        locator = root.locator(selector).first
+        try:
+            await locator.click(timeout=5000)
+        except PlaywrightError:
+            # Overlays (cookie bars, sticky headers) can intercept the pointer.
+            try:
+                await locator.evaluate("(el) => el.click()")
+            except PlaywrightError:
+                return page
+
+        target = page
+        for _ in range(80):  # ~8s
+            try:
+                await page.wait_for_timeout(100)
+            except PlaywrightError:
+                pass
+            fresh = [
+                pg for pg in context.pages
+                if pg not in before_pages and not pg.is_closed()
+            ]
+            if fresh:
+                target = fresh[-1]
+                break
+            if page.is_closed():
+                break
+            try:
+                cur_root = await self._resolve_target_root(page, ats_type)
+                if await cur_root.evaluate(_PAGE_SIGNATURE_JS) != before_sig:
+                    break
+            except PlaywrightError:
+                continue  # mid-navigation
+        try:
+            await target.wait_for_load_state("domcontentloaded", timeout=10000)
+            await target.wait_for_timeout(800)  # let SPA forms render
+        except PlaywrightError:
+            pass
+        try:
+            await target.bring_to_front()
+        except PlaywrightError:
+            pass
+        return target
+
+    async def _fill_generic_flow(
+        self,
+        context: Any,
+        page: Page,
+        ats_type: ATSType,
+        resume_path: Path,
+        profile: CandidateProfile,
+        tenant_host: str,
+    ) -> tuple[Page, int, list[dict[str, Any]], bool, str | None]:
+        """Non-Workday sites: click Apply until a form shows, sign in if asked,
+        fill each page and click Next/Continue. Never clicks a final Submit."""
+        filled_total = 0
+        remaining: list[dict[str, Any]] = []
+        reached_review = False
+        entry_hops = 0
+        advanced = False
+
+        for _ in range(GENERIC_MAX_STEPS):
+            gate = await detect_otp_or_captcha(page)
+            if gate is not None:
+                return page, filled_total, remaining, reached_review, gate
+            root = await self._resolve_target_root(page, ats_type)
+            gate = await self._handle_sign_in(
+                root, page, tenant_host, pause_without_creds=True
+            )
+            if gate is not None:
+                return page, filled_total, remaining, reached_review, gate
+            root = await self._resolve_target_root(page, ats_type)
+
+            state = await root.evaluate(_PAGE_STATE_JS)
+            controls: list[dict[str, Any]] = state.get("controls", [])
+            step_name = "review" if state.get("review") else ""
+            # Any real field counts: "Apply now" next to even one field could be
+            # the final button of a short form, so it is never clicked there.
+            has_form = bool(
+                state.get("fieldCount", 0) >= 1
+                or state.get("hasFile")
+                or state.get("hasTextarea")
+            )
+
+            can_open = not (advanced or filled_total or entry_hops >= ENTRY_MAX_HOPS)
+            if not has_form and can_open and any(
+                c["kind"] == "entry" for c in controls
+            ):
+                # Job description (or a landing page): open the application.
+                cookie = next((c for c in controls if c["kind"] == "cookie"), None)
+                if cookie is not None:
+                    page = await self._click_and_settle(
+                        context, page, root, f'[data-wp-cand="{cookie["token"]}"]', ats_type
+                    )
+                    root = await self._resolve_target_root(page, ats_type)
+                    state = await root.evaluate(_PAGE_STATE_JS)
+                    controls = state.get("controls", [])
+                entry = next(
+                    (
+                        c for c in controls
+                        if c["kind"] == "entry"
+                        and not c.get("external_oauth")
+                        and is_entry_apply_control(
+                            c["label"], page_has_form_fields=False, step_name=step_name
+                        )
+                    ),
+                    None,
+                )
+                if entry is not None:
+                    page = await self._click_and_settle(
+                        context, page, root, f'[data-wp-cand="{entry["token"]}"]', ats_type
+                    )
+                    entry_hops += 1
+                    continue
+                # Nothing we recognise as Apply: fill whatever is on the page.
+
+            step_filled, remaining = await self._fill_visible_fields(
+                root, ats_type, resume_path, profile, tenant_host
+            )
+            filled_total += step_filled
+
+            if step_name:
+                reached_review = True
+                break
+            if remaining:
+                # Required answers missing: Tier 2 / the human finish this page.
+                break
+
+            forward = next(
+                (
+                    c for c in controls
+                    if c["kind"] == "forward"
+                    and c["label"].strip().lower() in FORWARD_WIZARD_LABELS
+                    and not is_submit_control(
+                        c["label"],
+                        automation_id=c.get("automation_id"),
+                        step_name=step_name,
+                        control_type=c.get("control_type"),
+                    )
+                ),
+                None,
+            )
+            if forward is None:
+                break  # last page: only Submit left, which the human clicks
+            page = await self._click_and_settle(
+                context, page, root, f'[data-wp-cand="{forward["token"]}"]', ats_type
+            )
+            advanced = True
+
+        return page, filled_total, remaining, reached_review, None
 
     async def _fill_visible_fields(
         self,
@@ -522,15 +813,26 @@ class Tier1PlaywrightFiller:
                     page = blank if blank is not None else await context.new_page()
                     await page.goto(job_url, wait_until="domcontentloaded")
 
-                auth_pause_reason = await detect_otp_or_captcha(page)
-                if auth_pause_reason is None:
-                    root = await self._resolve_target_root(page, ats_type)
-                    auth_pause_reason = await self._handle_sign_in(
-                        root, page, tenant_host
+                if ats_type != "workday":
+                    (
+                        page,
+                        filled_total,
+                        remaining_fields,
+                        reached_review_step,
+                        auth_pause_reason,
+                    ) = await self._fill_generic_flow(
+                        context, page, ats_type, resume_path, profile, tenant_host
                     )
+                else:
+                    auth_pause_reason = await detect_otp_or_captcha(page)
+                    if auth_pause_reason is None:
+                        root = await self._resolve_target_root(page, ats_type)
+                        auth_pause_reason = await self._handle_sign_in(
+                            root, page, tenant_host
+                        )
 
-                if auth_pause_reason is None:
-                    max_steps = 10 if ats_type == "workday" else 1
+                if ats_type == "workday" and auth_pause_reason is None:
+                    max_steps = 10
                     for _ in range(max_steps):
                         root = await self._resolve_target_root(page, ats_type)
                         step_name = (

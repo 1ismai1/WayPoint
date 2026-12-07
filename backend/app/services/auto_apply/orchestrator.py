@@ -334,7 +334,7 @@ class AutoApplyOrchestrator:
             raw_resume = job.resume_path
             raw_drafted = job.drafted_answers_json
 
-        if job_id in self._apply_url_override:
+        if job_id in self._apply_url_override or raw_ats in (None, "", "generic"):
             raw_ats = detect_ats(job_url)
         ats_type: ATSType = (raw_ats or detect_ats(job_url))  # type: ignore[assignment]
         tenant_host = (urlparse(job_url).hostname or "").lower()
@@ -383,6 +383,63 @@ class AutoApplyOrchestrator:
                     },
                 )
 
+                if (
+                    tier1_result.filled_count == 0
+                    and not tier1_result.remaining_fields
+                    and not tier1_result.reached_review_step
+                    and not tier1_result.auth_pause_reason
+                ):
+                    # Tier 1 found no Apply button it recognised: let the agent
+                    # click through to the form, then fill it deterministically.
+                    navigate = getattr(self.tier2_runner, "navigate_to_form", None)
+                    if navigate is not None:
+                        await self._emit_event(
+                            job_id=job_id,
+                            stage="navigate_start",
+                            status=JobStatus.FILLING.value,
+                            message="No form on the page yet: agent is looking for the Apply button",
+                            secrets=secrets,
+                        )
+                        try:
+                            await navigate(cdp_url=cdp_url, page_url=tier1_result.page_url)
+                        except SubmitGuardrailTriggered as guard_exc:
+                            await self._emit_event(
+                                job_id=job_id,
+                                stage="guardrail_triggered",
+                                status=JobStatus.FILLING.value,
+                                message=f"Submit guardrail blocked click on {guard_exc.control_label}",
+                                secrets=secrets,
+                                data={"control_label": guard_exc.control_label},
+                            )
+                        except Exception as nav_exc:  # noqa: BLE001
+                            logger.warning("Apply navigation agent failed: %r", nav_exc)
+                        tier1_result = await self.tier1_filler.fill(
+                            cdp_url=cdp_url,
+                            job_url=job_url,
+                            ats_type=ats_type,
+                            resume_path=resume_path,
+                            profile=profile,
+                            tenant_host=tenant_host,
+                            reuse_open_page=True,
+                        )
+                        await self._emit_event(
+                            job_id=job_id,
+                            stage="tier1_done",
+                            status=JobStatus.FILLING.value,
+                            message=(
+                                f"Tier 1 filled {tier1_result.filled_count} field(s), "
+                                f"{len(tier1_result.remaining_fields)} remaining"
+                            ),
+                            secrets=secrets,
+                            data={
+                                "filled_count": tier1_result.filled_count,
+                                "remaining_count": len(tier1_result.remaining_fields),
+                                "reached_review_step": tier1_result.reached_review_step,
+                                "auth_pause_reason": tier1_result.auth_pause_reason,
+                                "elapsed_ms": tier1_result.elapsed_ms,
+                            },
+                        )
+
                 if tier1_result.auth_pause_reason:
                     self._transition_job(
                         db_session_factory, job_id, JobStatus.NEEDS_HUMAN_AUTH
@@ -392,7 +449,11 @@ class AutoApplyOrchestrator:
                         stage="auth_paused",
                         status=JobStatus.NEEDS_HUMAN_AUTH.value,
                         message=(
-                            f"Paused for human verification ({tier1_result.auth_pause_reason}) "
+                            "Sign-in needed: no saved login worked for "
+                            f"{tenant_host}. Sign in (or create the account) in the "
+                            "automation browser, then press Resume."
+                            if tier1_result.auth_pause_reason == "sign_in"
+                            else f"Paused for human verification ({tier1_result.auth_pause_reason}) "
                             f"on {job_company} — {job_title}"
                         ),
                         secrets=secrets,

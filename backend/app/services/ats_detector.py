@@ -11,6 +11,7 @@ ATSType = Literal[
     "ashby",
     "amd_icims",
     "tesla_custom",
+    "ukg",
     "generic",
 ]
 
@@ -51,5 +52,15 @@ def detect_ats(url: str) -> ATSType:
 
     if host == "ashbyhq.com" or host.endswith(".ashbyhq.com"):
         return "ashby"
+
+    # UKG Pro Recruiting (formerly UltiPro): recruiting.ultipro.com / .ca and
+    # tenant hosts like abmgrp.rec.pro.ukg.net.
+    if (
+        host.endswith(".ultipro.com")
+        or host.endswith(".ultipro.ca")
+        or host.endswith(".ukg.net")
+        or host == "ukg.net"
+    ):
+        return "ukg"
 
     return "generic"

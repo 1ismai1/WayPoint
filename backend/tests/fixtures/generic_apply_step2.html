@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<html><head><title>Apply - Step 2</title></head>
+<body>
+  <script>window.__submitted = false;</script>
+  <h1>Resume and contact</h1>
+  <form onsubmit="window.__submitted = true; event.preventDefault();">
+    <label for="tel">Phone *</label><input id="tel" name="phone" required>
+    <label for="cv">Resume *</label><input id="cv" name="resume" type="file" required>
+    <button type="submit" id="final">Submit application</button>
+  </form>
+</body></html>

@@ -18,6 +18,7 @@ export type AtsType =
   | "ashby"
   | "amd_icims"
   | "tesla_custom"
+  | "ukg"
   | "generic";
 
 export interface RubricItem {

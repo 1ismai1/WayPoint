@@ -13,7 +13,7 @@ from playwright.async_api import Page, async_playwright
 from pydantic import BaseModel
 
 from app.config import Settings
-from app.services.auto_apply.guardrails import is_submit_control
+from app.services.auto_apply.guardrails import is_entry_apply_control, is_submit_control
 
 logger = logging.getLogger(__name__)
 
@@ -93,8 +93,11 @@ def assert_click_allowed(
 class GuardedController(Controller):
     """browser-use Controller with code-enforced Submit click blocking."""
 
-    def __init__(self) -> None:
+    def __init__(self, allow_entry_apply: bool = False) -> None:
         super().__init__()
+        # Navigator mode: "Apply now" may be pressed to OPEN a form; the DOM
+        # guard still blocks it on any page that already shows form fields.
+        self.allow_entry_apply = allow_entry_apply
         self._register_guarded_actions()
 
     def assert_click_allowed(
@@ -118,6 +121,12 @@ class GuardedController(Controller):
         step_name: str | None = None,
         control_type: str | None = None,
     ) -> ActionResult:
+        if self.allow_entry_apply and is_entry_apply_control(
+            label, page_has_form_fields=False, step_name=step_name
+        ):
+            return ActionResult(
+                extracted_content=f"Click allowed to open the application: {label}"
+            )
         self.assert_click_allowed(
             label=label,
             automation_id=automation_id,
@@ -233,7 +242,45 @@ _DOM_SUBMIT_GUARD_JS = """
     return headings[0] || '';
   };
 
+  // "Apply now" on a job description only OPENS the form. Mirrors
+  // guardrails.is_entry_apply_control: allowed only when the page has no
+  // application fields and is not a review step.
+  const entryApplyRe = /^(apply|apply now|apply online|apply here|apply today|apply for (this|the) (job|position|role|opportunity)|apply to (this|the) (job|position|role)|apply for job|start (your |my )?application|begin (your )?application|apply with (your )?(resume|cv)|i'?m interested|apply manually)$/;
+  const isFieldVisible = (el) => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (el.offsetParent === null && style.position !== 'fixed') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const pageHasFormFields = () => {
+    let count = 0;
+    for (const el of document.querySelectorAll('input, select, textarea')) {
+      if (el.disabled) continue;
+      const tag = el.tagName.toLowerCase();
+      const type = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : tag;
+      if (['hidden', 'submit', 'button', 'reset', 'image', 'search', 'password'].includes(type)) continue;
+      if (type === 'file' || tag === 'textarea') return true;
+      if (!isFieldVisible(el)) continue;
+      if (el.closest('header, nav, footer, [role="search"], [role="navigation"], [role="banner"]')) continue;
+      const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label') || ''].join(' ').toLowerCase();
+      if (/(search|keyword|query|filter|newsletter|subscribe)/.test(hint)) continue;
+      count += 1;
+    }
+    return count >= 1;
+  };
+  const pageLooksLikeReview = () => {
+    const txt = Array.from(document.querySelectorAll('h1, h2, h3, legend, [aria-current="step"]'))
+      .map((n) => norm(n.textContent)).join(' | ');
+    return /(review (your|my|and|&)|^review$|\\| review|review \\||application summary|confirm (your )?submission)/.test(txt);
+  };
+  const isEntryApplyJS = (label) => {
+    const l = norm(label).replace(/’/g, "'").replace(/[\\s>›→]+$/, '');
+    return entryApplyRe.test(l) && !pageHasFormFields() && !pageLooksLikeReview();
+  };
+
   const isSubmitControlJS = (label, autoId, stepName, controlType) => {
+    if (isEntryApplyJS(label)) return false;
     const nLabel = norm(label);
     const nAutoId = (autoId || '').trim().toLowerCase();
     const nStep = norm(stepName);
@@ -479,7 +526,53 @@ class Tier2BrowserUseRunner:
             drafted_answers=drafted_answers,
             page_url=page_url,
         )
+        return await self._run_agent(cdp_url, task_prompt, max_steps=15)
 
+    def build_navigation_prompt(self, page_url: str | None = None) -> str:
+        """Prompt for getting from a job posting to the first page of its form."""
+        where = (
+            f"The job posting is open in the tab at {page_url}. If your current tab is about:blank, "
+            "switch to that tab first.\n"
+            if page_url
+            else ""
+        )
+        return (
+            "Get from this job posting to the job APPLICATION FORM, then stop.\n"
+            f"{where}"
+            "Steps:\n"
+            "1. Close any cookie banner (Accept).\n"
+            "2. Click the button or link that starts the application: Apply, Apply now, Apply for this job, "
+            "Start application, Apply with resume, I'm interested. It may open a new tab: if so, switch to it.\n"
+            "3. If a sign-in page shows, STOP and call done (a human or the app signs in). Never create an account.\n"
+            "4. Call done as soon as the page shows application form fields (name, email, resume upload, questions). "
+            "Do NOT fill anything.\n"
+            "Strict safety rules: never click Submit, Submit application, Send application, Confirm submission, "
+            "Complete application or Finish; never solve CAPTCHA/OTP; never navigate to a different job.\n"
+        )
+
+    async def navigate_to_form(
+        self, cdp_url: str, page_url: str | None = None, max_steps: int = 8
+    ) -> Tier2Result:
+        """Let the agent click through Apply buttons Tier 1 didn't recognise.
+
+        Same guardrails as filling: the DOM guard blocks every Submit, and only
+        lets "Apply now" through on a page with no form fields.
+        """
+        Settings.validate_loopback_ollama_url(self.settings.ollama_base_url)
+        return await self._run_agent(
+            cdp_url,
+            self.build_navigation_prompt(page_url),
+            max_steps=max_steps,
+            allow_entry_apply=True,
+        )
+
+    async def _run_agent(
+        self,
+        cdp_url: str,
+        task_prompt: str,
+        max_steps: int,
+        allow_entry_apply: bool = False,
+    ) -> Tier2Result:
         llm = ChatOpenAI(
             model=self.settings.ollama_agent_model,
             base_url=f"{self.settings.ollama_base_url}/v1",
@@ -488,7 +581,11 @@ class Tier2BrowserUseRunner:
             reasoning_effort="none",
         )
         browser = Browser(cdp_url=cdp_url, keep_alive=True)
-        controller = self.build_guarded_controller()
+        controller = (
+            GuardedController(allow_entry_apply=True)
+            if allow_entry_apply
+            else self.build_guarded_controller()
+        )
         agent = Agent(
             task=task_prompt,
             llm=llm,
@@ -568,7 +665,7 @@ class Tier2BrowserUseRunner:
                     logger.debug("Skipping live DOM guard attachment: %s", exc)
                     pw_browser = None
 
-            history = await agent.run(max_steps=15)
+            history = await agent.run(max_steps=max_steps)
 
             if pw_browser is not None:
                 if page_guard_tasks:
