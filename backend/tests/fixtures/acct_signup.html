@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html><head><title>Create account</title></head>
+<body>
+  <h1>Create your candidate account</h1>
+  <form onsubmit="event.preventDefault(); create();">
+    <label for="em">Email Address *</label><input id="em" type="email" required>
+    <label for="em2">Confirm Email *</label><input id="em2" name="confirmEmail" type="email" required>
+    <label for="pw">Password *</label><input id="pw" type="password" required>
+    <label for="pw2">Verify Password *</label><input id="pw2" type="password" required>
+    <label for="fn">First Name *</label><input id="fn" name="first_name" required>
+    <label for="ln">Last Name *</label><input id="ln" name="last_name" required>
+    <label><input type="checkbox" id="mkt"> Send me marketing offers</label>
+    <label><input type="checkbox" id="tos" required> I agree to the Terms of Use and Privacy Policy</label>
+    <button type="submit">Create Account</button>
+  </form>
+  <script>
+    function create() {
+      const g = (id) => document.getElementById(id);
+      localStorage.setItem('acct_email', g('em').value);
+      localStorage.setItem('acct_email2', g('em2').value);
+      localStorage.setItem('acct_pw', g('pw').value);
+      localStorage.setItem('acct_pw_match', String(g('pw').value === g('pw2').value));
+      localStorage.setItem('acct_tos', String(g('tos').checked));
+      localStorage.setItem('acct_mkt', String(g('mkt').checked));
+      localStorage.setItem('acct_first', g('fn').value);
+      const mode = new URLSearchParams(location.search).get('mode') || localStorage.getItem('acct_mode') || 'link';
+      window.location.href = mode === 'code' ? 'acct_code.html' : 'acct_check_email.html';
+    }
+  </script>
+</body></html>

@@ -188,6 +188,14 @@ export const apiClient = {
     });
   },
 
+  testInbox(): Promise<{ configured: boolean; ok: boolean }> {
+    return requestJson<{ configured: boolean; ok: boolean }>(
+      "/api/credentials/inbox/test",
+      {},
+      30000
+    );
+  },
+
   fetchDaemonStatus(): Promise<DaemonStatus> {
     return requestJson<DaemonStatus>("/api/daemon/status", {}, 5000);
   },

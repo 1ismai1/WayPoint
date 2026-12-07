@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import re
+import secrets
+import string
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -14,10 +17,13 @@ from app.services.ats_detector import ATSType
 from app.services.auto_apply.guardrails import (
     FORWARD_WIZARD_LABELS,
     detect_otp_or_captcha,
+    is_account_create_control,
     is_entry_apply_control,
     is_submit_control,
+    is_verification_control,
 )
-from app.services.credential_store import CredentialStore
+from app.services.credential_store import CATCH_ALL_SCOPES, CredentialStore
+from app.services.inbox_verifier import InboxVerifier
 from app.services.memory_store import MemoryStore
 from app.services.profile_store import CandidateProfile
 
@@ -431,6 +437,135 @@ _PAGE_SIGNATURE_JS = """
 }
 """
 
+
+# Account signup form: password + confirm-password boxes. Marks the email,
+# password and terms boxes and lists the buttons in the same container.
+_DETECT_SIGNUP_FORM_JS = """
+() => {
+  const isVisible = (el) => {
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (el.offsetParent === null && style.position !== 'fixed') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const norm = (v) => (v || '').replace(/\\s+/g, ' ').trim();
+  ['data-wp-su-pw', 'data-wp-su-email', 'data-wp-su-terms', 'data-wp-su-btn'].forEach((a) =>
+    document.querySelectorAll(`[${a}]`).forEach((n) => n.removeAttribute(a)));
+
+  const pws = Array.from(document.querySelectorAll('input[type="password"]')).filter(isVisible);
+  if (pws.length < 2) return { found: false, passwordCount: pws.length };
+  let container = pws[0].closest('form, [role="dialog"], section, main') || document.body;
+  if (!pws.every((p) => container.contains(p))) container = document.body;
+
+  pws.forEach((p, i) => p.setAttribute('data-wp-su-pw', String(i)));
+  let emails = 0;
+  for (const el of container.querySelectorAll('input')) {
+    if (!isVisible(el)) continue;
+    const t = (el.getAttribute('type') || 'text').toLowerCase();
+    if (['hidden', 'password', 'checkbox', 'radio', 'submit', 'button', 'file'].includes(t)) continue;
+    const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label') || '',
+      el.getAttribute('data-automation-id') || '',
+      el.id ? (document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent || '') : ''].join(' ').toLowerCase();
+    if (t === 'email' || /(e-?mail|user ?name|user ?id|login)/.test(hint)) {
+      el.setAttribute('data-wp-su-email', String(emails++));
+    }
+  }
+  let terms = 0;
+  for (const cb of container.querySelectorAll('input[type="checkbox"]')) {
+    const label = norm((cb.closest('label')?.textContent || '') + ' ' +
+      (cb.id ? (document.querySelector(`label[for="${CSS.escape(cb.id)}"]`)?.textContent || '') : '') + ' ' +
+      (cb.getAttribute('aria-label') || '') + ' ' + (cb.getAttribute('data-automation-id') || '')).toLowerCase();
+    if (/(marketing|newsletter|promot|job alert|sms|text message|offers)/.test(label)) continue;
+    if (/(terms|privacy|agree|consent|policy|accept|createaccountcheckbox)/.test(label)) {
+      cb.setAttribute('data-wp-su-terms', String(terms++));
+    }
+  }
+  const buttons = [];
+  let idx = 0;
+  for (const b of container.querySelectorAll('button, input[type="submit"], [role="button"], a')) {
+    if (!isVisible(b)) continue;
+    const label = norm(b.innerText || b.value || b.getAttribute('aria-label') || '');
+    if (!label || label.length > 40) continue;
+    b.setAttribute('data-wp-su-btn', String(idx));
+    buttons.push({ token: String(idx++), label });
+  }
+  return { found: true, passwordCount: pws.length, emailCount: emails, termsCount: terms, buttons };
+}
+"""
+
+# Link/button from a sign-in page to the signup page.
+_FIND_CREATE_ACCOUNT_LINK_JS = """
+() => {
+  const isVisible = (el) => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  document.querySelectorAll('[data-wp-create-link]').forEach((n) => n.removeAttribute('data-wp-create-link'));
+  const re = /^(create (an |a new |new |your |my )?(account|profile)|sign up( now| here)?|register( now| here)?|new user\\??|create one|join now)$/;
+  for (const el of document.querySelectorAll('a, button, [role="button"], [role="link"]')) {
+    if (!isVisible(el)) continue;
+    const label = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+    if (re.test(label) || el.getAttribute('data-automation-id') === 'createAccountLink') {
+      el.setAttribute('data-wp-create-link', '1');
+      return label;
+    }
+  }
+  return null;
+}
+"""
+
+_NEEDS_EMAIL_VERIFY_JS = """
+() => /(verify your email|verification (email|link)|check your (email|inbox)|confirm your email|activation (email|link)|activate your account|sent (you )?an? (email|link)|we('ve| have) sent)/i
+  .test(document.body ? document.body.innerText : '')
+"""
+
+# Email-code boxes: one input, or one box per digit. Lists Verify-style buttons.
+_FIND_CODE_INPUTS_JS = """
+() => {
+  const isVisible = (el) => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  ['data-wp-code', 'data-wp-code-btn'].forEach((a) =>
+    document.querySelectorAll(`[${a}]`).forEach((n) => n.removeAttribute(a)));
+  const re = /(otp|mfa|2fa|passcode|code|pin|token|verification)/i;
+  const inputs = Array.from(document.querySelectorAll('input')).filter((el) => {
+    if (!isVisible(el) || el.disabled) return false;
+    const t = (el.getAttribute('type') || 'text').toLowerCase();
+    if (!['text', 'tel', 'number', 'password'].includes(t)) return false;
+    if (t === 'password' && el.getAttribute('autocomplete') !== 'one-time-code') return false;
+    const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label') || '', el.getAttribute('autocomplete') || ''].join(' ');
+    return re.test(hint) || el.maxLength === 1;
+  });
+  inputs.forEach((el, i) => el.setAttribute('data-wp-code', String(i)));
+  const split = inputs.length >= 4 && inputs.every((el) => el.maxLength === 1);
+  const buttons = [];
+  let idx = 0;
+  for (const b of document.querySelectorAll('button, input[type="submit"], [role="button"]')) {
+    if (!isVisible(b)) continue;
+    const label = (b.innerText || b.value || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+    if (!label || label.length > 30) continue;
+    b.setAttribute('data-wp-code-btn', String(idx));
+    buttons.push({ token: String(idx++), label });
+  }
+  return { count: inputs.length, split, buttons };
+}
+"""
+
+
+def _generate_password() -> str:
+    """16 chars with upper, lower, digit and symbol: passes typical ATS rules."""
+    alphabet = string.ascii_letters + string.digits
+    core = "".join(secrets.choice(alphabet) for _ in range(12))
+    return f"{core}{secrets.choice(string.ascii_uppercase)}{secrets.choice(string.ascii_lowercase)}{secrets.choice(string.digits)}!"
+
+
 GENERIC_MAX_STEPS = 12
 ENTRY_MAX_HOPS = 3
 
@@ -442,9 +577,13 @@ class Tier1PlaywrightFiller:
         self,
         memory_store: MemoryStore,
         credential_store: CredentialStore,
+        inbox_verifier: InboxVerifier | None = None,
+        auto_create_accounts: bool = True,
     ) -> None:
         self.memory_store = memory_store
         self.credential_store = credential_store
+        self.inbox_verifier = inbox_verifier
+        self.auto_create_accounts = auto_create_accounts
 
     async def _resolve_target_root(self, page: Page, ats_type: ATSType) -> Page | Frame:
         if ats_type == "amd_icims":
@@ -569,6 +708,153 @@ class Tier1PlaywrightFiller:
             pass
         return target
 
+    def _has_site_login(self, tenant_host: str) -> bool:
+        norm = self.credential_store._normalize_scope(tenant_host)
+        return self.credential_store._read_keyring_scope(norm) is not None
+
+    async def _verify_via_inbox(
+        self,
+        context: Any,
+        page: Page,
+        tenant_host: str,
+        since: datetime,
+        job_url: str,
+    ) -> tuple[Page, str | None]:
+        """Finish email verification from the inbox: type the code, or open the
+        link. Returns ("otp") when it can't, so the human does it."""
+        if self.inbox_verifier is None or not self.inbox_verifier.is_configured():
+            return page, "otp"
+        hit = await self.inbox_verifier.wait_for_verification(since, tenant_host)
+        if hit is None:
+            return page, "otp"
+
+        if hit.code:
+            root = await self._resolve_target_root(page, "generic")
+            info = await root.evaluate(_FIND_CODE_INPUTS_JS)
+            if not info.get("count"):
+                return page, "otp"
+            if info.get("split"):
+                for i, ch in enumerate(hit.code[: info["count"]]):
+                    await root.locator(f'[data-wp-code="{i}"]').fill(ch)
+            else:
+                await root.locator('[data-wp-code="0"]').fill(hit.code)
+            btn = next(
+                (
+                    b for b in info.get("buttons", [])
+                    if is_verification_control(b["label"], page_has_code_field=True)
+                ),
+                None,
+            )
+            if btn is not None:
+                page = await self._click_and_settle(
+                    context, page, root, f'[data-wp-code-btn="{btn["token"]}"]'
+                )
+            else:
+                await page.wait_for_timeout(2000)  # some forms auto-submit the code
+            return page, await detect_otp_or_captcha(page)
+
+        # Verification link: open it in its own tab, then go back to the job.
+        link_page = await context.new_page()
+        try:
+            await link_page.goto(hit.link, wait_until="domcontentloaded", timeout=30000)
+            await link_page.wait_for_timeout(3000)
+        except PlaywrightError:
+            pass
+        finally:
+            await link_page.close()
+        try:
+            await page.goto(job_url, wait_until="domcontentloaded")
+            await page.wait_for_timeout(800)
+        except PlaywrightError:
+            pass
+        return page, None
+
+    async def _create_account(
+        self,
+        context: Any,
+        page: Page,
+        profile: CandidateProfile,
+        tenant_host: str,
+        job_url: str,
+    ) -> tuple[Page, str | None]:
+        """Create a job-site account (user-approved), save its login, verify
+        the email if asked. Returns a pause reason when a human is needed."""
+        root = await self._resolve_target_root(page, "generic")
+        info = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
+        if not info.get("found"):
+            if await root.evaluate(_FIND_CREATE_ACCOUNT_LINK_JS) is None:
+                return page, "sign_in"
+            page = await self._click_and_settle(
+                context, page, root, '[data-wp-create-link="1"]'
+            )
+            root = await self._resolve_target_root(page, "generic")
+            info = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
+            if not info.get("found"):
+                return page, "sign_in"
+
+        # Use the catch-all login if there is one (the user knows it), else a
+        # strong generated password. Either way it is saved for this site.
+        creds = next(
+            (
+                c for c in (
+                    self.credential_store._read_keyring_scope(scope)
+                    for scope in CATCH_ALL_SCOPES
+                )
+                if c is not None
+            ),
+            None,
+        )
+        email_addr, password = creds if creds else (profile.email, _generate_password())
+        if not email_addr:
+            return page, "sign_in"
+
+        for i in range(int(info.get("emailCount", 0))):
+            await root.locator(f'[data-wp-su-email="{i}"]').fill(email_addr)
+        for i in range(int(info.get("passwordCount", 0))):
+            await root.locator(f'[data-wp-su-pw="{i}"]').fill(password)
+        for i in range(int(info.get("termsCount", 0))):
+            try:
+                await root.locator(f'[data-wp-su-terms="{i}"]').check(timeout=3000)
+            except PlaywrightError:
+                await root.locator(f'[data-wp-su-terms="{i}"]').evaluate(
+                    "(el) => { if (!el.checked) el.click(); }"
+                )
+        # Name / phone / anything else the profile answers.
+        _, remaining = await self._fill_visible_fields(
+            root, "generic", Path(""), profile, tenant_host
+        )
+        if remaining:
+            return page, "sign_in"
+
+        btn = next(
+            (
+                b for b in info.get("buttons", [])
+                if is_account_create_control(b["label"], page_has_password_field=True)
+            ),
+            None,
+        )
+        if btn is None:
+            return page, "sign_in"
+
+        self.credential_store.set_credentials(tenant_host, email_addr, password)
+        since = datetime.now(timezone.utc)
+        page = await self._click_and_settle(
+            context, page, root, f'[data-wp-su-btn="{btn["token"]}"]'
+        )
+
+        gate = await detect_otp_or_captcha(page)
+        if gate == "captcha":
+            return page, gate
+        root = await self._resolve_target_root(page, "generic")
+        if gate == "otp" or await root.evaluate(_NEEDS_EMAIL_VERIFY_JS):
+            return await self._verify_via_inbox(
+                context, page, tenant_host, since, job_url
+            )
+        still = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
+        if still.get("found"):
+            return page, "sign_in"  # rejected (e.g. account already exists)
+        return page, None
+
     async def _fill_generic_flow(
         self,
         context: Any,
@@ -577,23 +863,52 @@ class Tier1PlaywrightFiller:
         resume_path: Path,
         profile: CandidateProfile,
         tenant_host: str,
+        job_url: str = "",
+        stop_at_form: bool = False,
     ) -> tuple[Page, int, list[dict[str, Any]], bool, str | None]:
-        """Non-Workday sites: click Apply until a form shows, sign in if asked,
-        fill each page and click Next/Continue. Never clicks a final Submit."""
+        """Click Apply until a form shows, sign in (or create the account) if
+        asked, fill each page and click Next/Continue. Never clicks a final
+        Submit. stop_at_form: return as soon as the form shows (Workday has its
+        own step loop)."""
         filled_total = 0
         remaining: list[dict[str, Any]] = []
         reached_review = False
         entry_hops = 0
         advanced = False
+        account_attempted = False
+        inbox_attempts = 0
 
         for _ in range(GENERIC_MAX_STEPS):
             gate = await detect_otp_or_captcha(page)
+            if gate == "otp" and inbox_attempts < 1:
+                # e.g. a login code: fetch it from the inbox if we can.
+                inbox_attempts += 1
+                page, gate = await self._verify_via_inbox(
+                    context, page, tenant_host,
+                    datetime.now(timezone.utc) - timedelta(minutes=5), job_url,
+                )
+                if gate is None:
+                    entry_hops = 0
+                    continue
             if gate is not None:
                 return page, filled_total, remaining, reached_review, gate
             root = await self._resolve_target_root(page, ats_type)
-            gate = await self._handle_sign_in(
-                root, page, tenant_host, pause_without_creds=True
-            )
+
+            signup = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
+            if signup.get("found") and not self._has_site_login(tenant_host):
+                gate = "sign_in"
+            else:
+                gate = await self._handle_sign_in(
+                    root, page, tenant_host, pause_without_creds=True
+                )
+            if gate == "sign_in" and self.auto_create_accounts and not account_attempted:
+                account_attempted = True
+                page, gate = await self._create_account(
+                    context, page, profile, tenant_host, job_url
+                )
+                if gate is None:
+                    entry_hops = 0
+                    continue
             if gate is not None:
                 return page, filled_total, remaining, reached_review, gate
             root = await self._resolve_target_root(page, ats_type)
@@ -640,6 +955,9 @@ class Tier1PlaywrightFiller:
                     entry_hops += 1
                     continue
                 # Nothing we recognise as Apply: fill whatever is on the page.
+
+            if stop_at_form:
+                break
 
             step_filled, remaining = await self._fill_visible_fields(
                 root, ats_type, resume_path, profile, tenant_host
@@ -821,15 +1139,16 @@ class Tier1PlaywrightFiller:
                         reached_review_step,
                         auth_pause_reason,
                     ) = await self._fill_generic_flow(
-                        context, page, ats_type, resume_path, profile, tenant_host
+                        context, page, ats_type, resume_path, profile, tenant_host,
+                        job_url=job_url,
                     )
                 else:
-                    auth_pause_reason = await detect_otp_or_captcha(page)
-                    if auth_pause_reason is None:
-                        root = await self._resolve_target_root(page, ats_type)
-                        auth_pause_reason = await self._handle_sign_in(
-                            root, page, tenant_host
-                        )
+                    # Workday: open the form / sign in / create the account the
+                    # same way, then run its own step loop below.
+                    page, _, _, _, auth_pause_reason = await self._fill_generic_flow(
+                        context, page, ats_type, resume_path, profile, tenant_host,
+                        job_url=job_url, stop_at_form=True,
+                    )
 
                 if ats_type == "workday" and auth_pause_reason is None:
                     max_steps = 10

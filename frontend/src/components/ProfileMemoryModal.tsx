@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { apiClient } from "../api/client";
 import type {
   CandidateProfile,
   CredentialStatus,
@@ -80,6 +81,18 @@ export function ProfileMemoryModal({
     if (ok) {
       setCredPassword("");
       setCredNotice(`Saved ${credScope} credentials in OS keyring (write-only).`);
+      if (credScope.trim().toLowerCase() === "inbox") {
+        try {
+          const res = await apiClient.testInbox();
+          setCredNotice(
+            res.ok
+              ? "Gmail connected: verification emails will be handled for you."
+              : "Gmail login failed: check the address and the 16-letter app password."
+          );
+        } catch {
+          setCredNotice("Saved, but couldn't test the Gmail login right now.");
+        }
+      }
     }
   }
 
@@ -349,6 +362,11 @@ export function ProfileMemoryModal({
               <div className="p-3 rounded-[6px] border border-[#1DD3B0] bg-[#E8FAF5] text-[#086375] font-mono">
                 Write-Only OS Keyring — stored passwords are never returned by FastAPI or held in
                 frontend state.
+              </div>
+              <div className="text-[#64748B] font-mono">
+                Scope <b>everything</b> = login used on any job site (and for new accounts). Scope{" "}
+                <b>inbox</b> = your Gmail + an app password, so verification emails are opened
+                for you.
               </div>
 
               {credNotice && (

@@ -136,3 +136,17 @@ def save_credentials(
         "configured": True,
         "email": email,
     }
+
+
+@router.get("/credentials/inbox/test")
+async def check_inbox_login(request: Request) -> dict[str, Any]:
+    """Check the Gmail app password saved under scope "inbox" (never returns it)."""
+    import asyncio
+
+    from app.services.inbox_verifier import InboxVerifier
+
+    verifier = InboxVerifier(request.app.state.credential_store)
+    if not verifier.is_configured():
+        return {"configured": False, "ok": False}
+    ok = await asyncio.to_thread(verifier.test_login)
+    return {"configured": True, "ok": ok}

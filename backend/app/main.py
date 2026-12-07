@@ -25,6 +25,7 @@ from app.services.auto_apply import (
 )
 from app.services.career_ops_bridge import CareerOpsBridge
 from app.services.credential_store import CredentialStore
+from app.services.inbox_verifier import InboxVerifier
 from app.services.daemon import (
     AutopilotWorker,
     ScoutService,
@@ -209,6 +210,7 @@ def create_app(
         tier1_filler = Tier1PlaywrightFiller(
             credential_store=resolved_credential_store,
             memory_store=resolved_memory_store,
+            inbox_verifier=InboxVerifier(resolved_credential_store),
         )
         tier2_runner = Tier2BrowserUseRunner(settings=resolved_settings)
         resolved_orchestrator = AutoApplyOrchestrator(

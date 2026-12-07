@@ -453,6 +453,11 @@ class AutoApplyOrchestrator:
                             f"{tenant_host}. Sign in (or create the account) in the "
                             "automation browser, then press Resume."
                             if tier1_result.auth_pause_reason == "sign_in"
+                            else "Email verification needed for "
+                            f"{job_company}: open the email, enter the code or click the link, "
+                            "then press Resume. (Save your Gmail + app password under scope "
+                            "\"inbox\" to have this done for you.)"
+                            if tier1_result.auth_pause_reason == "otp"
                             else f"Paused for human verification ({tier1_result.auth_pause_reason}) "
                             f"on {job_company} — {job_title}"
                         ),

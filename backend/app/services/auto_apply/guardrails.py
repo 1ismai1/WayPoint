@@ -115,6 +115,32 @@ def is_entry_apply_control(
     return bool(_ENTRY_APPLY_LABEL_RE.match(norm_label))
 
 
+# Creating a job-site ACCOUNT (user-approved) is not submitting an application.
+_ACCOUNT_CREATE_LABEL_RE = re.compile(
+    r"^(?:create (?:an |my |your |new )?account|create profile|register|"
+    r"register now|sign up|sign up now|create login|join now)$"
+)
+_VERIFY_LABEL_RE = re.compile(
+    r"^(?:verify|verify (?:email|code|account)|confirm (?:email|code)|"
+    r"activate(?: account)?|continue|next|submit code)$"
+)
+
+
+def _norm_label(label: str) -> str:
+    out = " ".join((label or "").strip().lower().replace("\u2019", "'").split())
+    return out.rstrip(" >\u203a\u2192")
+
+
+def is_account_create_control(label: str, page_has_password_field: bool) -> bool:
+    """True for "Create account" / "Register" on a signup form (has a password box)."""
+    return page_has_password_field and bool(_ACCOUNT_CREATE_LABEL_RE.match(_norm_label(label)))
+
+
+def is_verification_control(label: str, page_has_code_field: bool) -> bool:
+    """True for "Verify" / "Continue" on an email-code page (has a code box)."""
+    return page_has_code_field and bool(_VERIFY_LABEL_RE.match(_norm_label(label)))
+
+
 _DETECT_AUTH_GATE_JS = """
 () => {
   const isVisible = (el) => {
