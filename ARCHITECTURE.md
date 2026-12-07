@@ -1,6 +1,8 @@
 # WayPoint Architecture (Post-Build)
 
-WayPoint is a local-first job application pipeline and editorial review workbench. It combines deterministic scraping, a two-stage local `qwen4:35b-a3b` Gatekeeper, fact-checked `career-ops` PDF tailoring, and a two-tier CDP browser engine (`Playwright` -> `browser-use==1.0.9` with `qwen3:8b`) with a hard Submit blocker.
+> **Last updated 2026-12-07.** Sections 1-4 describe the original build (`8e1031c`). Section 5 lists what changed after it, section 6 the newer bug stories, and section 7 the known bugs and open issues. Where they disagree, sections 5-7 win.
+
+WayPoint is a local-first job application pipeline and editorial review workbench. It combines deterministic scraping, a two-stage local `qwen4:35b-a3b` Gatekeeper, fact-checked `career-ops` PDF tailoring, and a CDP browser engine with an escalation ladder (Tier 1 Playwright rules -> Tier 2 `qwen3:8b` -> Tier 3 `qwen4:35b-a3b` -> optional Tier 4 Gemini; see section 5) with a hard Submit blocker.
 
 ---
 
@@ -92,3 +94,96 @@ WayPoint is a local-first job application pipeline and editorial review workbenc
 
 ### Q5: How did you verify the whole system end-to-end without flaky external ATS portals?
 **A:** `backend/tests/test_e2e_verification.py` provides two complementary layers. First, `test_e2e_offline_stage_evaluate_fill_guardrail_submit_and_ledger` runs inside the default `pytest -v` suite (**54 passed, 2 skipped in 43.93 s**) and drives the real FastAPI app, SQLite WAL, URL canonicalization/deduplication, Gatekeeper, local HTTP fixture forms, real Chromium CDP Tier 1 fill, DOM Submit guard probing, `mark-submitted` DOM readback into `MemoryStore`, and `applications.md` export. Second, `pytest -m live_local -v -s` runs against unmodified production code and the real local `Ollama v0.40.21` daemon (`qwen4:35b-a3b` `83.17 s` / `fit_score=95`, `qwen3:8b` Tier 2 `11.34 s` after `688 ms` Tier 1; `14.51 s` total) and real Chromium CDP, plus `ollama ps` / `nvidia-smi` verification (**2 passed in 101.45 s**), alongside Vitest (`7 passed in 4.86 s`) and Vite production build (`869 ms`).
+
+---
+
+## 5. What Changed Since the Build (2026-12-06 to 2026-12-07)
+
+### Auto-fill engine: the escalation ladder
+- **Tier 1 (rules, Playwright):** fills everything it can answer from the profile, with no LLM.
+  - Text fields, file uploads and native `<select>`.
+  - Radios are answered from their **question**, not the option label (`choice_answers.answer_choice`): program, enrolled, major, graduation term, year of study, relocation.
+  - **Custom / searchable dropdowns** (react-select, Vuetify; `6e7c0ac`): it opens each one, reads the `[role=option]` list, and picks from the profile. Long lists are typed to search. It then **checks the choice actually shows** (react-select keeps the value in a `single-value` div, not the input).
+  - It also clicks through Apply / Next pages (never Submit), Workday's "Sign in with email" chooser, and cookie banners (Decline first).
+- **Tiers 2-4 pick answers; Playwright clicks them** (`3bbc98f`, `llm_fill.py`).
+  - The model only returns an answer per leftover field. Choice answers must match a real option.
+  - `Tier1PlaywrightFiller.apply_answers()` then sets them.
+  - Order: Tier 2 `qwen3:8b`, then Tier 3 `qwen4:35b-a3b` (vision; the 8B is unloaded first with `keep_alive=0`), then **Tier 4 Gemini** (`a3eb76d`).
+- **The browser-use agent is now last resort only.**
+  - It runs only for required fields still empty after Tier 4, and for navigation when no form is found.
+  - `_LoopWatch` stops it after 3 identical steps in a row.
+  - Time cap: 240 s, or 420 s for Tier 3+.
+  - Tier 3 uses a `<model>-wp32k` copy made through `/api/create`, because `num_ctx` can't be set through the OpenAI endpoint.
+- **Tier 4 Gemini (optional)**, in `gemini_client.py` and `ChatGoogle` in `tier2_browser_use.py`.
+  - Key setup: Profile → Credentials with scope `gemini` and the key as the password, or `GEMINI_API_KEY` in `backend/.env`. It never falls back to a site login.
+  - Default model `gemini-3.5-flash-lite`, the free tier at 15 RPM / 500 per day (`ddb3754`). A 404 falls back to `gemini-flash-latest`.
+  - Requests are spaced 4.5 s apart, and a 429 is retried with backoff.
+  - With no key, Tier 4 is skipped silently.
+- **Grading-busy routing** (`0cf84b1`): while `AutopilotWorker.grading` is true (Grade 10, scan scoring, RE-GRADE), auto-fill skips the local models and uses Gemini only.
+- **Browser:** it runs in the user's installed Google Chrome with its own `chrome_profile/` (`e46ac25`). `BROWSER=chromium` switches back.
+- **Profile answers that depend on the job:**
+  - Sponsorship and work authorization follow the job's country (`d079c8e`). US postings answer "needs sponsorship = Yes".
+  - The **current job** fills Employment sections (`6a166e5`): company, title, start month and year, "Current role" ticked, the end date left empty, and a role description for "describe your role" boxes.
+- **Accounts and verification:** it creates site accounts with a catch-all login when there is none (`9be2c16`). Verification codes are pasted by hand (pause + Resume).
+
+### Grading (Gatekeeper)
+- Grades against the **requirements** section only (`c42598b`).
+  - Product names and tools in the duties are never gaps.
+  - "Asset" items count as small bonuses.
+  - A preferred year of study and vague security-eligibility wording are light flags only.
+- `real_gaps()` (`e6359a9`): a "gap" must appear in the posting **and** must not be one of the candidate's own skills. The model used to list STM32, RTOS and the like as gaps.
+- Electrical / computer engineering intern roles that use other tools (PLC, SCADA) score 70+ unless there is a real blocker.
+- The grade comes from the 35B (`OLLAMA_SCORING_MODEL`). Your own grades are fed in as few-shot examples. Under 50 auto-rejects.
+- A **RE-GRADE** link per job calls `POST /api/daemon/regrade/{id}` in the background. It un-rejects the job if the new grade passes.
+- The backend console logs each graded job with its score and verdict (`b381b4d`).
+
+### Discovery
+- LinkedIn and Indeed jobs are swapped to the employer's own posting (`5b58aab`, `06137b7`). The finder tries the apply URL, then portals, then guessed ATS boards, then the company careers site (Eightfold / Radancy search), then DuckDuckGo. Easy Apply is never automated.
+- Intern / co-op-only filter, and a full JD fetch before scoring. Scoring runs **only** during scans or Grade 10; there is no background loop (`93ab4ab`).
+- `Job.posted_at` stores the posting date from Greenhouse, Lever, Ashby, JobSpy and career-ops `posted:` (`579b33e`). It is shown in the queue.
+
+### UI
+- A global **■ STOP** button in the header (`d0501a7`) calls `POST /api/daemon/stop`.
+  - It cancels a running fill (the job goes back to Ready for Review and the browser stays open), plus any scan, grading or autopilot task.
+- SKIPPED jobs show in the queue ("APPLY YOURSELF") and in the Kanban "Needs You" column.
+- A "needs_input" stage lists required fields still empty before the user submits.
+
+---
+
+## 6. More `Problem -> Root Cause -> Fix` Stories
+
+### Story 3: Eightfold radios never got answered (`3bbc98f`)
+- **Problem:** Applied Materials (Eightfold) Yes/No questions stayed empty, even though the profile had the answers.
+- **Root cause:** Eightfold wraps the whole "Position Specific Questions" section in one `<fieldset>`. Every radio's nearest `<legend>` was therefore the section title, not its own question.
+- **Fix:** Read the question from the radio's `aria-label` prefix first ("Yes, Are you willing to relocate?"). A legend is used only when its fieldset holds a single radio group.
+
+### Story 4: browser-use with local models can't fill forms
+- **Problem:** On job 319, the 8B "completed" in 1 step by writing a text table, and the 35B looped on `import ast` until the context ran out.
+- **Root cause:** browser-use 1.0 is a code-writing agent. Small local models describe the answer instead of acting, and long DOMs overflow a 12k context.
+- **Fix:** The model now only **picks** answers, validated against the real options, and Playwright applies them. The agent is a capped, loop-guarded last resort.
+
+### Story 5: Dropdowns looked filled when they weren't, and vice versa (`6e7c0ac`)
+- **Problem:** On Greenhouse, Degree, Discipline and month dropdowns stayed on "Select...". Meanwhile the empty-field check flagged visibly filled fields as empty.
+- **Root cause:** react-select keeps the chosen value in a `div`, and the `<input>` is always `""`. The AI was also never told the real options, so its free-text answers didn't match.
+- **Fix:** `shownChoice()` reads the displayed value, Tier 1 reads options by opening each dropdown, and every pick is verified after the click.
+
+### Story 6: Grader listed the candidate's own skills as gaps (`e6359a9`)
+- **Problem:** ABB's EE intern role scored 38, with "gaps" like STM32, FreeRTOS and Altium.
+- **Root cause:** The model read "missing" as "candidate skills this posting doesn't use". The profile was in the prompt (about 3 KB, not truncated).
+- **Fix:** A code-level `real_gaps()` filter, plus prompt rules that score against the requirements section.
+
+---
+
+## 7. Known Bugs & Open Issues
+
+- **Grading is still model judgement.** Scores can drift by 10-20 points between runs. Jobs graded before `c42598b` / `e6359a9` should be re-graded (RE-GRADE). Fine-tuning is deferred until there are a few hundred user grades.
+- **Local browser agents are unreliable.** Navigation on unusual sites often ends with a human pause. Tier 4 Gemini helps, but the agent can hit the free tier's 15 requests a minute.
+- **Gemini free tier:** Google may use the prompts and form screenshots to improve its products. The Gemini Pro subscription does not apply to the API. The daily quota is 500 requests for Flash-Lite.
+- **Employment:** only one job is stored. "Add another" blocks and past jobs aren't handled. Education **start** month is left to the AI.
+- **Country detection** for sponsorship is based on the location text. A posting listed only as "Remote" falls back to the generic profile answer.
+- **Posting dates** exist only for jobs found after `579b33e`. There is no backfill.
+- **STOP:** subprocesses already started (career-ops `node`, the JobSpy thread) finish in the background, and their results are discarded.
+- **Email verification:** the Gmail IMAP verifier exists but is unused, because no app password was available. Codes are pasted by hand.
+- **Careers-site finder** only works when the careers domain matches the company name (e.g. `careers.<company>.com`).
+- **Sign-in, OTP and CAPTCHA** always pause for the human, by design. Final Submit is always the human's.
+- **Tests:** 165 passed, 2 skipped (live_local) as of `6a166e5`. Real ATS sites can't be reached from CI, so new site handling is tested on local fixtures (`backend/tests/fixtures/`).
