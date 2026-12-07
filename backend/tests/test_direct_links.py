@@ -318,3 +318,38 @@ def test_run_starts_from_scouted_and_stale_filling_but_not_submitted(tmp_path, m
         busy = client.post(f"/api/auto-apply/{ids['stale']}")
         assert busy.status_code == 409 and "already running" in busy.json()["detail"]
     assert seen == ["READY_FOR_REVIEW", "READY_FOR_REVIEW"]
+
+
+@pytest.mark.asyncio
+async def test_company_radancy_careers_site_searched():
+    page = (
+        '<a class="search-results-list__job-link" href="/job/santa-clara/2027-summer-electrical-engineer-intern-master-s/95/1">'
+        "2027 Summer Electrical Engineer Intern- Master&#x27;s (Santa Clara, CA)</a>"
+        '<a class="search-results-list__job-link" href="/job/santa-clara/2027-summer-intern-electrical-engineer-bs-ms/95/2">'
+        "2027 Summer Intern - Electrical Engineer - BS/MS Degree, (Santa Clara)</a>"
+    )
+    async with _client({"GET jobs.appliedmaterials.com/search-jobs": (200, page)}) as c:
+        finder = DirectLinkFinder(c, web_search=False)
+        url = await finder.find(
+            "https://www.linkedin.com/jobs/view/9", "Applied Materials",
+            "2027 Summer Intern - Electrical Engineer - BS/MS Degree, (Santa Clara)", "Santa Clara, CA, USA",
+        )
+    assert url == "https://jobs.appliedmaterials.com/job/santa-clara/2027-summer-intern-electrical-engineer-bs-ms/95/2"
+    assert finder.stats["site"] == 1
+
+
+@pytest.mark.asyncio
+async def test_company_eightfold_careers_site_searched():
+    body = {"data": {"positions": [
+        {"name": "2027 Summer Intern - Mechanical Engineer - BS/MS Degree, (Santa Clara)",
+         "positionUrl": "/careers/job/1", "standardizedLocations": ["Santa Clara, CA, US"]},
+        {"name": "2027 Summer Intern - Electrical Engineer - BS/MS Degree, (Santa Clara)",
+         "positionUrl": "/careers/job/790318630278", "standardizedLocations": ["Santa Clara, CA, US"]},
+    ]}}
+    async with _client({"GET careers.appliedmaterials.com/api/pcsx/search": (200, body)}) as c:
+        finder = DirectLinkFinder(c, web_search=False)
+        url = await finder.find(
+            "https://www.linkedin.com/jobs/view/9", "Applied Materials",
+            "2027 Summer Intern - Electrical Engineer - BS/MS Degree, (Santa Clara)",
+        )
+    assert url == "https://careers.appliedmaterials.com/careers/job/790318630278?domain=appliedmaterials.com"

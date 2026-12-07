@@ -2,8 +2,10 @@
 
 Order: (1) LinkedIn's "Apply on company website" link, (2) the company's own
 career board (tracked in career-ops/portals.yml, or guessed Greenhouse / Lever
-/ Ashby / SmartRecruiters slugs) searched for the same title, (3) a web search
-restricted to ATS / employer pages. Titles must match closely so a different
+/ Ashby / SmartRecruiters slugs) searched for the same title, (3) the
+company's own careers site (careers.<company>.com / jobs.<company>.com) searched
+through its Eightfold or Radancy job search, (4) a web search restricted to ATS
+/ employer pages. Titles must match closely so a different
 job at the same company is never picked.
 """
 
@@ -51,6 +53,7 @@ _TRUSTED_ATS_HOSTS = (
 )
 _DDG_URL = "https://html.duckduckgo.com/html/?q="
 _DDG_RESULT_RE = re.compile(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', re.S)
+_RADANCY_LINK_RE = re.compile(r'<a[^>]+href="(/job/[^"]+)"[^>]*>(.*?)</a>', re.S)
 _HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36",
@@ -96,6 +99,15 @@ def title_score(wanted: str, candidate: str, company: str = "") -> float:
 
 
 MATCH_THRESHOLD = 0.75
+
+
+def _site_query(title: str, company: str = "") -> str:
+    """Short keyword search for a careers site: the title's core words (+ intern/co-op)."""
+    words = [t for t in _tokens(title) if t in _core(title, company)]
+    words = list(dict.fromkeys(words))[:5]
+    if _STUDENT_RE.search(title):
+        words.append("intern")
+    return " ".join(words) or title
 
 
 @dataclass
@@ -193,7 +205,8 @@ class DirectLinkFinder:
         self.search_pause_s = search_pause_s
         self._board_cache: dict[tuple[str, str], list[Posting] | None] = {}
         self._search_lock = asyncio.Lock()
-        self.stats = {"linkedin": 0, "board": 0, "search": 0, "miss": 0}
+        self._site_cache: dict[tuple[str, str], list[Posting] | None] = {}
+        self.stats = {"linkedin": 0, "board": 0, "site": 0, "search": 0, "miss": 0}
 
     # -- public ---------------------------------------------------------------
 
@@ -207,6 +220,10 @@ class DirectLinkFinder:
         url = await self._from_company_board(company, title, location)
         if url:
             self.stats["board"] += 1
+            return url
+        url = await self._from_career_site(company, title, location)
+        if url:
+            self.stats["site"] += 1
             return url
         if self.web_search:
             url = await self._from_web_search(company, title, location)
@@ -344,6 +361,65 @@ class DirectLinkFinder:
                 if j.get("externalPath")
             ]
         return None
+
+    # -- 3. the company's own careers site --------------------------------------
+
+    def _career_hosts(self, company: str) -> list[str]:
+        key = company_key(company)
+        if len(key) < 3:
+            return []
+        return [f"careers.{key}.com", f"jobs.{key}.com"]
+
+    async def _from_career_site(
+        self, company: str, title: str, location: str | None
+    ) -> str | None:
+        query = _site_query(title, company)
+        for host in self._career_hosts(company):
+            cache_key = (host, query)
+            if cache_key not in self._site_cache:
+                postings: list[Posting] | None = None
+                try:
+                    postings = await self._search_career_site(host, query)
+                except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                    logger.debug("Careers site %s failed: %r", host, exc)
+                self._site_cache[cache_key] = postings
+            postings = self._site_cache[cache_key]
+            if postings:
+                hit = best_match(title, location, postings, company)
+                if hit:
+                    return hit.url
+        return None
+
+    async def _search_career_site(self, host: str, query: str) -> list[Posting] | None:
+        """Eightfold (/api/pcsx/search) or Radancy TalentBrew (/search-jobs?k=) search."""
+        c = self.client
+        domain = ".".join(host.split(".")[-2:])
+        r = await c.get(
+            f"https://{host}/api/pcsx/search",
+            params={"domain": domain, "query": query, "location": "", "start": 0},
+            headers={"Accept": "application/json", **_HEADERS},
+        )
+        if r.status_code == 200 and "json" in r.headers.get("content-type", ""):
+            positions = ((r.json() or {}).get("data") or {}).get("positions") or []
+            if positions:
+                return [
+                    Posting(
+                        p["name"],
+                        f"https://{host}{p['positionUrl']}?domain={domain}",
+                        ", ".join(p.get("standardizedLocations") or p.get("locations") or []),
+                    )
+                    for p in positions
+                    if p.get("name") and p.get("positionUrl")
+                ]
+        r = await c.get(f"https://{host}/search-jobs", params={"k": query}, headers=_HEADERS)
+        if r.status_code != 200:
+            return None
+        postings = []
+        for href, label in _RADANCY_LINK_RE.findall(r.text):
+            text = html.unescape(re.sub(r"<[^>]+>", " ", label)).strip()
+            if text:
+                postings.append(Posting(text, f"https://{host}{href}"))
+        return postings or None
 
     # -- 3. web search ---------------------------------------------------------
 
