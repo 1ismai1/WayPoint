@@ -41,6 +41,19 @@ from app.services.profile_store import ProfileStore
 logger = logging.getLogger(__name__)
 
 
+def _tier_kw(fn: Any, tier: int) -> dict[str, int]:
+    """{"tier": n} when the runner method takes it (older/fake runners don't)."""
+    import inspect
+
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    if "tier" in params or any(p.kind is p.VAR_KEYWORD for p in params.values()):
+        return {"tier": tier}
+    return {}
+
+
 def notify_windows(title: str, message: str) -> None:
     """Send a Windows desktop toast notification without crashing in headless/CI runs."""
     try:
@@ -129,6 +142,7 @@ class AutoApplyOrchestrator:
         self._resolve_apply_url = _find_direct_link
         self._read_screening_answers = read_screening_answers
         self._list_empty_required = list_empty_required
+        self._llm_client: Any = None  # tests inject a fake; None = local Ollama
         self._apply_screening_answers = apply_screening_answers
         self.last_form_url: dict[int, str] = {}
         self._apply_url_override: dict[int, str] = {}
@@ -250,12 +264,31 @@ class AutoApplyOrchestrator:
             except Exception:  # noqa: BLE001 - best effort
                 pass
 
-    async def _safe_empty_required(self, cdp_url: str, page_url: str | None) -> list[str]:
+    async def _safe_empty_required(self, cdp_url: str, page_url: str | None) -> list[str] | None:
         try:
             return await self._list_empty_required(cdp_url, page_url)
         except Exception as exc:  # noqa: BLE001 - check only
             logger.warning("Empty-field check failed: %r", exc)
-            return []
+            return None
+
+    async def _pick_answers(
+        self,
+        model: str,
+        fields: list[dict[str, Any]],
+        profile_context: dict[str, Any],
+        learned: dict[str, str],
+        drafted: list[dict[str, Any]],
+    ) -> dict[int, str]:
+        from app.services.auto_apply.llm_fill import pick_answers
+        from app.services.llm_client import OllamaClient
+
+        settings = getattr(self.tier2_runner, "settings", None)
+        try:
+            client = self._llm_client or OllamaClient(settings)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("No LLM client for answer picking: %r", exc)
+            return {}
+        return await pick_answers(client, model, fields, profile_context, learned, drafted)
 
     async def _capture_screening_answers(
         self,
@@ -488,7 +521,9 @@ class AutoApplyOrchestrator:
                         )
                         try:
                             nav = await navigate(
-                                cdp_url=cdp_url, page_url=tier1_result.page_url, tier=tier
+                                cdp_url=cdp_url,
+                                page_url=tier1_result.page_url,
+                                **_tier_kw(navigate, tier),
                             )
                             moved = bool(
                                 getattr(nav, "final_url", None)
@@ -657,70 +692,91 @@ class AutoApplyOrchestrator:
                 profile_context = self.profile_store.to_llm_context()
                 learned_answers = self._build_learned_answers(tenant_host, ats_type)
 
-                await self._emit_event(
-                    job_id=job_id,
-                    stage="tier2_start",
-                    status=JobStatus.FILLING.value,
-                    message=(
-                        f"Starting Tier 2 agent for {len(tier1_result.remaining_fields)} remaining field(s)"
-                    ),
-                    secrets=secrets,
-                    data={"remaining_count": len(tier1_result.remaining_fields)},
-                )
-
+                remaining = list(tier1_result.remaining_fields)
                 guardrail_emitted = False
-                t2_error: Exception | None = None
+                tier2_result = Tier2Result(completed=True)
                 try:
-                    try:
+                    # Tiers 2 and 3: the model only picks answers (exact options),
+                    # Playwright clicks them. 8B first, then the 35B for the rest.
+                    for tier in (2, 3):
+                        if not remaining:
+                            break
+                        model = self._tier_model(tier)
+                        if tier == 3:
+                            await self._unload(self._tier_model(2))
+                        await self._emit_event(
+                            job_id=job_id,
+                            stage=f"tier{tier}_start",
+                            status=JobStatus.FILLING.value,
+                            message=f"Tier {tier} ({model}) picking answers for {len(remaining)} field(s)",
+                            secrets=secrets,
+                            data={"tier": tier, "remaining_count": len(remaining)},
+                        )
+                        picked = await self._pick_answers(
+                            model, remaining, profile_context, learned_answers, drafted_answers
+                        )
+                        order = list(picked)
+                        applied_idx: list[int] = []
+                        if order:
+                            try:
+                                applied_idx = await self.tier1_filler.apply_answers(
+                                    cdp_url,
+                                    tier1_result.page_url,
+                                    [(remaining[k], picked[k]) for k in order],
+                                )
+                            except Exception as exc:  # noqa: BLE001 - next tier tries
+                                logger.warning("Applying Tier %s answers failed: %r", tier, exc)
+                        filled = {order[k] for k in applied_idx}
+                        await self._emit_event(
+                            job_id=job_id,
+                            stage=f"tier{tier}_done",
+                            status=JobStatus.FILLING.value,
+                            message=(
+                                f"Tier {tier} filled {len(filled)} of {len(remaining)}"
+                                + (
+                                    ": " + "; ".join(
+                                        str(remaining[k].get("question") or remaining[k].get("label"))[:60]
+                                        for k in sorted(filled)
+                                    )[:300]
+                                    if filled
+                                    else ""
+                                )
+                            ),
+                            secrets=secrets,
+                            data={"tier": tier, "filled": len(filled)},
+                        )
+                        remaining = [f for k, f in enumerate(remaining) if k not in filled]
+
+                    # Last resort: the 35B browser agent (vision, capped, loop-guarded)
+                    # for required fields that are still empty on the page.
+                    still_empty = await self._safe_empty_required(cdp_url, tier1_result.page_url)
+                    agent_fields = (
+                        remaining
+                        if still_empty is None
+                        else [{"label": lbl, "required": True} for lbl in still_empty]
+                    )
+                    if agent_fields:
+                        await self._unload(self._tier_model(2))
+                        await self._emit_event(
+                            job_id=job_id,
+                            stage="agent_start",
+                            status=JobStatus.FILLING.value,
+                            message=(
+                                f"Last try: browser agent ({self._tier_model(3)}) for "
+                                f"{len(agent_fields)} field(s)"
+                            ),
+                            secrets=secrets,
+                            data={"tier": 3, "remaining_count": len(agent_fields)},
+                        )
                         tier2_result = await self.tier2_runner.run(
                             cdp_url=cdp_url,
-                            remaining_fields=tier1_result.remaining_fields,
+                            remaining_fields=agent_fields,
                             profile_context=profile_context,
                             learned_answers=learned_answers,
                             drafted_answers=drafted_answers,
                             page_url=tier1_result.page_url,
+                            **_tier_kw(self.tier2_runner.run, 3),
                         )
-                    except SubmitGuardrailTriggered:
-                        raise
-                    except Exception as exc:  # noqa: BLE001 - Tier 3 still gets a go
-                        logger.warning("Tier 2 agent failed: %r", exc)
-                        t2_error = exc
-                        tier2_result = Tier2Result(completed=False, summary=f"Tier 2 failed: {exc!r}")
-                    t3_ok = False
-                    # Tier 3: the 35B (vision) agent takes whatever Tier 2 left empty.
-                    still_empty = await self._safe_empty_required(cdp_url, tier1_result.page_url)
-                    if still_empty:
-                        await self._unload(self._tier_model(2))
-                        await self._emit_event(
-                            job_id=job_id,
-                            stage="tier3_start",
-                            status=JobStatus.FILLING.value,
-                            message=(
-                                f"Tier 3 ({self._tier_model(3)}) for {len(still_empty)} field(s) "
-                                f"Tier 2 left empty: {'; '.join(still_empty[:5])}"
-                            ),
-                            secrets=secrets,
-                            data={"tier": 3, "fields": still_empty},
-                        )
-                        try:
-                            await self.tier2_runner.run(
-                                cdp_url=cdp_url,
-                                remaining_fields=[
-                                    {"label": lbl, "required": True} for lbl in still_empty
-                                ],
-                                profile_context=profile_context,
-                                learned_answers=learned_answers,
-                                drafted_answers=drafted_answers,
-                                page_url=tier1_result.page_url,
-                                tier=3,
-                            )
-                            t3_ok = True
-                        except SubmitGuardrailTriggered:
-                            raise
-                        except Exception as t3_exc:  # noqa: BLE001
-                            logger.warning("Tier 3 agent failed: %r", t3_exc)
-                    if t2_error is not None and not t3_ok:
-                        raise t2_error  # both agents failed: back to the queue with the error
                 except SubmitGuardrailTriggered as guard_exc:
                     guardrail_emitted = True
                     await self._emit_event(

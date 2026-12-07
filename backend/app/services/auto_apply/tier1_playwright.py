@@ -154,9 +154,17 @@ _INSPECT_CONTROLS_JS = """
           ? n.querySelectorAll(`input[type="radio"][name="${CSS.escape(el.name)}"]`).length
           : n.querySelectorAll('input[type="radio"]').length;
         let question = '';
-        const fs = el.closest('fieldset');
+        // Eightfold: aria-label="Yes, Are you willing to relocate?" (most specific).
+        const al0 = el.getAttribute('aria-label') || '';
+        if (item.label && al0.startsWith(item.label + ', ')) question = al0.slice(item.label.length + 2);
+        // A legend only names this question when its fieldset holds just this
+        // group (Eightfold wraps a whole section in one fieldset).
+        const fs = !question && el.closest('fieldset');
         const legend = fs && fs.querySelector('legend');
-        if (legend) question = legend.textContent.trim();
+        if (legend && el.name) {
+          const names = new Set(Array.from(fs.querySelectorAll('input[type="radio"]')).map((r) => r.name));
+          if (names.size === 1) question = legend.textContent.trim();
+        }
         const rg = !question && el.closest('[role="radiogroup"]');
         if (rg) {
           const by = rg.getAttribute('aria-labelledby');
@@ -1241,6 +1249,90 @@ class Tier1PlaywrightFiller:
             advanced = True
 
         return page, filled_total, remaining, reached_review, None
+
+    async def apply_answers(
+        self, cdp_url: str, page_url: str | None, answers: list[tuple[dict[str, Any], str]]
+    ) -> list[int]:
+        """Put model-picked answers into the open form. Returns the indexes applied.
+
+        Clicks only options/fields named by the answers: never a button, so the
+        Submit guardrail isn't in play.
+        """
+        from app.services.auto_apply.screening import _pick_page
+
+        done: list[int] = []
+        if not answers:
+            return done
+        async with async_playwright() as p:
+            browser = await p.chromium.connect_over_cdp(cdp_url)
+            try:
+                pages = [pg for ctx in browser.contexts for pg in ctx.pages]
+                page = _pick_page(pages, page_url)
+                if page is None:
+                    return done
+                for idx, (field, value) in enumerate(answers):
+                    for frame in page.frames:
+                        try:
+                            if await self._apply_one(frame, page, field, value):
+                                done.append(idx)
+                                break
+                        except PlaywrightError as exc:
+                            logger.debug("apply %r failed: %r", field.get("label"), exc)
+            finally:
+                await browser.close()  # disconnect only
+        return done
+
+    async def _apply_one(self, frame: Any, page: Page, field: dict[str, Any], value: str) -> bool:
+        kind = field.get("field_type", "text")
+        fid, name = field.get("id") or "", field.get("name") or ""
+        if kind == "radio":
+            return bool(await frame.evaluate(
+                """([name, want]) => {
+                  const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                  const radios = Array.from(document.querySelectorAll(`input[type="radio"][name="${CSS.escape(name)}"]`));
+                  for (const r of radios) {
+                    const lab = r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`);
+                    const text = lab ? lab.textContent : (r.closest('label')?.textContent || r.getAttribute('aria-label') || r.value);
+                    if (norm(text) === norm(want) || norm(r.getAttribute('aria-label')).startsWith(norm(want) + ',')) {
+                      (lab || r).click();
+                      if (!r.checked) r.click();
+                      return r.checked;
+                    }
+                  }
+                  return false;
+                }""",
+                [name, value],
+            ))
+        sel = f'[id="{fid}"]' if fid else (f'[name="{name}"]' if name else "")
+        if not sel:
+            return False
+        loc = frame.locator(sel).first
+        if await loc.count() == 0:
+            return False
+        if field.get("tag") == "select" or kind == "select":
+            await loc.select_option(label=value, timeout=3000)
+            return True
+        if kind == "checkbox":
+            if _norm(value) in {"yes", "true", "1", "checked", "i agree", "agree"}:
+                await loc.evaluate("(el) => { if (!el.checked) el.click(); return el.checked; }")
+                return True
+            return False
+        if kind == "dropdown":
+            # Custom list: open it, type to filter, click the matching option.
+            await loc.click(timeout=3000)
+            await loc.fill("")
+            await loc.type(value[:40], delay=20)
+            await page.wait_for_timeout(800)
+            options = frame.locator('[role="option"]:visible')
+            texts = [((await options.nth(k).inner_text()) or "").strip() for k in range(min(await options.count(), 50))]
+            hit = match_option(texts, value)
+            if hit is None:
+                await loc.press("Escape")
+                return False
+            await options.nth(texts.index(hit)).click(timeout=3000)
+            return True
+        await loc.fill(value, timeout=3000)
+        return True
 
     async def _click_radio(self, locator: Any) -> bool:
         """Pick a radio; styled widgets (Eightfold) cover the input, so fall back

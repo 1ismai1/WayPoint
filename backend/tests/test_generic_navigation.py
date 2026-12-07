@@ -385,6 +385,20 @@ async def test_eightfold_one_time_code_fields_are_not_an_otp_gate(
         status = left["Which best describes your status?"]
         assert status["field_type"] == "radio" and len(status["options"]) == 2
         assert not any(f["field_type"] == "radio" and "sponsorship" in f["label"] for f in result.remaining_fields)
+        # Tier 2/3 answers are applied by Playwright (the model only picks the option).
+        memory, creds = stores
+        filler = Tier1PlaywrightFiller(memory, creds)
+        done = await filler.apply_answers(
+            f"http://127.0.0.1:{port}", result.page_url,
+            [(status, "I'm in my final year of school")],
+        )
+        assert done == [0]
+        p, browser, page = await _page_with(port, "eightfold_like_apply.html")
+        try:
+            assert await page.locator('input[name="status"][value="a"]').is_checked()
+        finally:
+            await browser.close()
+            await p.stop()
     finally:
         await manager.close()
 

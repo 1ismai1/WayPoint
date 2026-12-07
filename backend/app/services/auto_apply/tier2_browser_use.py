@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from contextlib import AsyncExitStack
 from typing import Any
 
@@ -470,6 +471,51 @@ async def _is_cdp_reachable(cdp_url: str) -> bool:
         return False
 
 
+class _LoopWatch(logging.Handler):
+    """Watches browser-use's "step N: <code>" log lines; trips after the same
+    code three times in a row (e.g. the 35B repeating "import ast")."""
+
+    def __init__(self, task: asyncio.Task[Any], repeats: int = 3) -> None:
+        super().__init__(level=logging.INFO)
+        self.task, self.repeats = task, repeats
+        self.last: str | None = None
+        self.count = 0
+        self.tripped = False
+
+    def emit(self, record: logging.LogRecord) -> None:
+        msg = record.getMessage()
+        m = re.match(r"step \d+: (.*)", msg, re.S)
+        if not m:
+            return
+        code = m.group(1).strip()
+        self.count = self.count + 1 if code == self.last else 1
+        self.last = code
+        if self.count >= self.repeats and not self.tripped:
+            self.tripped = True
+            self.task.cancel()
+
+
+async def _run_guarded(agent: Any, max_steps: int, timeout_s: float) -> Any:
+    """agent.run with a time limit and loop detection. Returns the history, or a
+    failed Tier2Result when stopped."""
+    task = asyncio.ensure_future(agent.run(max_steps=max_steps))
+    watch = _LoopWatch(task)
+    loop_logger = logging.getLogger("browser_use.agent.loop")
+    loop_logger.addHandler(watch)
+    try:
+        return await asyncio.wait_for(task, timeout=timeout_s)
+    except asyncio.CancelledError:
+        if not watch.tripped:
+            raise
+        logger.warning("Browser agent stopped: repeated %r %s times", (watch.last or "")[:80], watch.count)
+        return Tier2Result(completed=False, summary=f"Stopped: agent repeated the same step ({(watch.last or '')[:60]})")
+    except asyncio.TimeoutError:
+        logger.warning("Browser agent stopped after %ss", timeout_s)
+        return Tier2Result(completed=False, summary=f"Stopped after {int(timeout_s)}s")
+    finally:
+        loop_logger.removeHandler(watch)
+
+
 class Tier2BrowserUseRunner:
     """browser-use==1.0.9 local Ollama fallback runner with Submit guardrails."""
 
@@ -595,7 +641,7 @@ class Tier2BrowserUseRunner:
         result = await self._run_agent(
             cdp_url, task_prompt, max_steps=15 if tier < 3 else 25, tier=tier
         )
-        if result.actions_taken <= 1:
+        if result.completed and result.actions_taken <= 1:
             # Answered in text without touching the page: try once more, firmly.
             logger.info("Tier %s agent finished without acting; retrying once", tier)
             result = await self._run_agent(
@@ -759,7 +805,9 @@ class Tier2BrowserUseRunner:
                     logger.debug("Skipping live DOM guard attachment: %s", exc)
                     pw_browser = None
 
-            history = await agent.run(max_steps=max_steps)
+            history = await _run_guarded(agent, max_steps, timeout_s=420 if big else 240)
+            if isinstance(history, Tier2Result):
+                return history  # stopped: looping or out of time
 
             if pw_browser is not None:
                 if page_guard_tasks:
