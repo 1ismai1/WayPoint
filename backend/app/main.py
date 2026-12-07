@@ -349,6 +349,9 @@ def create_app(
     app.state.credential_store = resolved_credential_store
     app.state.scout_service = resolved_scout
     app.state.worker = resolved_worker
+    # While the local model is busy grading, auto-fill goes straight to Gemini.
+    if hasattr(resolved_orchestrator, "local_busy"):
+        resolved_orchestrator.local_busy = lambda: bool(getattr(resolved_worker, "grading", False))
     app.state.scheduler = scheduler
     app.state.autopilot_lock = autopilot_lock
 

@@ -68,3 +68,20 @@ def test_key_never_falls_back_to_site_login():
     assert gemini_api_key(_Store()) == "AIzaKEY"
     assert gemini_api_key(_Empty()) is None
     assert gemini_api_key(None) is None
+
+
+def test_tiers_skip_local_models_while_grading(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services.auto_apply.orchestrator import AutoApplyOrchestrator
+
+    orch = AutoApplyOrchestrator.__new__(AutoApplyOrchestrator)
+    orch.tier2_runner = SimpleNamespace(settings=None, gemini_api_key=None)
+    orch.local_busy = lambda: False
+    monkeypatch.setattr(AutoApplyOrchestrator, "_gemini_key", lambda self: None)
+    assert orch._tiers() == (2, 3)
+    monkeypatch.setattr(AutoApplyOrchestrator, "_gemini_key", lambda self: "k")
+    assert orch._tiers() == (2, 3, 4)
+    orch.local_busy = lambda: True
+    assert orch._tiers() == (4,)
+    assert orch.tier2_runner.gemini_api_key == "k"

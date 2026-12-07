@@ -125,6 +125,7 @@ class AutopilotWorker:
         jd_client_factory: Callable[[], httpx.AsyncClient] | None = None,
     ) -> None:
         self.db_session_factory = db_session_factory
+        self.grading = False  # True while the local model grades jobs
         self.gatekeeper = gatekeeper
         self.orchestrator = orchestrator
         self._jd_client_factory = jd_client_factory or (
@@ -132,6 +133,13 @@ class AutopilotWorker:
         )
 
     async def _run_qwen4_scoring_batch(self, limit: int | None = None) -> dict[str, int]:
+        self.grading = True
+        try:
+            return await self._scoring_batch(limit)
+        finally:
+            self.grading = False
+
+    async def _scoring_batch(self, limit: int | None = None) -> dict[str, int]:
         """Phase 1: Evaluate un-scored jobs via Qwen4 Gatekeeper.
 
         Jobs the user promoted by hand (READY_FOR_REVIEW, no score yet) go first,
@@ -187,6 +195,13 @@ class AutopilotWorker:
         return counters
 
     async def regrade_job(self, job_id: int) -> dict[str, Any]:
+        self.grading = True
+        try:
+            return await self._regrade_job(job_id)
+        finally:
+            self.grading = False
+
+    async def _regrade_job(self, job_id: int) -> dict[str, Any]:
         """Re-run the AI grade for one job (user pressed RE-GRADE), even if already scored."""
         with self.db_session_factory() as session:
             job = session.get(Job, job_id)

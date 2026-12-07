@@ -136,6 +136,7 @@ class AutoApplyOrchestrator:
         self._active_job_ids: set[int] = set()
         self._job_tasks: dict[int, asyncio.Task[Any]] = {}
         self._stop_requested: set[int] = set()
+        self.local_busy: Callable[[], bool] = lambda: False
         self.profile_store = profile_store
         self.memory_store = memory_store
         self.credential_store = credential_store or getattr(
@@ -274,7 +275,16 @@ class AutoApplyOrchestrator:
                 self.tier2_runner.gemini_api_key = key
             except Exception:  # noqa: BLE001 - fake runners in tests
                 pass
-        return (2, 3, 4) if key else (2, 3)
+        if not key:
+            return (2, 3)
+        try:
+            busy = bool(self.local_busy())
+        except Exception:  # noqa: BLE001
+            busy = False
+        if busy:
+            logger.info("Local model is busy grading: auto-fill uses Gemini (Tier 4) only")
+            return (4,)
+        return (2, 3, 4)
 
     async def _unload(self, model: str) -> None:
         unload = getattr(self.tier2_runner, "unload_model", None)
