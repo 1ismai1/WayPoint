@@ -33,7 +33,8 @@ class Settings(BaseSettings):
     agent_max_context_chars: int = 80000
     # Optional cloud Tier 4 (after the local 35B). Key lives in the keyring
     # (Profile -> Credentials, scope "gemini"); GEMINI_API_KEY in .env also works.
-    gemini_model: str = "gemini-3.8-flash"
+    # Free tier: 3.5 Flash-Lite = 15 RPM / 500 per day (3.8 Flash is only 5 RPM / 20 per day).
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_api_key: str = ""
     fit_score_threshold: int = 70
     cdp_port: int = 9222

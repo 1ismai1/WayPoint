@@ -59,7 +59,7 @@ class GeminiClient:
         self,
         api_key: str,
         model: str,
-        min_interval_s: float = 6.0,
+        min_interval_s: float = 4.5,  # free tier ~15 requests/min
         max_attempts: int = 4,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
