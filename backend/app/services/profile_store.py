@@ -79,6 +79,8 @@ class CandidateProfile(BaseModel):
     requires_sponsorship_canada: bool = False
     requires_sponsorship_us: bool = True
     requires_sponsorship: bool = False
+    # Set per job at fill time (US / Canada), never saved.
+    job_country: str | None = Field(default=None, exclude=True)
 
     # EEO Disclosures
     gender: str = "Prefer not to say"

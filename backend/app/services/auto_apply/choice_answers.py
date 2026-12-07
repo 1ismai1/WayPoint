@@ -152,3 +152,46 @@ def match_option(options: list[str], answer: str) -> str | None:
         if len(hits) == 1:
             return hits[0]
     return None
+
+
+_CA_PROVINCES = r"AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT"
+_CA_CITIES = (
+    "toronto", "ottawa", "waterloo", "kitchener", "markham", "mississauga", "vancouver",
+    "burnaby", "montreal", "montréal", "calgary", "edmonton", "winnipeg", "halifax",
+    "quebec", "québec", "victoria", "hamilton", "london, on", "kanata", "oakville",
+)
+_US_STATES = (
+    "AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV"
+    "|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC"
+)
+
+
+def job_country(location: str | None, url: str | None = None) -> str | None:
+    """Best guess at the job's country: "US", "Canada" or None when unclear."""
+    loc = location or ""
+    low = _norm(loc)
+    if "canada" in low or re.search(rf"(?:^|,\s*)({_CA_PROVINCES})\b", loc) or any(
+        c in low for c in _CA_CITIES
+    ):
+        return "Canada"
+    if (
+        re.search(r"united states|\busa\b|\bu\.s\.?\b", low)
+        or re.search(r"(?:,\s*|\s)US\b", loc)
+        or re.search(rf",\s*({_US_STATES})\b", loc)
+    ):
+        return "US"
+    host = re.sub(r"^https?://", "", (url or "").lower()).split("/")[0]
+    if host.endswith(".ca"):
+        return "Canada"
+    return None
+
+
+def profile_for_job(profile: Any, location: str | None, url: str | None = None) -> Any:
+    """Copy of the profile with work-auth / sponsorship set for the job's country."""
+    country = job_country(location, url)
+    if country is None:
+        return profile
+    sponsor = (
+        profile.requires_sponsorship_us if country == "US" else profile.requires_sponsorship_canada
+    )
+    return profile.model_copy(update={"job_country": country, "requires_sponsorship": sponsor})

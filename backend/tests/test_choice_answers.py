@@ -62,3 +62,33 @@ def test_empty_required_lists_each_question_once():
         {"field_type": "file", "required": True, "label": "Resume", "has_file": True},
     ]
     assert empty_required(items) == ["Relocate?", "City"]
+
+
+def test_job_country_detection():
+    from app.services.auto_apply.choice_answers import job_country
+
+    assert job_country("Santa Clara, CA, US") == "US"
+    assert job_country("Austin, TX") == "US"
+    assert job_country("Remote - United States") == "US"
+    assert job_country("Toronto, ON, Canada") == "Canada"
+    assert job_country("Ottawa, ON") == "Canada"
+    assert job_country("Waterloo") == "Canada"
+    assert job_country(None, "https://jobs.example.ca/x") == "Canada"
+    assert job_country("Remote") is None
+
+
+def test_sponsorship_answer_follows_job_country():
+    from app.services.auto_apply.choice_answers import profile_for_job
+    from app.services.auto_apply.tier1_playwright import _resolve_profile_value
+    from app.services.profile_store import CandidateProfile
+
+    base = CandidateProfile()
+    q = {"label": "Will you now or in the future require sponsorship?", "field_type": "radio"}
+    auth = {"label": "Are you legally authorized to work in this country?", "field_type": "radio"}
+    us = profile_for_job(base, "Santa Clara, CA, US")
+    ca = profile_for_job(base, "Toronto, ON, Canada")
+    assert _resolve_profile_value(q, us) == "Yes"
+    assert _resolve_profile_value(auth, us) == "No"
+    assert _resolve_profile_value(q, ca) == "No"
+    assert _resolve_profile_value(auth, ca) == "Yes"
+    assert "job_country" not in us.model_dump()

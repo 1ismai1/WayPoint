@@ -354,6 +354,11 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
             return "Yes" if profile.work_authorization_canada else "No"
         if _mentions_us(meta):
             return "Yes" if profile.work_authorization_us else "No"
+        country = getattr(profile, "job_country", None)
+        if country == "US":
+            return "Yes" if profile.work_authorization_us else "No"
+        if country == "Canada":
+            return "Yes" if profile.work_authorization_canada else "No"
         return (
             "Yes"
             if (profile.work_authorization_canada or profile.work_authorization_us)
@@ -365,6 +370,11 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
             return "Yes" if profile.requires_sponsorship_canada else "No"
         if _mentions_us(meta):
             return "Yes" if profile.requires_sponsorship_us else "No"
+        country = getattr(profile, "job_country", None)
+        if country == "US":
+            return "Yes" if profile.requires_sponsorship_us else "No"
+        if country == "Canada":
+            return "Yes" if profile.requires_sponsorship_canada else "No"
         return "Yes" if profile.requires_sponsorship else "No"
 
     if any(tok in meta for tok in ("co-op", "coop", "internship program")):

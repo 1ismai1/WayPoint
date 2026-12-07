@@ -20,6 +20,7 @@ from app.services.auto_apply.screening import (
     list_empty_required,
     read_screening_answers,
 )
+from app.services.auto_apply.choice_answers import profile_for_job
 from app.services.auto_apply.tier1_playwright import Tier1PlaywrightFiller
 from app.services.auto_apply.tier2_browser_use import (
     _SECRET_KEY_TOKENS,
@@ -435,6 +436,7 @@ class AutoApplyOrchestrator:
             raw_ats = job.ats_type
             raw_resume = job.resume_path
             raw_drafted = job.drafted_answers_json
+            job_location = job.location
 
         if job_id in self._apply_url_override or raw_ats in (None, "", "generic"):
             raw_ats = detect_ats(job_url)
@@ -444,7 +446,7 @@ class AutoApplyOrchestrator:
         drafted_answers = _parse_drafted_answers(raw_drafted)
 
         try:
-            profile = self.profile_store.load()
+            profile = profile_for_job(self.profile_store.load(), job_location, job_url)
             resume_path = self.profile_store.resolve_resume_path(raw_resume)
 
             await self._emit_event(
@@ -690,6 +692,14 @@ class AutoApplyOrchestrator:
                 )
 
                 profile_context = self.profile_store.to_llm_context()
+                if getattr(profile, "job_country", None):
+                    profile_context["job_country"] = profile.job_country
+                    profile_context["requires_sponsorship"] = profile.requires_sponsorship
+                    profile_context["authorized_to_work_in_job_country"] = (
+                        profile.work_authorization_us
+                        if profile.job_country == "US"
+                        else profile.work_authorization_canada
+                    )
                 learned_answers = self._build_learned_answers(tenant_host, ats_type)
 
                 remaining = list(tier1_result.remaining_fields)
