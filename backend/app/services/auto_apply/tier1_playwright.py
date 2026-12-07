@@ -519,12 +519,36 @@ _FIND_CREATE_ACCOUNT_LINK_JS = """
     return rect.width > 0 && rect.height > 0;
   };
   document.querySelectorAll('[data-wp-create-link]').forEach((n) => n.removeAttribute('data-wp-create-link'));
-  const re = /^(create (an |a new |new |your |my )?(account|profile)|sign up( now| here)?|register( now| here)?|new user\\??|create one|join now)$/;
+  const re = /(create (an |a new |new |your |my )?(account|profile)|\\bsign ?up\\b|\\bregister\\b|new user|create one|join now|need an account|don'?t have an account)/;
   for (const el of document.querySelectorAll('a, button, [role="button"], [role="link"]')) {
     if (!isVisible(el)) continue;
-    const label = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+    const label = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase().replace(/’/g, "'");
+    if (label.length > 60) continue;
     if (re.test(label) || el.getAttribute('data-automation-id') === 'createAccountLink') {
       el.setAttribute('data-wp-create-link', '1');
+      return label;
+    }
+  }
+  return null;
+}
+"""
+
+# "Apply as guest" / "Continue without an account": no login needed at all.
+_FIND_GUEST_OPTION_JS = """
+() => {
+  const isVisible = (el) => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  document.querySelectorAll('[data-wp-guest]').forEach((n) => n.removeAttribute('data-wp-guest'));
+  const re = /^(apply|continue|proceed)( as (a )?guest| without (an |creating an |signing in|logging in|account)( account)?)$|^guest (apply|application|checkout)$/;
+  for (const el of document.querySelectorAll('a, button, [role="button"], input[type="button"]')) {
+    if (!isVisible(el)) continue;
+    const label = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+    if (label.length <= 50 && re.test(label)) {
+      el.setAttribute('data-wp-guest', '1');
       return label;
     }
   }
@@ -636,7 +660,13 @@ class Tier1PlaywrightFiller:
 
         creds = self.credential_store.get_credentials(tenant_host)
         if creds is None:
+            self._note("sign-in page, but no saved login (not even \"everything\")")
             return "sign_in" if pause_without_creds else None
+        self._note(
+            "sign-in page: trying the saved login for this site"
+            if self._has_site_login(tenant_host)
+            else "sign-in page: trying your catch-all (\"everything\") login"
+        )
 
         email, password = creds
         if info.get("hasEmail"):
@@ -667,7 +697,9 @@ class Tier1PlaywrightFiller:
             except PlaywrightError:
                 still = None
             if isinstance(still, dict) and still.get("found"):
+                self._note("login didn't go through (no account yet, or wrong password)")
                 return "sign_in"
+            self._note("signed in")
         return None
 
     async def _click_and_settle(
@@ -801,14 +833,18 @@ class Tier1PlaywrightFiller:
         root = await self._resolve_target_root(page, "generic")
         info = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
         if not info.get("found"):
-            if await root.evaluate(_FIND_CREATE_ACCOUNT_LINK_JS) is None:
+            link = await root.evaluate(_FIND_CREATE_ACCOUNT_LINK_JS)
+            if link is None:
+                self._note("no Create account / Sign up link on the page")
                 return page, "sign_in"
+            self._note(f"clicking {link!r} to make an account")
             page = await self._click_and_settle(
                 context, page, root, '[data-wp-create-link="1"]'
             )
             root = await self._resolve_target_root(page, "generic")
             info = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
             if not info.get("found"):
+                self._note("signup page has no password + confirm-password boxes")
                 return page, "sign_in"
 
         # Use the catch-all login if there is one (the user knows it), else a
@@ -843,6 +879,10 @@ class Tier1PlaywrightFiller:
             root, "generic", Path(""), profile, tenant_host
         )
         if remaining:
+            self._note(
+                "signup form asks for things I can't answer: "
+                + ", ".join(f.get("label", "?") for f in remaining)[:200]
+            )
             return page, "sign_in"
 
         btn = next(
@@ -853,8 +893,13 @@ class Tier1PlaywrightFiller:
             None,
         )
         if btn is None:
+            self._note(
+                "no Create account button; saw "
+                + str([b["label"] for b in info.get("buttons", [])][:8])
+            )
             return page, "sign_in"
 
+        self._note(f"creating the account ({btn['label']!r}); login saved for {tenant_host}")
         self.credential_store.set_credentials(tenant_host, email_addr, password)
         since = datetime.now(timezone.utc)
         page = await self._click_and_settle(
@@ -871,7 +916,9 @@ class Tier1PlaywrightFiller:
             )
         still = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
         if still.get("found"):
-            return page, "sign_in"  # rejected (e.g. account already exists)
+            self._note("site didn't accept the signup (account may already exist)")
+            return page, "sign_in"
+        self._note("account created")
         return page, None
 
     async def _fill_generic_flow(
@@ -896,6 +943,8 @@ class Tier1PlaywrightFiller:
         advanced = False
         account_attempted = False
         inbox_attempts = 0
+        captcha_noted = False
+        guest_clicked = False
 
         for _ in range(GENERIC_MAX_STEPS):
             gate = await detect_otp_or_captcha(page)
@@ -909,9 +958,30 @@ class Tier1PlaywrightFiller:
                 if gate is None:
                     entry_hops = 0
                     continue
+            if gate == "captcha":
+                # A CAPTCHA at the bottom of an application form is the human's
+                # to tick before Submit; only a CAPTCHA wall blocks filling.
+                probe = await (await self._resolve_target_root(page, ats_type)).evaluate(
+                    _PAGE_STATE_JS
+                )
+                if probe.get("fieldCount", 0) >= 2 or probe.get("hasFile"):
+                    if not captcha_noted:
+                        self._note("CAPTCHA on the form: filling anyway; tick it before Submit")
+                        captcha_noted = True
+                    gate = None
             if gate is not None:
+                self._note(f"paused: {gate}")
                 return page, filled_total, remaining, reached_review, gate
             root = await self._resolve_target_root(page, ats_type)
+
+            guest = await root.evaluate(_FIND_GUEST_OPTION_JS)
+            if guest and not guest_clicked:
+                guest_clicked = True
+                self._note(f"clicking {guest!r} (no account needed)")
+                page = await self._click_and_settle(
+                    context, page, root, '[data-wp-guest="1"]', ats_type
+                )
+                continue
 
             signup = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
             if signup.get("found") and not self._has_site_login(tenant_host):

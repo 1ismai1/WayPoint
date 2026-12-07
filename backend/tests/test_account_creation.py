@@ -184,3 +184,86 @@ async def test_without_inbox_pauses_after_creating_account(
         assert creds.get_credentials("127.0.0.1") is not None  # login kept for Resume
     finally:
         await manager.close()
+
+
+# ---- CAPTCHA: solved widgets don't block, CAPTCHAs on forms don't stop filling
+
+
+@pytest.mark.asyncio
+async def test_solved_turnstile_is_not_a_gate_and_wall_still_is(base_url):
+    from playwright.async_api import async_playwright
+
+    from app.services.auto_apply.guardrails import detect_otp_or_captcha
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(args=["--no-sandbox"])
+        try:
+            page = await browser.new_page()
+            await page.goto(f"{base_url}/captcha_form_solved.html")
+            assert await detect_otp_or_captcha(page) is None
+            await page.goto(f"{base_url}/captcha_wall.html")
+            assert await detect_otp_or_captcha(page) == "captcha"
+        finally:
+            await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_unsolved_captcha_on_form_still_gets_filled(tmp_path, base_url, stores, resume, profile):
+    manager, port, result = await _run(
+        tmp_path, stores, resume, profile, f"{base_url}/captcha_form_unsolved.html", None
+    )
+    try:
+        assert result.auth_pause_reason is None
+        assert result.filled_count == 2
+        assert any("CAPTCHA" in n for n in result.notes)
+        p, browser, page = await _page_with(port, "captcha_form_unsolved.html")
+        try:
+            assert await page.evaluate("() => window.__submitted") is False
+        finally:
+            await browser.close()
+            await p.stop()
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_captcha_wall_pauses(tmp_path, base_url, stores, resume, profile):
+    manager, port, result = await _run(
+        tmp_path, stores, resume, profile, f"{base_url}/captcha_wall.html", None
+    )
+    try:
+        assert result.auth_pause_reason == "captcha"
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_guest_option_beats_signing_in(tmp_path, base_url, stores, resume, profile):
+    manager, port, result = await _run(
+        tmp_path, stores, resume, profile, f"{base_url}/guest_posting.html", None
+    )
+    try:
+        assert result.auth_pause_reason is None
+        assert result.page_url and "generic_apply_step2.html" in result.page_url
+        assert any("guest" in n for n in result.notes)
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_catch_all_login_falls_through_to_account_creation(
+    tmp_path, base_url, stores, resume, profile
+):
+    _, creds = stores
+    creds.set_credentials("everything", "me@example.com", "My-Own-Pass1!")
+    inbox = _FakeInbox(lambda: VerificationHit(link=f"{base_url}/acct_verified.html"))
+    manager, port, result = await _run(
+        tmp_path, stores, resume, profile, f"{base_url}/acct_posting.html", inbox
+    )
+    try:
+        notes = " | ".join(result.notes)
+        assert "catch-all" in notes and "didn't go through" in notes
+        assert "creating the account" in notes
+        assert result.page_url and "generic_apply_step2.html" in result.page_url
+    finally:
+        await manager.close()

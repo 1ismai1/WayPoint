@@ -181,7 +181,16 @@ _DETECT_AUTH_GATE_JS = """
     }
     return true;
   };
-  const explicitCaptchaSelectors = [
+  // A widget the human (or the site) already solved leaves its token in a
+  // hidden response field: Turnstile's green "Success!", reCAPTCHA's tick.
+  const tokenFields = Array.from(document.querySelectorAll(
+    'input[name="cf-turnstile-response"], textarea[name="g-recaptcha-response"], ' +
+    'textarea[name="h-captcha-response"], input[name="h-captcha-response"]'
+  ));
+  const captchaSolved = tokenFields.length > 0 &&
+    tokenFields.every((el) => (el.value || '').trim().length > 0);
+
+  const explicitCaptchaSelectors = captchaSolved ? [] : [
     'iframe[src*="recaptcha"]',
     'iframe[src*="hcaptcha"]',
     'iframe[src*="challenges.cloudflare.com"]',
@@ -197,7 +206,7 @@ _DETECT_AUTH_GATE_JS = """
       }
     }
   }
-  const genericCaptchaSelectors = [
+  const genericCaptchaSelectors = captchaSolved ? [] : [
     '[id*="captcha" i]',
     '[class*="captcha" i]',
     '[aria-label*="captcha" i]',

@@ -502,6 +502,14 @@ class AutoApplyOrchestrator:
                         )
 
                 if tier1_result.auth_pause_reason:
+                    if tier1_result.notes:
+                        await self._emit_event(
+                            job_id=job_id,
+                            stage="tier1_notes",
+                            status=JobStatus.FILLING.value,
+                            message="Steps: " + " | ".join(tier1_result.notes[-5:]),
+                            secrets=secrets,
+                        )
                     self._transition_job(
                         db_session_factory, job_id, JobStatus.NEEDS_HUMAN_AUTH
                     )
