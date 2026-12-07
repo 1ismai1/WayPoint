@@ -11,6 +11,7 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.services.auto_apply.choice_answers import home_area, location_rank
 from app.db.models import VALID_TRANSITIONS, DaemonState, Job, JobStatus
 from app.services.auto_apply import AutoApplyOrchestrator
 from app.services.gatekeeper import Gatekeeper, GatekeeperResult
@@ -157,9 +158,18 @@ class AutopilotWorker:
                     Job.id.asc(),
                 )
             )
-            if limit is not None:
-                query = query.limit(limit)
             pending_jobs = list(session.scalars(query).all())
+            # Hand-promoted first, then near you, rest of Canada, unknown, US.
+            home = home_area()
+            pending_jobs.sort(
+                key=lambda j: (
+                    j.status != JobStatus.READY_FOR_REVIEW.value,
+                    location_rank(j.location, j.url, home),
+                    j.id,
+                )
+            )
+            if limit is not None:
+                pending_jobs = pending_jobs[:limit]
             batch_items = [
                 (j.id, j.title, j.company, j.description or "") for j in pending_jobs
             ]

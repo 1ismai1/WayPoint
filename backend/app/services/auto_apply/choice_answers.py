@@ -163,7 +163,7 @@ _CA_PROVINCES = r"AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT"
 _CA_CITIES = (
     "toronto", "ottawa", "waterloo", "kitchener", "markham", "mississauga", "vancouver",
     "burnaby", "montreal", "montréal", "calgary", "edmonton", "winnipeg", "halifax",
-    "quebec", "québec", "victoria", "hamilton", "london, on", "kanata", "oakville",
+    "quebec", "québec", "victoria", "hamilton", "london, on", "kanata",
 )
 _US_STATES = (
     "AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV"
@@ -175,9 +175,7 @@ def job_country(location: str | None, url: str | None = None) -> str | None:
     """Best guess at the job's country: "US", "Canada" or None when unclear."""
     loc = location or ""
     low = _norm(loc)
-    if "canada" in low or re.search(rf"(?:^|,\s*)({_CA_PROVINCES})\b", loc) or any(
-        c in low for c in _CA_CITIES
-    ):
+    if "canada" in low or re.search(rf"(?:^|,\s*)({_CA_PROVINCES})\b", loc):
         return "Canada"
     if (
         re.search(r"united states|\busa\b|\bu\.s\.?\b", low)
@@ -185,6 +183,8 @@ def job_country(location: str | None, url: str | None = None) -> str | None:
         or re.search(rf",\s*({_US_STATES})\b", loc)
     ):
         return "US"
+    if any(c in low for c in _CA_CITIES):
+        return "Canada"
     host = re.sub(r"^https?://", "", (url or "").lower()).split("/")[0]
     if host.endswith(".ca"):
         return "Canada"
@@ -200,3 +200,41 @@ def profile_for_job(profile: Any, location: str | None, url: str | None = None) 
         profile.requires_sponsorship_us if country == "US" else profile.requires_sponsorship_canada
     )
     return profile.model_copy(update={"job_country": country, "requires_sponsorship": sponsor})
+
+
+_PROVINCE_NAMES = {
+    "AB": "alberta", "BC": "british columbia", "MB": "manitoba", "NB": "new brunswick",
+    "NL": "newfoundland", "NS": "nova scotia", "ON": "ontario", "PE": "prince edward island",
+    "QC": "quebec", "SK": "saskatchewan",
+}
+
+
+def home_area() -> tuple[str, str]:
+    """(city, province) from the local profile; ("", "") if unknown. Never hard-coded."""
+    try:
+        from app.services.profile_store import ProfileStore
+
+        p = ProfileStore().load()
+        return (p.city or "").strip(), (p.province_state or "").strip().upper()
+    except Exception:  # noqa: BLE001
+        return "", ""
+
+
+def location_rank(
+    location: str | None, url: str | None = None, home: tuple[str, str] | None = None
+) -> int:
+    """Priority: 0 your city / province, 1 rest of Canada, 2 unknown, 3 US."""
+    country = job_country(location, url)
+    if country == "US":
+        return 3
+    city, prov = home or ("", "")
+    low = _norm(location or "")
+    if location and (
+        (city and _norm(city) in low)
+        or (prov and re.search(rf"(?:^|,\s*){re.escape(prov)}\b", location))
+        or (prov in _PROVINCE_NAMES and _PROVINCE_NAMES[prov] in low)
+    ):
+        return 0
+    if country == "Canada":
+        return 1
+    return 2

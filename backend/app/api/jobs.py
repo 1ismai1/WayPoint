@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from app.services.auto_apply.choice_answers import home_area, location_rank
 from app.db.models import Job, JobStatus
 from app.services.ats_detector import detect_ats
 from app.services.career_ops_bridge import CareerOpsBridge
@@ -221,6 +222,9 @@ def list_jobs(
     )
     with db_session_factory() as session:
         jobs = list(session.scalars(stmt).all())
+    # Canadian jobs (local first) above US ones; fit score order kept within each.
+    home = home_area()
+    jobs.sort(key=lambda j: {0: 0, 1: 0, 2: 1}.get(location_rank(j.location, j.url, home), 2))
     return [serialize_job(job) for job in jobs]
 
 

@@ -188,7 +188,7 @@ async def test_jobspy_runs_every_role_group_in_canada_and_us_and_dedupes(tmp_pat
     monkeypatch.setattr(scout, "_canonicalize_posting_url", AsyncMock(side_effect=lambda u: u))
     summary = await scout.run_cycle(enable_jobspy=True)
 
-    assert len(calls) == len(DEFAULT_JOBSPY_SEARCHES) == 6
+    assert len(calls) == len(scout.jobspy_searches) >= len(DEFAULT_JOBSPY_SEARCHES) == 6
     assert {c["country_indeed"] for c in calls} == {"canada", "usa"}
     assert all(c["fetch_description"] for c in calls)
     assert any("FPGA" in c["search_term"] for c in calls)

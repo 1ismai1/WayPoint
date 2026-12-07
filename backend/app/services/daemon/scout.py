@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
+from app.services.auto_apply.choice_answers import home_area, job_country
 from app.db.models import DaemonState, Job, JobStatus
 from app.services.ats_detector import detect_ats
 from app.services.career_ops_bridge import CareerOpsBridge, posting_date
@@ -96,12 +97,25 @@ _JOBSPY_LOCATIONS = (
     {"location": "Canada", "country_indeed": "canada"},
     {"location": "United States", "country_indeed": "usa"},
 )
-# Every role group x every country; override with "jobspy_searches" in career-ops/boards.json.
+# Canada before the US; override with "jobspy_searches" in career-ops/boards.json.
 DEFAULT_JOBSPY_SEARCHES: list[dict[str, Any]] = [
     {"term": f"{roles} {_INTERN_TERMS}", **loc, "results_wanted": 25, "hours_old": 72}
-    for roles in _JOBSPY_ROLE_GROUPS
     for loc in _JOBSPY_LOCATIONS
+    for roles in _JOBSPY_ROLE_GROUPS
 ]
+
+
+def default_jobspy_searches(home: tuple[str, str]) -> list[dict[str, Any]]:
+    """Searches near your profile's city first (~60 mi), then Canada, then the US."""
+    city, prov = home
+    local: list[dict[str, Any]] = []
+    if city and job_country(f"{city}, {prov}") == "Canada":
+        local = [
+            {"term": f"{roles} {_INTERN_TERMS}", "location": f"{city}, {prov}",
+             "country_indeed": "canada", "distance": 60, "results_wanted": 25, "hours_old": 72}
+            for roles in _JOBSPY_ROLE_GROUPS
+        ]
+    return local + DEFAULT_JOBSPY_SEARCHES
 
 
 class ScoutService:
@@ -149,7 +163,7 @@ class ScoutService:
         self.jobspy_searches = list(
             jobspy_searches
             if jobspy_searches is not None
-            else boards_cfg.get("jobspy_searches") or DEFAULT_JOBSPY_SEARCHES
+            else boards_cfg.get("jobspy_searches") or default_jobspy_searches(home_area())
         )
         self._jobspy_pause_s = jobspy_pause_s
 
@@ -292,6 +306,7 @@ class ScoutService:
                 country_indeed=search.get("country_indeed", "canada"),
                 results_wanted=int(search.get("results_wanted", 40)),
                 hours_old=int(search.get("hours_old", 72)),
+                distance=int(search.get("distance", 50)),
                 fetch_description=True,
                 verbose=0,
             )
