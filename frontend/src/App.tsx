@@ -884,6 +884,7 @@ export function App() {
                     setStageStep(1);
                   }}
                   onTransitionStatus={handleTransitionStatus}
+                  onRejectJob={handleRejectJob}
                 />
               )}
 

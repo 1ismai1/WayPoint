@@ -6,6 +6,7 @@ interface KanbanViewProps {
   scoringPending?: number;
   onInspectJob: (jobId: number) => void;
   onTransitionStatus: (jobId: number, status: JobStatus) => Promise<void> | void;
+  onRejectJob?: (jobId: number) => Promise<void> | void;
 }
 
 const KANBAN_COLUMNS: Array<{
@@ -30,6 +31,7 @@ export function KanbanView({
   scoringPending = 0,
   onInspectJob,
   onTransitionStatus,
+  onRejectJob,
 }: KanbanViewProps) {
   return (
     <div className="space-y-3">
@@ -112,14 +114,25 @@ export function KanbanView({
                       </div>
 
                       {j.status === "SCOUTED" && (
-                        <div className="px-3 pb-2.5 pt-1 border-t border-[#DCE6E8] bg-[#F4F8F8]">
+                        <div className="px-3 pb-2.5 pt-1 border-t border-[#DCE6E8] bg-[#F4F8F8] flex gap-1.5">
                           <button
                             type="button"
                             onClick={() => onTransitionStatus(j.id, "READY_FOR_REVIEW")}
-                            className="w-full py-1 px-2 rounded-[4px] bg-[#3C1642] hover:bg-[#086375] text-white text-xs font-mono cursor-pointer transition"
+                            className="flex-1 py-1 px-2 rounded-[4px] bg-[#3C1642] hover:bg-[#086375] text-white text-xs font-mono cursor-pointer transition"
                           >
                             Promote -&gt; Review
                           </button>
+                          {onRejectJob && (
+                            <button
+                              type="button"
+                              onClick={() => onRejectJob(j.id)}
+                              title="Reject this job"
+                              aria-label={`Reject ${j.company} ${j.title}`}
+                              className="px-2.5 py-1 rounded-[4px] border border-[#DCE6E8] bg-white text-[#64748B] text-xs font-mono cursor-pointer transition hover:bg-red-500 hover:border-red-500 hover:text-white"
+                            >
+                              ✕
+                            </button>
+                          )}
                         </div>
                       )}
 
