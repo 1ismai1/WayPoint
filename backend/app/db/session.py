@@ -42,6 +42,7 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "user_grade_note": "TEXT",
         "listing_url": "VARCHAR(2048)",
         "direct_link_checked_at": "DATETIME",
+        "posted_at": "VARCHAR(32)",
     },
 }
 

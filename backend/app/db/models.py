@@ -84,6 +84,7 @@ class Job(Base):
     user_fit_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
     user_grade_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     # LinkedIn / Indeed page the job was found on, when url is the employer's own.
+    posted_at: Mapped[str | None] = mapped_column(String(32), nullable=True)  # YYYY-MM-DD from source
     listing_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     # Last time we looked for the employer's own posting (job-board jobs only).
     direct_link_checked_at: Mapped[datetime | None] = mapped_column(

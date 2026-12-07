@@ -19,7 +19,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.models import DaemonState, Job, JobStatus
 from app.services.ats_detector import detect_ats
-from app.services.career_ops_bridge import CareerOpsBridge
+from app.services.career_ops_bridge import CareerOpsBridge, posting_date
 from app.services.direct_link_finder import (
     is_job_board_skip_reason,
     DirectLinkFinder,
@@ -51,6 +51,7 @@ class _RawPosting:
     location: str = ""
     source: str = "scout"
     description: str | None = None
+    posted_at: str | None = None
 
 
 def _load_boards_config(career_ops_dir: Path) -> dict[str, list[Any]]:
@@ -176,6 +177,7 @@ class ScoutService:
                     location=location,
                     source="greenhouse_api",
                     description=str(item.get("content") or "").strip() or None,
+                    posted_at=posting_date(item.get("first_published") or item.get("updated_at")),
                 )
             )
         return postings
@@ -206,6 +208,7 @@ class ScoutService:
                     location=location,
                     source="lever_api",
                     description=str(item.get("descriptionPlain") or "").strip() or None,
+                    posted_at=posting_date(item.get("createdAt")),
                 )
             )
         return postings
@@ -232,6 +235,7 @@ class ScoutService:
                     location=str(item.get("location") or "").strip(),
                     source="ashby_api",
                     description=str(item.get("descriptionPlain") or "").strip() or None,
+                    posted_at=posting_date(item.get("publishedAt")),
                 )
             )
         return postings
@@ -311,6 +315,7 @@ class ScoutService:
                     location=_safe_text(row.get("location")),
                     source=f"jobspy:{_safe_text(row.get('site')) or 'board'}",
                     description=_safe_text(row.get("description")) or None,
+                    posted_at=posting_date(row.get("date_posted")),
                 )
             )
         return postings
@@ -454,6 +459,7 @@ class ScoutService:
                 url=item.url,
                 location=item.location,
                 source=item.source or "career-ops",
+                posted_at=getattr(item, "posted_at", None),
             )
             for item in scanned
         ]
@@ -496,6 +502,7 @@ class ScoutService:
                                 source=item.source,
                                 ats_type=detect_ats(canon_url),
                                 description=item.description,
+                                posted_at=item.posted_at,
                                 status=JobStatus.SCOUTED.value,
                             )
                         )

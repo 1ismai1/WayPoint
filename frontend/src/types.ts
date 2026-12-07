@@ -50,6 +50,7 @@ export interface Job {
   title: string;
   company: string;
   location: string | null;
+  posted_at?: string | null;
   source: string;
   ats_type: AtsType | string | null;
   description: string | null;

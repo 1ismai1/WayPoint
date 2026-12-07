@@ -7,6 +7,7 @@ import io
 import json
 import re
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -52,6 +53,7 @@ class ScannedPosting(BaseModel):
     url: str
     location: str = ""
     source: str = "career-ops"
+    posted_at: str | None = None
 
 
 class TailoredPdfResult(BaseModel):
@@ -333,9 +335,33 @@ def _load_pipeline_and_history_metadata(career_ops_dir: Path) -> dict[str, dict[
                     "company": posting.company or existing.get("company", ""),
                     "location": posting.location or existing.get("location", ""),
                     "source": existing.get("source", posting.source),
+                    "posted_at": posting.posted_at or existing.get("posted_at") or "",
                 }
 
     return metadata
+
+
+def posting_date(value: Any) -> str | None:
+    """Normalize a source's posting date (ISO string, epoch s/ms, date) to YYYY-MM-DD."""
+    if value is None or value == "":
+        return None
+    try:
+        if hasattr(value, "isoformat") and not isinstance(value, str):
+            value = str(value.isoformat())
+        if isinstance(value, (int, float)):
+            if value != value or value <= 0:  # NaN / empty
+                return None
+            secs = value / 1000 if value > 1e11 else value
+            return datetime.fromtimestamp(secs, tz=timezone.utc).date().isoformat()
+        text = str(value).strip()
+        m = re.match(r"(\d{4}-\d{2}-\d{2})", text)
+        if m:
+            return m.group(1)
+        if text.isdigit():
+            return posting_date(int(text))
+    except (ValueError, OverflowError, OSError):
+        return None
+    return None
 
 
 def _parse_pipeline_line(line: str) -> ScannedPosting | None:
@@ -344,8 +370,12 @@ def _parse_pipeline_line(line: str) -> ScannedPosting | None:
         return None
     raw_parts = [part.strip() for part in match.group(1).split("|")]
     parts: list[str] = []
+    posted = None
     for part in raw_parts:
-        if part.startswith(("posted:", "trust:", "note:")):
+        if part.startswith("posted:"):
+            posted = posting_date(part[len("posted:"):].strip())
+            continue
+        if part.startswith(("trust:", "note:")):
             continue
         parts.append(part)
     if not parts or not parts[0].startswith(("http://", "https://")):
@@ -360,6 +390,7 @@ def _parse_pipeline_line(line: str) -> ScannedPosting | None:
         url=url,
         location=location,
         source="career-ops",
+        posted_at=posted,
     )
 
 
@@ -378,6 +409,10 @@ def _postings_from_dict_list(items: list[Any]) -> list[ScannedPosting]:
                 url=url,
                 location=str(item.get("location") or "").strip(),
                 source=str(item.get("source") or item.get("portal") or "career-ops").strip(),
+                posted_at=posting_date(
+                    item.get("posted_at") or item.get("date_posted") or item.get("posted")
+                    or item.get("publishedAt") or item.get("published_date")
+                ),
             )
         )
     return postings
@@ -466,6 +501,7 @@ def _parse_scan_output(stdout: str, career_ops_dir: Path) -> tuple[list[ScannedP
                             url=url,
                             location=info.get("location", ""),
                             source=info.get("source", "career-ops"),
+                            posted_at=info.get("posted_at") or None,
                         )
                     )
                 return postings, True, parsed

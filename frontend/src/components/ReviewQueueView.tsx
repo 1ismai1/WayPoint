@@ -321,6 +321,7 @@ export function ReviewQueueView({
                     )}
                     <p className="text-xs font-mono text-white/75 mt-1">
                       {displayJob.location || "Remote / Flexible"} ·{" "}
+                      {displayJob.posted_at ? `Posted ${displayJob.posted_at} · ` : ""}
                       {displayJob.notes ||
                         (displayJob.term_months ? `${displayJob.term_months}-Mo Co-op` : "Co-op")}
                     </p>
