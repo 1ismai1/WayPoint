@@ -1,0 +1,19 @@
+<!doctype html>
+<html><head><title>Fields revealed by answers</title></head>
+<body>
+<form onsubmit="window.__submitted = true; return false;">
+  <label for="email">Email *</label><input id="email" required>
+  <div id="legal" style="display:none">
+    <h3>Legal Name</h3>
+    <label for="legal_first">First Name *</label><input id="legal_first" required>
+    <label for="legal_city">City *</label><input id="legal_city" required>
+  </div>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+  // Like Eightfold: the next block only renders once the previous answer is in.
+  document.getElementById('email').addEventListener('input', () => {
+    document.getElementById('legal').style.display = 'block';
+  });
+</script>
+</body></html>

@@ -520,3 +520,22 @@ async def test_react_select_dropdowns_filled_from_profile(tmp_path, base_url, st
         assert "degree--0" not in left and "emp-end-month" not in left and "end-year-0" not in left
     finally:
         await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_fields_revealed_by_earlier_answers_get_filled(tmp_path, base_url, stores, resume, profile):
+    profile.city = "Testville"
+    manager, port, result = await _run_fill(
+        tmp_path, stores, resume, profile, f"{base_url}/revealed_fields.html"
+    )
+    try:
+        p, browser, page = await _page_with(port, "revealed_fields.html")
+        try:
+            assert await page.locator("#email").input_value() == "candidate@example.com"
+            assert await page.locator("#legal_first").input_value() == profile.first_name
+            assert await page.locator("#legal_city").input_value() == "Testville"
+        finally:
+            await browser.close()
+            await p.stop()
+    finally:
+        await manager.close()

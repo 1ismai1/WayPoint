@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import secrets
@@ -1482,6 +1483,28 @@ class Tier1PlaywrightFiller:
             return False
 
     async def _fill_visible_fields(
+        self,
+        root: Page | Frame,
+        ats_type: ATSType,
+        resume_path: Path,
+        profile: CandidateProfile,
+        tenant_host: str,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """Fill, then look again: answers can reveal new fields (Eightfold shows
+        Legal Name / Address only after earlier questions are answered)."""
+        total = 0
+        remaining: list[dict[str, Any]] = []
+        for _ in range(3):
+            filled, remaining = await self._fill_visible_fields_once(
+                root, ats_type, resume_path, profile, tenant_host
+            )
+            total += filled
+            if filled == 0:
+                break
+            await asyncio.sleep(0.4)  # let the page render what the answers revealed
+        return total, remaining
+
+    async def _fill_visible_fields_once(
         self,
         root: Page | Frame,
         ats_type: ATSType,
