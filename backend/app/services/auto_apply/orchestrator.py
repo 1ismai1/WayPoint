@@ -134,6 +134,8 @@ class AutoApplyOrchestrator:
         self.tier1_filler = tier1_filler
         self.tier2_runner = tier2_runner
         self._active_job_ids: set[int] = set()
+        self._job_tasks: dict[int, asyncio.Task[Any]] = {}
+        self._stop_requested: set[int] = set()
         self.profile_store = profile_store
         self.memory_store = memory_store
         self.credential_store = credential_store or getattr(
@@ -331,14 +333,58 @@ class AutoApplyOrchestrator:
         """Execute Tier 1 -> optional Tier 2 auto-apply pipeline for a READY_FOR_REVIEW job."""
         self._active_job_ids.add(job_id)
         try:
-            if not await self._swap_job_board_for_apply_url(job_id, db_session_factory):
-                return JobStatus.SKIPPED
-            self._transition_job(
-                db_session_factory, job_id, JobStatus.FILLING, JobStatus.READY_FOR_REVIEW
+            return await self._run_stoppable(
+                job_id, db_session_factory, self._run_job_inner(job_id, db_session_factory)
             )
-            return await self._execute_filling_pipeline(job_id, db_session_factory)
         finally:
             self._active_job_ids.discard(job_id)
+
+    async def _run_job_inner(self, job_id: int, db_session_factory: sessionmaker) -> JobStatus:
+        if not await self._swap_job_board_for_apply_url(job_id, db_session_factory):
+            return JobStatus.SKIPPED
+        self._transition_job(
+            db_session_factory, job_id, JobStatus.FILLING, JobStatus.READY_FOR_REVIEW
+        )
+        return await self._execute_filling_pipeline(job_id, db_session_factory)
+
+    async def _run_stoppable(
+        self, job_id: int, db_session_factory: sessionmaker, coro: Any
+    ) -> JobStatus:
+        """Run a fill as its own task so the Stop button can cancel it cleanly."""
+        task = asyncio.ensure_future(coro)
+        self._job_tasks[job_id] = task
+        try:
+            return await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if job_id not in self._stop_requested or (current and current.cancelling()):
+                raise
+            with db_session_factory() as session:
+                job = session.get(Job, job_id)
+                if job is not None and job.status == JobStatus.FILLING.value:
+                    job.transition_to(JobStatus.READY_FOR_REVIEW)
+                    session.commit()
+            await self._emit_event(
+                job_id=job_id,
+                stage="stopped",
+                status=JobStatus.READY_FOR_REVIEW.value,
+                message="Stopped by you. The browser tab stays open.",
+                secrets=[],
+            )
+            return JobStatus.READY_FOR_REVIEW
+        finally:
+            self._job_tasks.pop(job_id, None)
+            self._stop_requested.discard(job_id)
+
+    def stop_all(self) -> list[int]:
+        """Cancel every running fill (any tier or agent). Returns the job ids."""
+        stopped = []
+        for job_id, task in list(self._job_tasks.items()):
+            if not task.done():
+                self._stop_requested.add(job_id)
+                task.cancel()
+                stopped.append(job_id)
+        return stopped
 
     def is_running(self, job_id: int) -> bool:
         """True while a fill for this job is actually in progress in this process."""
@@ -417,8 +463,10 @@ class AutoApplyOrchestrator:
             self._transition_job(
                 db_session_factory, job_id, JobStatus.FILLING, JobStatus.NEEDS_HUMAN_AUTH
             )
-            return await self._execute_filling_pipeline(
-                job_id, db_session_factory, resume=True
+            return await self._run_stoppable(
+                job_id,
+                db_session_factory,
+                self._execute_filling_pipeline(job_id, db_session_factory, resume=True),
             )
         finally:
             self._active_job_ids.discard(job_id)

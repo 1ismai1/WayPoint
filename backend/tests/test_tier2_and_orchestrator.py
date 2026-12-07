@@ -927,3 +927,36 @@ async def test_tier2_cleanup_does_not_crash_when_attachment_fails_after_connect_
     assert fake_browser.closed is True
     assert pg1 in removed_pages
     assert len(ctx1.removed_listeners) == 1
+
+
+@pytest.mark.asyncio
+async def test_stop_all_cancels_fill_and_resets_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    session_factory, profile_store, memory_store, cred_store, job_id = _setup_env(
+        tmp_path, monkeypatch
+    )
+    started = asyncio.Event()
+
+    class _SlowTier1(Tier1PlaywrightFiller):
+        async def fill(self, **kwargs) -> Tier1Result:
+            started.set()
+            await asyncio.sleep(60)
+            raise AssertionError("should have been stopped")
+
+    orchestrator = AutoApplyOrchestrator(
+        browser_manager=_FakeBrowserManager(),
+        tier1_filler=_SlowTier1(memory_store, cred_store),
+        tier2_runner=Tier2BrowserUseRunner(Settings()),
+        profile_store=profile_store,
+        memory_store=memory_store,
+        credential_store=cred_store,
+        notifier=lambda _t, _m: None,
+    )
+    run = asyncio.create_task(orchestrator.run_job(job_id, session_factory))
+    await asyncio.wait_for(started.wait(), 10)
+    assert orchestrator.stop_all() == [job_id]
+    status = await asyncio.wait_for(run, 10)
+    assert status == JobStatus.READY_FOR_REVIEW
+    assert not orchestrator.is_running(job_id)
+    with session_factory() as session:
+        assert session.get(Job, job_id).status == JobStatus.READY_FOR_REVIEW.value
+    assert orchestrator.stop_all() == []

@@ -216,6 +216,11 @@ export const apiClient = {
     );
   },
 
+  /** Stop button: cancels any running fill, scan, grading or autopilot cycle. */
+  stopAll(): Promise<{ stopped: string[] }> {
+    return requestJson<{ stopped: string[] }>("/api/daemon/stop", { method: "POST" }, 10000);
+  },
+
   /** Starts a scan in the background; poll fetchDaemonStatus() for progress. */
   scanNow(): Promise<ScanStartResponse> {
     return requestJson<ScanStartResponse>("/api/daemon/scan-now", { method: "POST" }, 15000);

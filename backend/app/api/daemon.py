@@ -165,3 +165,27 @@ async def grade_batch(request: Request, count: int = 10) -> dict[str, Any]:
     app_state.grade_task = asyncio.create_task(_background())
     await asyncio.sleep(0)
     return {"started": True, "busy": True, "count": count}
+
+
+@router.post("/stop")
+async def stop_everything(request: Request) -> dict[str, Any]:
+    """Stop button: cancel any running auto-fill, scan, grading or autopilot cycle.
+
+    Jobs mid-fill go back to Ready for Review; the browser stays open.
+    """
+    app_state = request.app.state
+    stopped: list[str] = []
+    orchestrator = getattr(app_state, "orchestrator", None)
+    if orchestrator is not None and hasattr(orchestrator, "stop_all"):
+        stopped += [f"fill:{job_id}" for job_id in orchestrator.stop_all()]
+    for name in ("scan_task", "grade_task", "autopilot_task"):
+        task: asyncio.Task | None = getattr(app_state, name, None)
+        if task is not None and not task.done():
+            task.cancel()
+            stopped.append(name.removesuffix("_task"))
+    if "scan" in stopped:
+        app_state.last_scan_error = "Stopped by you"
+    if "grade" in stopped:
+        app_state.last_grade_error = "Stopped by you"
+    await asyncio.sleep(0)
+    return {"stopped": stopped}

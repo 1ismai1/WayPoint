@@ -266,6 +266,7 @@ def create_app(
         session_factory = app.state.db_session_factory
         if session_factory is None:
             return
+        app.state.autopilot_task = asyncio.current_task()  # so Stop can cancel it
         await run_autopilot_cycle(
             db_session_factory=session_factory,
             scout_service=app.state.scout_service,

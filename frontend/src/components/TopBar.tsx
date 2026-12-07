@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { apiClient } from "../api/client";
 import type { WorkspaceView } from "../types";
 
 interface TopBarProps {
@@ -26,6 +28,17 @@ export function TopBar({
       ? "[02] Pipeline Kanban"
       : "[03] Scout & Rules";
 
+  const [stopMsg, setStopMsg] = useState<string | null>(null);
+  const onStop = async () => {
+    try {
+      const res = await apiClient.stopAll();
+      setStopMsg(res.stopped.length ? "STOPPED" : "NOTHING RUNNING");
+    } catch {
+      setStopMsg("STOP FAILED");
+    }
+    window.setTimeout(() => setStopMsg(null), 3000);
+  };
+
   return (
     <header className="bg-[#3C1642] border-b border-[#2A0E2F] px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 text-white grain-panel">
       <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
@@ -44,6 +57,14 @@ export function TopBar({
       </div>
 
       <div className="flex flex-wrap items-center gap-2.5">
+        <button
+          type="button"
+          onClick={onStop}
+          title="Stop whatever is running: auto-fill, scan or grading"
+          className="px-3 py-1.5 rounded-[5px] border border-[#F25F5C] bg-[#2A0E2F] text-[#F25F5C] text-xs font-mono font-semibold cursor-pointer transition hover:bg-[#F25F5C] hover:text-white"
+        >
+          {stopMsg ?? "■ STOP"}
+        </button>
         <button
           type="button"
           onClick={onToggleAutopilot}
