@@ -169,7 +169,7 @@ export function App() {
         setAuthPreview(false);
         setSimRunning(true);
         setVramGb("5.8");
-      } else if (ev.stage === "guardrail_triggered" || ev.stage === "awaiting_submit") {
+      } else if (ev.stage === "guardrail_triggered" || ev.stage === "awaiting_submit" || ev.stage === "needs_input") {
         setStageStep(3);
         setAuthPreview(false);
         setSimRunning(false);

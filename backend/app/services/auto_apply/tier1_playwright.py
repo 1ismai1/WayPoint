@@ -25,6 +25,7 @@ from app.services.auto_apply.guardrails import (
 )
 from app.services.credential_store import CATCH_ALL_SCOPES, CredentialStore
 from app.services.inbox_verifier import InboxVerifier
+from app.services.auto_apply.choice_answers import answer_choice, match_option
 from app.services.memory_store import MemoryStore
 from app.services.profile_store import CandidateProfile
 
@@ -1161,6 +1162,26 @@ class Tier1PlaywrightFiller:
         radio_groups: dict[str, dict[str, Any]] = {}
         answered_groups: set[str] = set()
 
+        # Radio questions: pick the option from the profile first (no LLM).
+        by_group: dict[str, list[dict[str, Any]]] = {}
+        for f in fields:
+            if f.get("field_type") == "radio":
+                key = f.get("name") or f.get("question") or f.get("id", "")
+                by_group.setdefault(key, []).append(f)
+        radio_pick: dict[str, str | None] = {}
+        for key, group in by_group.items():
+            question = group[0].get("question") or ""
+            labels = [g.get("label", "") for g in group]
+            pick = answer_choice(question, labels, profile) if question else None
+            if pick is None and question:
+                hint = _resolve_profile_value({**group[0], "label": question}, profile) or (
+                    self.memory_store.lookup_best(question, ats_scope=tenant_host)
+                    or self.memory_store.lookup_best(question, ats_scope=ats_type)
+                )
+                if hint:
+                    pick = match_option(labels, str(hint))
+            radio_pick[key] = pick
+
         for field in fields:
             field_type = field.get("field_type", "")
             token = field["token"]
@@ -1216,11 +1237,20 @@ class Tier1PlaywrightFiller:
             ask = field
             if field_type == "radio" and field.get("question"):
                 ask = {**field, "label": field["question"]}
-            resolved = _resolve_profile_value(ask, profile)
-            if not resolved and ask.get("label"):
+            if field_type == "radio":
+                resolved = radio_pick.get(group_key)
+            else:
+                resolved = _resolve_profile_value(ask, profile)
+            if not resolved and field_type != "radio" and ask.get("label"):
                 resolved = self.memory_store.lookup_best(
                     ask["label"], ats_scope=tenant_host
                 ) or self.memory_store.lookup_best(ask["label"], ats_scope=ats_type)
+            if not resolved and field.get("tag") == "select" and ask.get("label"):
+                resolved = answer_choice(
+                    ask["label"],
+                    [o.get("text", "") for o in field.get("options", []) if o.get("value")],
+                    profile,
+                )
 
             did_fill = False
             if resolved:
@@ -1228,6 +1258,13 @@ class Tier1PlaywrightFiller:
                     option_val = _match_select_option(
                         field.get("options", []), resolved
                     )
+                    if option_val is None:
+                        texts = [o.get("text", "") for o in field.get("options", [])]
+                        hit = match_option(texts, str(resolved))
+                        if hit is not None:
+                            option_val = next(
+                                o["value"] for o in field["options"] if o.get("text") == hit
+                            )
                     if option_val is not None:
                         await locator.select_option(value=option_val)
                         did_fill = True
@@ -1236,9 +1273,7 @@ class Tier1PlaywrightFiller:
                         await locator.check()
                         did_fill = True
                 elif field_type == "radio":
-                    if _norm(field.get("value", "")) == _norm(resolved) or _norm(
-                        field.get("label", "")
-                    ) == _norm(resolved):
+                    if field.get("label", "") == resolved:
                         try:
                             await locator.check(timeout=3000)
                             did_fill = True

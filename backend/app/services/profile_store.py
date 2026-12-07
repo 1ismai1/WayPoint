@@ -54,6 +54,13 @@ class CandidateProfile(BaseModel):
     graduation_date: str = "2028-05"
     gpa: str = ""
     current_year_of_study: str = "3rd Year"
+    # Picks the major option on multiple-choice forms (phrases, best match wins).
+    field_keywords: list[str] = Field(
+        default_factory=lambda: [
+            "computer engineering", "electrical", "electronics", "embedded", "hardware",
+        ]
+    )
+    willing_to_relocate: bool = True
 
     # Citizenship, Work Authorization, J-1 / Co-op & Sponsorship
     citizenships: list[str] = Field(default_factory=lambda: ["Canada"])

@@ -15,7 +15,11 @@ from sqlalchemy.orm import sessionmaker
 from app.db.models import Job, JobStatus
 from app.services.ats_detector import ATSType, detect_ats
 from app.services.auto_apply.browser_manager import BrowserManager
-from app.services.auto_apply.screening import apply_screening_answers, read_screening_answers
+from app.services.auto_apply.screening import (
+    apply_screening_answers,
+    list_empty_required,
+    read_screening_answers,
+)
 from app.services.auto_apply.tier1_playwright import Tier1PlaywrightFiller
 from app.services.auto_apply.tier2_browser_use import (
     _SECRET_KEY_TOKENS,
@@ -123,6 +127,7 @@ class AutoApplyOrchestrator:
         self.notifier = notifier or notify_windows
         self._resolve_apply_url = _find_direct_link
         self._read_screening_answers = read_screening_answers
+        self._list_empty_required = list_empty_required
         self._apply_screening_answers = apply_screening_answers
         self.last_form_url: dict[int, str] = {}
         self._apply_url_override: dict[int, str] = {}
@@ -661,16 +666,32 @@ class AutoApplyOrchestrator:
                     tier1_result.remaining_fields,
                     secrets,
                 )
+                try:
+                    still_empty = await self._list_empty_required(
+                        cdp_url, tier1_result.page_url
+                    )
+                except Exception as exc:  # noqa: BLE001 - check only
+                    logger.warning("Empty-field check failed for job %s: %r", job_id, exc)
+                    still_empty = []
                 self._transition_job(
                     db_session_factory, job_id, JobStatus.AWAITING_SUBMIT
                 )
+                if still_empty:
+                    shown = "; ".join(still_empty[:8]) + (" …" if len(still_empty) > 8 else "")
+                    done_msg = (
+                        f"{len(still_empty)} required field(s) still empty, fill them before "
+                        f"Submit: {shown}"
+                    )
+                else:
+                    done_msg = f"Ready for human review & submit ({job_company} — {job_title})"
                 await self._emit_event(
                     job_id=job_id,
-                    stage="awaiting_submit",
+                    stage="needs_input" if still_empty else "awaiting_submit",
                     status=JobStatus.AWAITING_SUBMIT.value,
-                    message=f"Ready for human review & submit ({job_company} — {job_title})",
+                    message=done_msg,
                     secrets=secrets,
                     data={
+                        "still_empty": still_empty,
                         "tier2_skipped": False,
                         "guardrail_triggered": tier2_result.guardrail_triggered,
                         "actions_taken": tier2_result.actions_taken,

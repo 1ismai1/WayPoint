@@ -159,3 +159,51 @@ async def apply_screening_answers(
         finally:
             await browser.close()
     return sorted(applied)
+
+
+def empty_required(items: list[dict[str, Any]]) -> list[str]:
+    """Labels of required fields still empty (one per radio question)."""
+    missing: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if not item.get("required"):
+            continue
+        kind = item.get("field_type")
+        label = (item.get("question") or item.get("label") or item.get("name") or "").strip()
+        if kind == "radio":
+            empty = not item.get("group_checked") and not item.get("checked")
+        elif kind == "checkbox":
+            empty = not item.get("checked")
+        elif kind == "file":
+            empty = not item.get("has_file")
+        elif item.get("tag") == "select":
+            empty = not (item.get("value") or "").strip()
+        else:
+            empty = not (item.get("value") or "").strip()
+        if empty and label and label.lower() not in seen:
+            seen.add(label.lower())
+            missing.append(label)
+    return missing
+
+
+async def list_empty_required(cdp_url: str, page_url: str | None) -> list[str]:
+    """Required fields still empty on the open form (all frames)."""
+    missing: list[str] = []
+    async with async_playwright() as p:
+        browser = await p.chromium.connect_over_cdp(cdp_url)
+        try:
+            pages = [pg for ctx in browser.contexts for pg in ctx.pages]
+            page = _pick_page(pages, page_url)
+            if page is None:
+                return []
+            for frame in page.frames:
+                try:
+                    items = await frame.evaluate(_INSPECT_CONTROLS_JS)
+                except PlaywrightError:
+                    continue
+                for label in empty_required(items):
+                    if label not in missing:
+                        missing.append(label)
+        finally:
+            await browser.close()
+    return missing
