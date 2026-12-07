@@ -226,7 +226,7 @@ _INSPECT_CONTROLS_JS = """
       item.value = el.value || '';
       if (inputType === 'dropdown' && !item.value.trim()) item.value = shownChoice(el);
     }
-    if (inputType === 'dropdown') item.section = sectionOf(el);
+    item.section = sectionOf(el);
 
     results.push(item);
   }
@@ -335,6 +335,54 @@ def _mentions_us(meta: str) -> bool:
     return bool(_US_MENTION_RE.search(meta))
 
 
+_NOT_JOB = object()
+_MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June", "July",
+    "August", "September", "October", "November", "December",
+]
+
+
+def _is_employment_field(field: dict[str, Any], meta: str) -> bool:
+    section = _norm(field.get("section", ""))
+    return bool(
+        re.search(r"employ|experience|work history|current job|professional", section)
+        or re.search(r"\b(employer|company name|job title|current (role|job|employer))\b", meta)
+    )
+
+
+def _is_current_job_end(field: dict[str, Any], profile: CandidateProfile) -> bool:
+    """An Employment "End date" while you still work there: leave it empty."""
+    if not (profile.currently_employed and profile.current_employer):
+        return False
+    meta = _norm(" ".join(str(field.get(k, "")) for k in ("label", "name", "id")))
+    return bool(re.search(r"\bend\b", meta)) and _is_employment_field(field, meta)
+
+
+def _employment_value(field: dict[str, Any], meta: str, profile: CandidateProfile) -> Any:
+    """Answer from the current job, or _NOT_JOB when the field isn't about employment."""
+    if not profile.current_employer or not _is_employment_field(field, meta):
+        return _NOT_JOB
+    if field.get("field_type") == "checkbox" and re.search(r"current|present|still work", meta):
+        return "Yes" if profile.currently_employed else None
+    if re.search(r"describ|responsibilit|duties|summary|what did you do|accomplish", meta):
+        return profile.current_job_description or None
+    if re.search(r"company|employer|organi[sz]ation", meta):
+        return profile.current_employer
+    if re.search(r"\btitle\b|\brole\b|position", meta):
+        return profile.current_job_title or None
+    m = re.match(r"(\d{4})-(\d{1,2})", profile.current_job_start or "")
+    if m and re.search(r"\b(start|from)\b", meta):
+        year, month = m.group(1), int(m.group(2))
+        if "month" in meta:
+            return _MONTH_NAMES[month - 1]
+        if "year" in meta:
+            return year
+        return f"{month:02d}/{year}"
+    if re.search(r"\b(end|to)\b", meta) and profile.currently_employed:
+        return None
+    return _NOT_JOB
+
+
 def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> str | None:
     label = _norm(field.get("label", ""))
     raw_attrs = [field.get("name", ""), field.get("id", ""), field.get("automation_id", "")]
@@ -349,6 +397,9 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
     # used to match "lname").
     if any(tok in meta for tok in ("school", "university", "college", "institution")):
         return profile.university or None
+    job = _employment_value(field, meta, profile)
+    if job is not _NOT_JOB:
+        return job
     if re.search(r"\b(first[ _]?name|fname|given[ _-]?name)\b", meta):
         return profile.first_name or None
     if re.search(r"\b(last[ _]?name|lname|surname|family[ _-]?name)\b", meta):
@@ -1467,6 +1518,8 @@ class Tier1PlaywrightFiller:
         for field in fields:
             field_type = field.get("field_type", "")
             token = field["token"]
+            if _is_current_job_end(field, profile):
+                continue  # still working there: no end date
             locator = root.locator(f'[data-wp-field-id="{token}"]')
 
             if field_type == "password":

@@ -5,6 +5,14 @@
 <form id="application" onsubmit="window.__submitted = true; return false;">
   <label for="first_name">First Name *</label><input id="first_name" required>
   <div class="section"><h3>Employment</h3>
+    <div class="field"><label for="company-name-0">Company name *</label><input id="company-name-0" required></div>
+    <div class="field"><label for="title-0">Title *</label><input id="title-0" required></div>
+    <div class="field"><label for="emp-start-month">Start date month *</label>
+      <div class="select" data-options="January,February,March,April,May,June,July,August,September,October,November,December"></div></div>
+    <div class="field"><label for="start-year-0">Start date year *</label><input id="start-year-0" required></div>
+    <div class="field"><label for="end-year-0">End date year *</label><input id="end-year-0" required></div>
+    <div class="field"><label><input type="checkbox" id="current-role-0"> Current role</label></div>
+    <div class="field"><label for="role-desc-0">Describe your role</label><textarea id="role-desc-0"></textarea></div>
     <div class="field"><label for="emp-end-month">End date month *</label>
       <div class="select" data-options="January,February,March,April,May,June,July,August,September,October,November,December"></div></div>
   </div>

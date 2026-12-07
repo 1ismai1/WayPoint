@@ -485,6 +485,11 @@ async def test_react_select_dropdowns_filled_from_profile(tmp_path, base_url, st
     profile.degree = "B.Eng. Computer Engineering"
     profile.major = "Computer Engineering"
     profile.graduation_date = "2029-04"
+    profile.current_employer = "The Pipes and Taps"
+    profile.current_job_title = "Kitchen Aide"
+    profile.current_job_start = "2025-09"
+    profile.currently_employed = True
+    profile.current_job_description = "Prep and plating."
     manager, port, result = await _run_fill(
         tmp_path, stores, resume, profile, f"{base_url}/greenhouse_like_selects.html"
     )
@@ -496,6 +501,12 @@ async def test_react_select_dropdowns_filled_from_profile(tmp_path, base_url, st
                 "[b.querySelector('input').id, (b.querySelector('.select__single-value')||{}).textContent || '']))"
             )
             assert await page.evaluate("() => window.__submitted") is not True
+            assert await page.locator("#company-name-0").input_value() == "The Pipes and Taps"
+            assert await page.locator("#title-0").input_value() == "Kitchen Aide"
+            assert await page.locator("#start-year-0").input_value() == "2025"
+            assert await page.locator("#end-year-0").input_value() == ""
+            assert await page.locator("#current-role-0").is_checked()
+            assert await page.locator("#role-desc-0").input_value() == "Prep and plating."
         finally:
             await browser.close()
             await p.stop()
@@ -503,9 +514,9 @@ async def test_react_select_dropdowns_filled_from_profile(tmp_path, base_url, st
         assert shown["degree--0"] == "Bachelor's Degree"
         assert shown["discipline--0"] == "Computer Engineering"
         assert shown["edu-end-month"] == "April"
-        assert shown["emp-end-month"] == ""  # employment end month is not guessed
+        assert shown["emp-start-month"] == "September"
+        assert shown["emp-end-month"] == ""  # still working there: no end date
         left = {f["id"]: f for f in result.remaining_fields}
-        assert "degree--0" not in left
-        assert left["emp-end-month"]["options"][0] == "January"  # Tier 2+ gets the real options
+        assert "degree--0" not in left and "emp-end-month" not in left and "end-year-0" not in left
     finally:
         await manager.close()

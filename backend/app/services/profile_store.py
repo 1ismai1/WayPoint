@@ -107,6 +107,12 @@ class CandidateProfile(BaseModel):
             "Hardware / PCB Design Engineering Intern / Co-op",
         ]
     )
+    # Current / most recent job, for "Employment" sections of application forms.
+    current_employer: str = ""
+    current_job_title: str = ""
+    current_job_start: str = ""  # YYYY-MM
+    currently_employed: bool = False
+    current_job_description: str = ""
     core_stack: list[str] = Field(
         default_factory=lambda: [
             "Bare-metal C/C++ (register-level, no HAL)",
