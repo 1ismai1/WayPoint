@@ -167,6 +167,28 @@ async def grade_batch(request: Request, count: int = 10) -> dict[str, Any]:
     return {"started": True, "busy": True, "count": count}
 
 
+@router.post("/regrade/{job_id}")
+async def regrade_job(request: Request, job_id: int) -> dict[str, Any]:
+    """Re-run the AI grade for one job in the background (shares the scan lock; STOP cancels it)."""
+    app_state = request.app.state
+    running: asyncio.Task | None = getattr(app_state, "grade_task", None)
+    if (running is not None and not running.done()) or app_state.autopilot_lock.locked():
+        return {"started": False, "busy": True}
+
+    async def _background() -> None:
+        app_state.last_grade_error = None
+        try:
+            async with app_state.autopilot_lock:
+                app_state.last_grade_result = await app_state.worker.regrade_job(job_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Re-grade failed")
+            app_state.last_grade_error = str(exc)
+
+    app_state.grade_task = asyncio.create_task(_background())
+    await asyncio.sleep(0)
+    return {"started": True, "busy": True}
+
+
 @router.post("/stop")
 async def stop_everything(request: Request) -> dict[str, Any]:
     """Stop button: cancel any running auto-fill, scan, grading or autopilot cycle.

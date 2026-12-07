@@ -76,6 +76,27 @@ F: Flagship Proof-Point Overlap (OTA bootloader, DMA/FatFS telemetry logger, cus
 G: Growth Signal (how much this role grows the candidate's embedded/hardware career)
 H: Tailored Application Readiness (keywords matched/missing)
 
+How to read the posting:
+- Judge fit MAINLY against the requirements / qualifications section ("Your Background",
+  "What you'll bring", "Requirements", "Qualifications", "Must have"). That is what the
+  employer actually asks of the candidate.
+- Items marked "asset", "nice to have", "preferred", "bonus" are small bonuses when matched
+  and only a tiny deduction when missing.
+- NEVER penalize products, tools, standards or platforms that appear only in the
+  responsibilities, team/product description or company blurb (e.g. "you will work on
+  <product>", certification standards the team follows). Interns learn those on the job.
+  Do not list them in missing_keywords.
+- missing_keywords = only real requirements the candidate lacks.
+- A software / firmware role should not lose points on B (hardware/PCB) just because it is
+  not a hardware role: score B 3 when hardware is irrelevant to the posting.
+- Light flags (small deduction, never a rejection on their own): a preferred year of study the
+  candidate is not in (see current_year_of_study), vague "must meet eligibility requirements
+  for security-sensitive projects" wording. Only set clearance_or_citizenship_required for an
+  explicit clearance or citizenship lock the candidate cannot meet.
+- A company that serves many markets (one of them aerospace & defense) is not a defense
+  contractor.
+- If the candidate meets every hard requirement, fit_score should be 85+.
+
 Score EVERY section from 0 to 5, where 5 = excellent match and 0 = disqualifying.
 fit_score is the overall match from 0 to 100 (NOT 0-5): 100 = ideal, 70+ = worth applying, under 40 = poor.
 career_ops_tier is 1 (best) to 5 (worst).

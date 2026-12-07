@@ -216,6 +216,15 @@ export const apiClient = {
     );
   },
 
+  /** Re-runs the AI grade for one job in the background (~1-2 min with the 35B). */
+  regradeJob(jobId: number): Promise<{ started: boolean; busy: boolean }> {
+    return requestJson<{ started: boolean; busy: boolean }>(
+      `/api/daemon/regrade/${jobId}`,
+      { method: "POST" },
+      15000
+    );
+  },
+
   /** Stop button: cancels any running fill, scan, grading or autopilot cycle. */
   stopAll(): Promise<{ stopped: string[] }> {
     return requestJson<{ stopped: string[] }>("/api/daemon/stop", { method: "POST" }, 10000);

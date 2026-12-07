@@ -1002,3 +1002,37 @@ def test_worker_and_scan_now_handle_orchestrator_exception_gracefully(
         status_data = status_resp.json()
         assert status_data["current_job_id"] is None
         assert status_data["last_scout_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_regrade_job_rescores_and_unrejects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    deps = _build_test_deps(tmp_path, monkeypatch)
+    session_factory = deps["session_factory"]
+    with session_factory() as session:
+        job = Job(
+            url="https://example.test/jobs/aptiv",
+            title="Engineering Intern",
+            company="Aptiv",
+            description="RTOS, embedded, C/C++.",
+            status=JobStatus.REJECTED.value,
+            fit_score=40,
+        )
+        session.add(job)
+        session.commit()
+        job_id = job.id
+
+    async def fake_evaluate(job_title: str, company: str, jd_text: str) -> GatekeeperResult:
+        return GatekeeperResult(
+            decision="READY_FOR_REVIEW", term_months="4", fit_score=91, career_ops_tier=1
+        )
+
+    monkeypatch.setattr(deps["gatekeeper"], "evaluate", fake_evaluate)
+    worker = AutopilotWorker(
+        db_session_factory=session_factory,
+        gatekeeper=deps["gatekeeper"],
+        orchestrator=deps["orchestrator"],
+    )
+    out = await worker.regrade_job(job_id)
+    assert out["fit_score"] == 91
+    with session_factory() as session:
+        assert session.get(Job, job_id).status == JobStatus.READY_FOR_REVIEW.value

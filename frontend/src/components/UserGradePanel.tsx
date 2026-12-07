@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { apiClient } from "../api/client";
 import type { Job } from "../types";
 
 interface UserGradePanelProps {
@@ -12,12 +13,23 @@ export function UserGradePanel({ job, onSave }: UserGradePanelProps) {
   const [note, setNote] = useState<string>(job.user_grade_note ?? "");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [regrade, setRegrade] = useState<string | null>(null);
+
+  async function handleRegrade() {
+    try {
+      const res = await apiClient.regradeJob(job.id);
+      setRegrade(res.started ? "RE-GRADING… (1-2 min)" : "BUSY, TRY LATER");
+    } catch {
+      setRegrade("FAILED");
+    }
+  }
 
   useEffect(() => {
     setGrade(job.user_fit_score?.toString() ?? "");
     setNote(job.user_grade_note ?? "");
     setSaved(false);
-  }, [job.id, job.user_fit_score, job.user_grade_note]);
+    setRegrade(null);
+  }, [job.id, job.fit_score, job.user_fit_score, job.user_grade_note]);
 
   const parsed = grade.trim() === "" ? null : Number(grade);
   const valid = parsed === null || (Number.isInteger(parsed) && parsed >= 0 && parsed <= 100);
@@ -46,6 +58,14 @@ export function UserGradePanel({ job, onSave }: UserGradePanelProps) {
         <span className="text-xs font-mono text-[#086375]">
           AI: {job.fit_score ?? "-"}
           {gap !== null && ` · you are ${gap >= 0 ? "+" : ""}${gap}`}
+          <button
+            type="button"
+            onClick={handleRegrade}
+            className="ml-2 underline cursor-pointer hover:text-[#3C1642]"
+            title="Ask the AI to grade this job again"
+          >
+            {regrade ?? "RE-GRADE"}
+          </button>
         </span>
       </div>
       <div className="flex flex-col sm:flex-row gap-2">

@@ -183,6 +183,32 @@ class AutopilotWorker:
 
         return counters
 
+    async def regrade_job(self, job_id: int) -> dict[str, Any]:
+        """Re-run the AI grade for one job (user pressed RE-GRADE), even if already scored."""
+        with self.db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                raise ValueError(f"Job {job_id} not found")
+            title, company, description, url = job.title, job.company, job.description or "", job.url
+        if not description.strip():
+            jd_client = self._jd_client_factory()
+            try:
+                description = await fetch_job_description(url, jd_client) or ""
+            finally:
+                await jd_client.aclose()
+        result = await self.gatekeeper.evaluate(
+            job_title=title, company=company, jd_text=description
+        )
+        with self.db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                raise ValueError(f"Job {job_id} not found")
+            if job.status == JobStatus.REJECTED.value and result.decision != "REJECTED":
+                job.status = JobStatus.SCOUTED.value  # the old grade had rejected it
+            apply_gatekeeper_result(job, result)
+            session.commit()
+            return {"job_id": job_id, "fit_score": job.fit_score, "status": job.status}
+
     async def _score_one(
         self, job_id: int, title: str, company: str, description: str, counters: dict[str, int]
     ) -> None:
