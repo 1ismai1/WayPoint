@@ -230,10 +230,20 @@ _DETECT_AUTH_GATE_JS = """
 
   // 2. Email OTP / MFA / 2FA inputs and prompts
   const otpInputRegex = /(^|[^a-z])(otp|mfa|2fa|passcode|two[-_\\s]?factor|verification[-_\\s]?code|security[-_\\s]?code|one[-_\\s]?time)([^a-z]|$)/i;
+  // Some ATSs (Eightfold) put autocomplete="one-time-code" on ordinary fields
+  // (phone, school...) just to stop browser autofill. It only means a code box
+  // when the field isn't named like a normal field and the page is small
+  // (a code screen has 1-3 inputs, an application form has many).
+  const regularFieldRe = /(phone|mobile|name|email|mail|address|city|state|zip|postal|country|school|university|degree|major|question|contact|location|linkedin|website|salary)/i;
+  const visibleTextInputs = Array.from(document.querySelectorAll('input')).filter((el) => {
+    const t = (el.getAttribute('type') || 'text').toLowerCase();
+    return isVisible(el) && ['text', 'tel', 'number', 'email', 'password'].includes(t);
+  });
   for (const input of document.querySelectorAll('input')) {
     if (!isVisible(input)) continue;
     const ac = (input.getAttribute('autocomplete') || '').toLowerCase();
-    if (ac === 'one-time-code') {
+    const hint = [input.name || '', input.id || '', input.placeholder || '', input.getAttribute('aria-label') || ''].join(' ');
+    if (ac === 'one-time-code' && !regularFieldRe.test(hint) && visibleTextInputs.length <= 3) {
       return 'otp';
     }
     const attrs = [

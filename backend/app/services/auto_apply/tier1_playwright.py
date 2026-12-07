@@ -137,6 +137,43 @@ _INSPECT_CONTROLS_JS = """
     } else if (inputType === 'checkbox' || inputType === 'radio') {
       item.checked = Boolean(el.checked);
       item.value = el.value || '';
+      if (inputType === 'radio') {
+        // The question a Yes/No radio answers: legend / radiogroup label, or the
+        // first line of the smallest container holding the whole group.
+        const sameGroup = (n) => el.name
+          ? n.querySelectorAll(`input[type="radio"][name="${CSS.escape(el.name)}"]`).length
+          : n.querySelectorAll('input[type="radio"]').length;
+        let question = '';
+        const fs = el.closest('fieldset');
+        const legend = fs && fs.querySelector('legend');
+        if (legend) question = legend.textContent.trim();
+        const rg = !question && el.closest('[role="radiogroup"]');
+        if (rg) {
+          const by = rg.getAttribute('aria-labelledby');
+          question = (rg.getAttribute('aria-label') ||
+            (by ? by.split(/\\s+/).map((id) => document.getElementById(id)?.textContent?.trim() || '').join(' ') : '')).trim();
+        }
+        if (!question) {
+          for (let n = el.parentElement, i = 0; n && n !== document.body && i < 8; n = n.parentElement, i++) {
+            if (sameGroup(n) >= 2) {
+              // First line of the container once the options ("Yes", "No") are gone.
+              const clone = n.cloneNode(true);
+              clone.querySelectorAll('input[type="radio"]').forEach((r) => {
+                const lab = (r.id && clone.querySelector(`label[for="${CSS.escape(r.id)}"]`)) || r.closest('label');
+                (lab || r).remove();
+              });
+              const line = (clone.textContent || '').split("\\n").map((t) => t.replace(/\\s+/g, ' ').trim())
+                .find((t) => t);
+              if (line) { question = line; break; }
+            }
+          }
+        }
+        if (question && question !== item.label) item.question = question.replace(/\\s*\\*\\s*$/, '').trim();
+        const groupRoot = el.name ? document : (el.closest('fieldset, [role="radiogroup"]') || el.parentElement);
+        item.group_checked = Array.from(groupRoot.querySelectorAll(
+          el.name ? `input[type="radio"][name="${CSS.escape(el.name)}"]` : 'input[type="radio"]'
+        )).some((r) => r.checked);
+      }
     } else {
       item.value = el.value || '';
     }
@@ -1138,18 +1175,22 @@ class Tier1PlaywrightFiller:
                 continue
 
             already_filled = (
-                bool(field.get("checked"))
+                bool(field.get("checked") or field.get("group_checked"))
                 if field_type in ("checkbox", "radio")
                 else bool(field.get("value", "").strip())
             )
             if already_filled:
                 continue
 
-            resolved = _resolve_profile_value(field, profile)
-            if not resolved and field.get("label"):
+            # A Yes/No radio is answered from its question, not its "Yes" label.
+            ask = field
+            if field_type == "radio" and field.get("question"):
+                ask = {**field, "label": field["question"]}
+            resolved = _resolve_profile_value(ask, profile)
+            if not resolved and ask.get("label"):
                 resolved = self.memory_store.lookup_best(
-                    field["label"], ats_scope=tenant_host
-                ) or self.memory_store.lookup_best(field["label"], ats_scope=ats_type)
+                    ask["label"], ats_scope=tenant_host
+                ) or self.memory_store.lookup_best(ask["label"], ats_scope=ats_type)
 
             did_fill = False
             if resolved:
@@ -1176,10 +1217,12 @@ class Tier1PlaywrightFiller:
 
             if did_fill:
                 filled_count += 1
+            elif field_type == "radio" and resolved:
+                continue  # another option in this group is the answer
             elif field.get("required"):
                 remaining.append(
                     {
-                        "label": field.get("label", ""),
+                        "label": ask.get("label", ""),
                         "field_type": field_type,
                         "name": field.get("name", ""),
                         "id": field.get("id", ""),

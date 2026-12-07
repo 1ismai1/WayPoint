@@ -1,0 +1,31 @@
+<!doctype html>
+<html><body>
+<h1>Application for</h1>
+<script>window.__submitted = false;</script>
+<form onsubmit="window.__submitted = true; return false;">
+  <section><h2>Resume</h2>
+    <label>Upload your resume *</label>
+    <input type="file" id="resume" accept=".pdf" style="display:none">
+    <button type="button">Select file</button>
+  </section>
+  <section><h2>Contact Information</h2>
+    <label for="Contact_Information_firstname">English First Name *</label>
+    <input id="Contact_Information_firstname" autocomplete="given-name" required>
+    <label for="Contact_Information_lastname">English Last Name *</label>
+    <input id="Contact_Information_lastname" autocomplete="family-name" required>
+    <label for="Contact_Information_email">Email *</label>
+    <input id="Contact_Information_email" autocomplete="email" required>
+    <input id="Contact_Information_phone" placeholder="Phone Number" autocomplete="one-time-code">
+  </section>
+  <section><h2>Application questions</h2>
+    <div class="q">
+      <label>Will you now or in the future, require sponsorship for employment status?</label>
+      <div><label><input type="radio" name="spon" value="yes"> Yes</label>
+           <label><input type="radio" name="spon" value="no"> No</label></div>
+    </div>
+    <label for="school">What is the name of the school you attend?</label>
+    <input id="school" autocomplete="one-time-code">
+  </section>
+  <button type="submit">Submit application</button>
+</form>
+</body></html>

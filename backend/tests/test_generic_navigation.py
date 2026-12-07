@@ -350,3 +350,31 @@ def test_icon_ligature_prefix_ignored_but_risky_words_kept():
     assert is_entry_apply_control("list_alt Apply now", page_has_form_fields=False)
     assert not is_entry_apply_control("Easy Apply", page_has_form_fields=False)
     assert not is_entry_apply_control("Submit and apply", page_has_form_fields=False)
+
+
+@pytest.mark.asyncio
+async def test_eightfold_one_time_code_fields_are_not_an_otp_gate(
+    tmp_path, base_url, stores, resume, profile
+):
+    """Eightfold marks phone/school with autocomplete=one-time-code: still a form, not a code screen."""
+    profile.university = "University of Waterloo"
+    manager, port, result = await _run_fill(
+        tmp_path, stores, resume, profile, f"{base_url}/eightfold_like_apply.html"
+    )
+    try:
+        assert result.auth_pause_reason is None
+        p, browser, page = await _page_with(port, "eightfold_like_apply.html")
+        try:
+            assert await page.locator("#Contact_Information_firstname").input_value() == "Alex"
+            assert await page.locator("#Contact_Information_phone").input_value() == "+1-555-010-9999"
+            assert await page.locator("#school").input_value() == "University of Waterloo"
+            assert await page.evaluate("() => document.getElementById('resume').files.length") == 1
+            # Sponsorship answered from the question, not the "Yes" label.
+            assert await page.locator('input[name="spon"][value="no"]').is_checked()
+            assert not await page.locator('input[name="spon"][value="yes"]').is_checked()
+            assert await page.evaluate("() => window.__submitted") is False
+        finally:
+            await browser.close()
+            await p.stop()
+    finally:
+        await manager.close()

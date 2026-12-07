@@ -11,7 +11,7 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.db.models import DaemonState, Job, JobStatus
+from app.db.models import VALID_TRANSITIONS, DaemonState, Job, JobStatus
 from app.services.auto_apply import AutoApplyOrchestrator
 from app.services.gatekeeper import Gatekeeper, GatekeeperResult
 from app.services.jd_fetcher import fetch_job_description
@@ -26,7 +26,15 @@ _ACTIVE_BROWSER_STATUSES = (
     JobStatus.AWAITING_SUBMIT.value,
     JobStatus.NEEDS_HUMAN_AUTH.value,
 )
-_SCORABLE_STATUSES = (JobStatus.SCOUTED.value, JobStatus.READY_FOR_REVIEW.value)
+# Every open job gets a score, incl. ones already in the queue (skipped, paused
+# for a login, waiting for Submit) that were never graded.
+_SCORABLE_STATUSES = (
+    JobStatus.SCOUTED.value,
+    JobStatus.READY_FOR_REVIEW.value,
+    JobStatus.NEEDS_HUMAN_AUTH.value,
+    JobStatus.AWAITING_SUBMIT.value,
+    JobStatus.SKIPPED.value,
+)
 
 
 
@@ -96,7 +104,10 @@ def apply_gatekeeper_result(job: Job, result: GatekeeperResult) -> None:
 
     # A job the user promoted by hand keeps its place unless a hard rule rejects it.
     if result.decision == "REJECTED":
-        job.transition_to(JobStatus.REJECTED)
+        if JobStatus.REJECTED in VALID_TRANSITIONS.get(JobStatus(job.status), set()):
+            job.transition_to(JobStatus.REJECTED)
+        else:  # mid-application: keep it, the reason shows on the job
+            job.updated_at = datetime.now(timezone.utc)
     elif result.decision == "READY_FOR_REVIEW" and job.status == JobStatus.SCOUTED.value:
         job.transition_to(JobStatus.READY_FOR_REVIEW)
     else:
