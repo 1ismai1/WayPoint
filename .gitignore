@@ -11,3 +11,6 @@ resumes/*.pdf
 career-ops/
 frontend/node_modules/
 frontend/dist/
+
+# local login notes
+resumes/login.txt
