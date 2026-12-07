@@ -1,0 +1,67 @@
+<!doctype html>
+<html><head><title>Greenhouse-like application</title>
+<style>.menu{border:1px solid #ccc}.opt{padding:2px}</style></head>
+<body>
+<form id="application" onsubmit="window.__submitted = true; return false;">
+  <label for="first_name">First Name *</label><input id="first_name" required>
+  <div class="section"><h3>Employment</h3>
+    <div class="field"><label for="emp-end-month">End date month *</label>
+      <div class="select" data-options="January,February,March,April,May,June,July,August,September,October,November,December"></div></div>
+  </div>
+  <div class="section"><h3>Education</h3>
+    <div class="field"><label for="school--0">School *</label>
+      <div class="select" data-search="McMaster University,University of Toronto,McGill University" data-id="school--0"></div></div>
+    <div class="field"><label for="degree--0">Degree *</label>
+      <div class="select" data-options="High School,Associate's Degree,Bachelor's Degree,Master's Degree,Doctor of Philosophy (Ph.D.)" data-id="degree--0"></div></div>
+    <div class="field"><label for="discipline--0">Discipline *</label>
+      <div class="select" data-options="Business,Computer Engineering,Mechanical Engineering,Nursing" data-id="discipline--0"></div></div>
+    <div class="field"><label for="edu-end-month">End date month *</label>
+      <div class="select" data-options="January,February,March,April,May,June,July,August,September,October,November,December" data-id="edu-end-month"></div></div>
+  </div>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+// Minimal react-select look-alike: value lives in a div, options render on open.
+let n = 0;
+document.querySelectorAll('.select').forEach((box) => {
+  const id = box.dataset.id || box.previousElementSibling.getAttribute('for');
+  const all = (box.dataset.options || box.dataset.search).split(',');
+  const search = Boolean(box.dataset.search);
+  box.innerHTML = `<div class="select__control"><div class="select__value-container">
+    <div class="select__placeholder">Select...</div>
+    <input id="${id}" role="combobox" aria-autocomplete="list" aria-required="true" autocomplete="off"></div></div>`;
+  const ctl = box.querySelector('.select__control');
+  const input = box.querySelector('input');
+  let menu = null;
+  const close = () => { if (menu) { menu.remove(); menu = null; } };
+  const render = () => {
+    close();
+    const q = input.value.toLowerCase();
+    const list = search ? (q.length >= 2 ? all.filter((o) => o.toLowerCase().includes(q)) : []) : all.filter((o) => o.toLowerCase().includes(q));
+    menu = document.createElement('div');
+    menu.className = 'menu';
+    menu.setAttribute('role', 'listbox');
+    (list.length ? list : ['No options']).forEach((o) => {
+      const d = document.createElement('div');
+      d.className = 'opt';
+      d.setAttribute('role', 'option');
+      d.textContent = o;
+      d.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        if (o === 'No options') return;
+        ctl.querySelector('.select__placeholder, .select__single-value').outerHTML = `<div class="select__single-value">${o}</div>`;
+        input.value = '';
+        close();
+      });
+      menu.appendChild(d);
+    });
+    box.appendChild(menu);
+  };
+  input.addEventListener('focus', render);
+  input.addEventListener('click', render);
+  input.addEventListener('input', render);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  input.addEventListener('blur', () => setTimeout(close, 150));
+});
+</script>
+</body></html>

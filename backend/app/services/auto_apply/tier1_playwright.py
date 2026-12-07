@@ -82,6 +82,26 @@ _INSPECT_CONTROLS_JS = """
     return (el.getAttribute('data-automation-id') || el.name || el.id || '').trim();
   };
 
+  // Custom dropdowns keep the chosen option in a div, not in the input.
+  const shownChoice = (el) => {
+    const ctl = el.closest('[class*="__control"], [class*="-control"], .v-field, .v-select, .select2-container');
+    if (!ctl) return '';
+    const sv = ctl.querySelector('[class*="single-value"], [class*="singleValue"], .v-select__selection, .select2-selection__rendered');
+    let shown = ((sv ? sv.textContent : ctl.innerText) || '').replace(/\\s+/g, ' ').trim();
+    if (!shown || /^(select|choose|please select)\\b[\\s.…]*$/i.test(shown) || shown === (el.getAttribute('placeholder') || '').trim()) return '';
+    return shown;
+  };
+  // Nearest section heading above a field ("Education", "Employment").
+  const sectionOf = (el) => {
+    for (let n = el, i = 0; n && n !== document.body && i < 12; n = n.parentElement, i++) {
+      for (let s = n.previousElementSibling, j = 0; s && j < 20; s = s.previousElementSibling, j++) {
+        if (/^(H[1-4]|LEGEND)$/.test(s.tagName)) return s.textContent.replace(/\\s+/g, ' ').trim().slice(0, 60);
+        const h = s.querySelector && s.querySelector('h1, h2, h3, h4, legend');
+        if (h && s.querySelectorAll('input, select, textarea').length === 0) return h.textContent.replace(/\\s+/g, ' ').trim().slice(0, 60);
+      }
+    }
+    return '';
+  };
   const results = [];
   const controls = document.querySelectorAll('input, select, textarea');
   let idx = 0;
@@ -204,7 +224,9 @@ _INSPECT_CONTROLS_JS = """
       }
     } else {
       item.value = el.value || '';
+      if (inputType === 'dropdown' && !item.value.trim()) item.value = shownChoice(el);
     }
+    if (inputType === 'dropdown') item.section = sectionOf(el);
 
     results.push(item);
   }
@@ -1328,21 +1350,65 @@ class Tier1PlaywrightFiller:
                 return True
             return False
         if kind == "dropdown":
-            # Custom list: open it, type to filter, click the matching option.
-            await loc.click(timeout=3000)
-            await loc.fill("")
-            await loc.type(value[:40], delay=20)
-            await page.wait_for_timeout(800)
-            options = frame.locator('[role="option"]:visible')
-            texts = [((await options.nth(k).inner_text()) or "").strip() for k in range(min(await options.count(), 50))]
-            hit = match_option(texts, value)
-            if hit is None:
-                await loc.press("Escape")
-                return False
-            await options.nth(texts.index(hit)).click(timeout=3000)
-            return True
+            return await self._choose_dropdown(frame, loc, value)
         await loc.fill(value, timeout=3000)
         return True
+
+    async def _visible_options(self, root: Any) -> tuple[Any, list[str]]:
+        options = root.locator('[role="option"]:visible')
+        n = min(await options.count(), 80)
+        texts = [re.sub(r"\s+", " ", (await options.nth(k).inner_text()) or "").strip() for k in range(n)]
+        return options, texts
+
+    async def _dropdown_options(self, root: Any, locator: Any) -> list[str]:
+        """Open a custom dropdown, read its options, close it. [] for search-as-you-type lists."""
+        try:
+            await locator.click(timeout=2000)
+            await locator.page.wait_for_timeout(400)
+            _, texts = await self._visible_options(root)
+            await locator.press("Escape")
+        except PlaywrightError:
+            return []
+        return [t for t in texts if t and not re.match(r"^(no options|loading)", t, re.I)]
+
+    async def _shown_choice(self, locator: Any) -> str:
+        return str(await locator.evaluate(
+            """(el) => {
+              const ctl = el.closest('[class*="__control"], [class*="-control"], .v-field, .v-select, .select2-container');
+              if (!ctl) return el.value || '';
+              const sv = ctl.querySelector('[class*="single-value"], [class*="singleValue"], .v-select__selection, .select2-selection__rendered');
+              return ((sv ? sv.textContent : ctl.innerText) || el.value || '').replace(/\\s+/g, ' ').trim();
+            }"""
+        ) or "")
+
+    async def _choose_dropdown(self, root: Any, locator: Any, value: str) -> bool:
+        """Open, pick the matching option (typing to search if needed), and check it stuck."""
+        try:
+            await locator.click(timeout=3000)
+            await locator.page.wait_for_timeout(400)
+            options, texts = await self._visible_options(root)
+            hit = match_option(texts, value)
+            if hit is None:
+                # Long or async lists (schools): type to filter, then match again.
+                await locator.fill("")
+                await locator.type(value[:30], delay=25)
+                await locator.page.wait_for_timeout(1000)
+                options, texts = await self._visible_options(root)
+                hit = match_option(texts, value)
+            if hit is None:
+                await locator.fill("")
+                await locator.press("Escape")
+                return False
+            await options.nth(texts.index(hit)).click(timeout=3000)
+            await locator.page.wait_for_timeout(250)
+            shown = _norm(await self._shown_choice(locator))
+            ok = bool(shown) and (_norm(hit) in shown or shown in _norm(hit))
+            if not ok:
+                logger.info("Dropdown %r: picked %r but it shows %r", value, hit, shown)
+            return ok
+        except PlaywrightError as exc:
+            logger.debug("Dropdown pick %r failed: %r", value, exc)
+            return False
 
     async def _click_radio(self, locator: Any) -> bool:
         """Pick a radio; styled widgets (Eightfold) cover the input, so fall back
@@ -1409,15 +1475,27 @@ class Tier1PlaywrightFiller:
             if field_type == "dropdown":
                 if not field.get("value", "").strip():
                     hint = _resolve_profile_value(field, profile)
+                    question = " ".join(
+                        x for x in (field.get("section", ""), field.get("label", "")) if x
+                    )
+                    options = await self._dropdown_options(root, locator)
+                    pick = answer_choice(question, options, profile) if options else None
+                    if pick is None and hint:
+                        pick = match_option(options, str(hint)) if options else str(hint)
+                    if pick and await self._choose_dropdown(root, locator, pick):
+                        filled_count += 1
+                        continue
                     if field.get("required") or hint:
                         remaining.append(
                             {
                                 "label": field.get("label", ""),
+                                "question": question,
                                 "field_type": "dropdown",
                                 "name": field.get("name", ""),
                                 "id": field.get("id", ""),
                                 "required": bool(field.get("required")),
                                 "suggested_answer": hint or "",
+                                "options": options[:60],
                             }
                         )
                 continue

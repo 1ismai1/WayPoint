@@ -109,7 +109,7 @@ def answer_choice(question: str, options: list[str], profile: Any, today: date |
     if "relocat" in q:
         return _yes_no(opts, bool(getattr(profile, "willing_to_relocate", True)))
 
-    if re.search(r"which program|indicate which|level of (education|degree)|highest (level|degree)|degree (are you )?(pursuing|type)|type of degree", q):
+    if re.search(r"which program|indicate which|level of (education|degree)|highest (level|degree)|degree (are you )?(pursuing|type)|type of degree|^(education )?degree$", q):
         level = _degree_level(profile)
         word = {"bachelor": "bachelor", "master": "master", "doctor": "doctor", "associate": "associate"}[level]
         return _pick_containing(opts, word, avoid="business administration" if word == "master" else "")
@@ -119,6 +119,11 @@ def answer_choice(question: str, options: list[str], profile: Any, today: date |
 
     if re.search(r"\bmajor\b|field of study|area of study|discipline", q):
         return _best_major(opts, profile)
+
+    # Education section "End date month / year" (Greenhouse) = expected graduation.
+    if grad and "education" in q and re.search(r"\bend (date )?(month|year)\b", q):
+        want = _MONTHS[grad[1] - 1] if "month" in q else str(grad[0])
+        return match_option(opts, want) or _pick_containing(opts, want[:3] if "month" in q else want)
 
     if grad and re.search(r"graduat", q) and re.search(r"term|when|date|month|season|year|semester", q):
         return _term_option(opts, grad[1], grad[0])

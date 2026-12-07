@@ -476,3 +476,36 @@ async def test_navigation_escalates_to_tier3_after_tier2_gets_nowhere(tmp_path, 
         "tier1", "tier2", "tier1", f"unload:{settings.ollama_agent_model}", "tier3", "tier1",
     ]
     assert status == JobStatus.AWAITING_SUBMIT
+
+
+@pytest.mark.asyncio
+async def test_react_select_dropdowns_filled_from_profile(tmp_path, base_url, stores, resume, profile):
+    """Greenhouse searchable dropdowns: open, pick the option, value shows in a div."""
+    profile.university = "McMaster University"
+    profile.degree = "B.Eng. Computer Engineering"
+    profile.major = "Computer Engineering"
+    profile.graduation_date = "2029-04"
+    manager, port, result = await _run_fill(
+        tmp_path, stores, resume, profile, f"{base_url}/greenhouse_like_selects.html"
+    )
+    try:
+        p, browser, page = await _page_with(port, "greenhouse_like_selects.html")
+        try:
+            shown = await page.evaluate(
+                "() => Object.fromEntries([...document.querySelectorAll('.select')].map((b) => "
+                "[b.querySelector('input').id, (b.querySelector('.select__single-value')||{}).textContent || '']))"
+            )
+            assert await page.evaluate("() => window.__submitted") is not True
+        finally:
+            await browser.close()
+            await p.stop()
+        assert shown["school--0"] == "McMaster University"
+        assert shown["degree--0"] == "Bachelor's Degree"
+        assert shown["discipline--0"] == "Computer Engineering"
+        assert shown["edu-end-month"] == "April"
+        assert shown["emp-end-month"] == ""  # employment end month is not guessed
+        left = {f["id"]: f for f in result.remaining_fields}
+        assert "degree--0" not in left
+        assert left["emp-end-month"]["options"][0] == "January"  # Tier 2+ gets the real options
+    finally:
+        await manager.close()
