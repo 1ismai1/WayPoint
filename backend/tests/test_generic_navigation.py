@@ -373,8 +373,15 @@ async def test_eightfold_one_time_code_fields_are_not_an_otp_gate(
             assert await page.locator('input[name="spon"][value="no"]').is_checked()
             assert not await page.locator('input[name="spon"][value="yes"]').is_checked()
             assert await page.evaluate("() => window.__submitted") is False
+            # Custom dropdowns are never typed into; Tier 2 gets them.
+            assert await page.locator("#cc").input_value() == ""
         finally:
             await browser.close()
             await p.stop()
+        left = {f["label"]: f for f in result.remaining_fields}
+        assert left["Country code"]["field_type"] == "dropdown"
+        status = left["Which best describes your status?"]
+        assert status["field_type"] == "radio" and len(status["options"]) == 2
+        assert not any(f["field_type"] == "radio" and "sponsorship" in f["label"] for f in result.remaining_fields)
     finally:
         await manager.close()

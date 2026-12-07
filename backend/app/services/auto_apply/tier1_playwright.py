@@ -85,11 +85,20 @@ _INSPECT_CONTROLS_JS = """
   const controls = document.querySelectorAll('input, select, textarea');
   let idx = 0;
   for (const el of controls) {
-    if (el.disabled || el.readOnly) continue;
+    if (el.disabled) continue;
     const tag = el.tagName.toLowerCase();
-    const inputType = tag === 'input'
+    let inputType = tag === 'input'
       ? (el.getAttribute('type') || 'text').toLowerCase()
       : tag;
+    // readonly means nothing for radios/checkboxes (Eightfold marks them readonly).
+    if (el.readOnly && !['radio', 'checkbox'].includes(inputType)) continue;
+    // Custom dropdowns (Vuetify, react-select...): a text box that opens a list.
+    // Typing into them doesn't pick an option, so Tier 2 clicks them instead.
+    if (tag === 'input' && ['text', 'search', ''].includes(inputType) && (
+      el.getAttribute('role') === 'combobox' ||
+      el.getAttribute('aria-haspopup') === 'listbox' ||
+      el.getAttribute('aria-autocomplete') === 'list'
+    )) inputType = 'dropdown';
     // ATS upload widgets hide the real <input type="file"> behind a styled button.
     if (inputType !== 'file' && !isVisible(el)) continue;
     if (['hidden', 'submit', 'button', 'reset', 'image'].includes(inputType)) {
@@ -1149,6 +1158,8 @@ class Tier1PlaywrightFiller:
         fields: list[dict[str, Any]] = await root.evaluate(_INSPECT_CONTROLS_JS)
         filled_count = 0
         remaining: list[dict[str, Any]] = []
+        radio_groups: dict[str, dict[str, Any]] = {}
+        answered_groups: set[str] = set()
 
         for field in fields:
             field_type = field.get("field_type", "")
@@ -1156,6 +1167,22 @@ class Tier1PlaywrightFiller:
             locator = root.locator(f'[data-wp-field-id="{token}"]')
 
             if field_type == "password":
+                continue
+
+            if field_type == "dropdown":
+                if not field.get("value", "").strip():
+                    hint = _resolve_profile_value(field, profile)
+                    if field.get("required") or hint:
+                        remaining.append(
+                            {
+                                "label": field.get("label", ""),
+                                "field_type": "dropdown",
+                                "name": field.get("name", ""),
+                                "id": field.get("id", ""),
+                                "required": bool(field.get("required")),
+                                "suggested_answer": hint or "",
+                            }
+                        )
                 continue
 
             if field_type == "file":
@@ -1182,6 +1209,9 @@ class Tier1PlaywrightFiller:
             if already_filled:
                 continue
 
+            group_key = field.get("name") or field.get("question") or field.get("id", "")
+            if field_type == "radio" and group_key in answered_groups:
+                continue
             # A Yes/No radio is answered from its question, not its "Yes" label.
             ask = field
             if field_type == "radio" and field.get("question"):
@@ -1209,16 +1239,30 @@ class Tier1PlaywrightFiller:
                     if _norm(field.get("value", "")) == _norm(resolved) or _norm(
                         field.get("label", "")
                     ) == _norm(resolved):
-                        await locator.check()
-                        did_fill = True
+                        try:
+                            await locator.check(timeout=3000)
+                            did_fill = True
+                            answered_groups.add(group_key)
+                        except PlaywrightError:
+                            pass  # custom widget: Tier 2 clicks it
                 else:
                     await locator.fill(str(resolved))
                     did_fill = True
 
             if did_fill:
                 filled_count += 1
-            elif field_type == "radio" and resolved:
-                continue  # another option in this group is the answer
+            elif field_type == "radio":
+                # One entry per unanswered question, with its options, for Tier 2.
+                if field.get("required") or resolved:
+                    radio_groups.setdefault(group_key, {
+                        "label": ask.get("label", ""),
+                        "field_type": "radio",
+                        "name": field.get("name", ""),
+                        "id": field.get("id", ""),
+                        "required": bool(field.get("required")),
+                        "suggested_answer": resolved or "",
+                        "options": [],
+                    })["options"].append(field.get("label", ""))
             elif field.get("required"):
                 remaining.append(
                     {
@@ -1230,6 +1274,7 @@ class Tier1PlaywrightFiller:
                     }
                 )
 
+        remaining.extend(g for k, g in radio_groups.items() if k not in answered_groups)
         return filled_count, remaining
 
     async def fill(
