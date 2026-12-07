@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     # window (the page DOM is long); history is compacted past 75% of the chars.
     agent_num_ctx: int = 32768
     agent_max_context_chars: int = 80000
+    # Optional cloud Tier 4 (after the local 35B). Key lives in the keyring
+    # (Profile -> Credentials, scope "gemini"); GEMINI_API_KEY in .env also works.
+    gemini_model: str = "gemini-3.8-flash"
+    gemini_api_key: str = ""
     fit_score_threshold: int = 70
     cdp_port: int = 9222
     # "chrome" = your installed Google Chrome with its own WayPoint profile

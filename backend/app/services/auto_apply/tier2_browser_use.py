@@ -8,7 +8,7 @@ from contextlib import AsyncExitStack
 from typing import Any
 
 import httpx
-from browser_use import ActionResult, Agent, Browser, ChatOpenAI, Controller
+from browser_use import ActionResult, Agent, Browser, ChatGoogle, ChatOpenAI, Controller
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 from pydantic import BaseModel
@@ -522,6 +522,7 @@ class Tier2BrowserUseRunner:
     def __init__(self, settings: Settings) -> None:
         Settings.validate_loopback_ollama_url(settings.ollama_base_url)
         self.settings = settings
+        self.gemini_api_key: str | None = None  # set by the orchestrator for Tier 4
 
     async def model_has_vision(self, model: str) -> bool:
         """Ollama /api/show lists "vision" in capabilities for image models."""
@@ -704,19 +705,24 @@ class Tier2BrowserUseRunner:
         tier: int = 2,
     ) -> Tier2Result:
         big = tier >= 3
-        model = (
-            await self.long_context_model(self.settings.ollama_reasoning_model)
-            if big
-            else self.settings.ollama_agent_model
-        )
-        llm = ChatOpenAI(
-            model=model,
-            base_url=f"{self.settings.ollama_base_url}/v1",
-            api_key="ollama",
-            temperature=0.0,
-            # Tier 3 thinks a little (low = still quick); Tier 2 doesn't.
-            reasoning_effort="low" if big else "none",
-        )
+        cloud = tier >= 4 and bool(getattr(self, "gemini_api_key", None))
+        if cloud:
+            # Tier 4: Gemini (cloud, vision). Only when a key is saved.
+            llm = ChatGoogle(model=self.settings.gemini_model, api_key=self.gemini_api_key)
+        else:
+            model = (
+                await self.long_context_model(self.settings.ollama_reasoning_model)
+                if big
+                else self.settings.ollama_agent_model
+            )
+            llm = ChatOpenAI(
+                model=model,
+                base_url=f"{self.settings.ollama_base_url}/v1",
+                api_key="ollama",
+                temperature=0.0,
+                # Tier 3 thinks a little (low = still quick); Tier 2 doesn't.
+                reasoning_effort="low" if big else "none",
+            )
         browser = Browser(cdp_url=cdp_url, keep_alive=True)
         controller = (
             GuardedController(allow_entry_apply=True)
@@ -729,9 +735,9 @@ class Tier2BrowserUseRunner:
             browser=browser,
             controller=controller,
             # browser-use 1.0: screenshots are on unless use_vision=False.
-            **({} if big and await self.model_has_vision(self.settings.ollama_reasoning_model)
+            **({} if cloud or (big and await self.model_has_vision(self.settings.ollama_reasoning_model))
                else {"use_vision": False}),
-            max_context_chars=self.settings.agent_max_context_chars if big else None,
+            max_context_chars=self.settings.agent_max_context_chars if big and not cloud else None,
             judge=False,
         )
 

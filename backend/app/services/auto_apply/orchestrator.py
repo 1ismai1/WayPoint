@@ -255,9 +255,26 @@ class AutoApplyOrchestrator:
 
     def _tier_model(self, tier: int) -> str:
         settings = getattr(self.tier2_runner, "settings", None)
+        if tier >= 4:
+            return str(getattr(settings, "gemini_model", "") or "gemini-flash-latest")
         if settings is None:
             return "qwen3:8b" if tier < 3 else "qwen4:35b-a3b"
         return settings.ollama_agent_model if tier < 3 else settings.ollama_reasoning_model
+
+    def _gemini_key(self) -> str | None:
+        from app.services.gemini_client import gemini_api_key
+
+        return gemini_api_key(self.credential_store, getattr(self.tier2_runner, "settings", None))
+
+    def _tiers(self) -> tuple[int, ...]:
+        """Local 8B, local 35B, then Gemini (Tier 4) only when a key is saved."""
+        key = self._gemini_key()
+        if hasattr(self.tier2_runner, "gemini_api_key") or key:
+            try:
+                self.tier2_runner.gemini_api_key = key
+            except Exception:  # noqa: BLE001 - fake runners in tests
+                pass
+        return (2, 3, 4) if key else (2, 3)
 
     async def _unload(self, model: str) -> None:
         unload = getattr(self.tier2_runner, "unload_model", None)
@@ -281,13 +298,22 @@ class AutoApplyOrchestrator:
         profile_context: dict[str, Any],
         learned: dict[str, str],
         drafted: list[dict[str, Any]],
+        tier: int = 2,
     ) -> dict[int, str]:
         from app.services.auto_apply.llm_fill import pick_answers
+        from app.services.gemini_client import GeminiClient
         from app.services.llm_client import OllamaClient
 
         settings = getattr(self.tier2_runner, "settings", None)
         try:
-            client = self._llm_client or OllamaClient(settings)
+            key = self._gemini_key() if tier >= 4 else None
+            if tier >= 4 and not key:
+                return {}
+            client = (
+                GeminiClient(key, model)
+                if key
+                else self._llm_client or OllamaClient(settings)
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("No LLM client for answer picking: %r", exc)
             return {}
@@ -554,7 +580,7 @@ class AutoApplyOrchestrator:
                     navigate = getattr(self.tier2_runner, "navigate_to_form", None)
                     # Escalate: 8B agent first, then the 35B (vision) agent, and only
                     # then hand the page to the human.
-                    for tier in (2, 3) if navigate is not None else ():
+                    for tier in self._tiers() if navigate is not None else ():
                         model = self._tier_model(tier)
                         if tier == 3:
                             await self._unload(self._tier_model(2))
@@ -756,7 +782,8 @@ class AutoApplyOrchestrator:
                 try:
                     # Tiers 2 and 3: the model only picks answers (exact options),
                     # Playwright clicks them. 8B first, then the 35B for the rest.
-                    for tier in (2, 3):
+                    tiers = self._tiers()
+                    for tier in tiers:
                         if not remaining:
                             break
                         model = self._tier_model(tier)
@@ -771,7 +798,8 @@ class AutoApplyOrchestrator:
                             data={"tier": tier, "remaining_count": len(remaining)},
                         )
                         picked = await self._pick_answers(
-                            model, remaining, profile_context, learned_answers, drafted_answers
+                            model, remaining, profile_context, learned_answers, drafted_answers,
+                            tier=tier,
                         )
                         order = list(picked)
                         applied_idx: list[int] = []
@@ -814,17 +842,18 @@ class AutoApplyOrchestrator:
                         else [{"label": lbl, "required": True} for lbl in still_empty]
                     )
                     if agent_fields:
+                        agent_tier = tiers[-1]
                         await self._unload(self._tier_model(2))
                         await self._emit_event(
                             job_id=job_id,
                             stage="agent_start",
                             status=JobStatus.FILLING.value,
                             message=(
-                                f"Last try: browser agent ({self._tier_model(3)}) for "
-                                f"{len(agent_fields)} field(s)"
+                                f"Last try: Tier {agent_tier} browser agent "
+                                f"({self._tier_model(agent_tier)}) for {len(agent_fields)} field(s)"
                             ),
                             secrets=secrets,
-                            data={"tier": 3, "remaining_count": len(agent_fields)},
+                            data={"tier": agent_tier, "remaining_count": len(agent_fields)},
                         )
                         tier2_result = await self.tier2_runner.run(
                             cdp_url=cdp_url,
@@ -833,7 +862,7 @@ class AutoApplyOrchestrator:
                             learned_answers=learned_answers,
                             drafted_answers=drafted_answers,
                             page_url=tier1_result.page_url,
-                            **_tier_kw(self.tier2_runner.run, 3),
+                            **_tier_kw(self.tier2_runner.run, agent_tier),
                         )
                 except SubmitGuardrailTriggered as guard_exc:
                     guardrail_emitted = True
