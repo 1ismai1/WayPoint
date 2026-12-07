@@ -124,6 +124,7 @@ def serialize_job(job: Job, *, deduplicated: bool | None = None) -> dict[str, An
         "notes": job.notes,
         "user_fit_score": job.user_fit_score,
         "user_grade_note": job.user_grade_note,
+        "listing_url": job.listing_url,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "updated_at": job.updated_at.isoformat() if job.updated_at else None,
     }

@@ -5,7 +5,7 @@ import json
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,12 @@ from sqlalchemy.orm import sessionmaker
 from app.db.models import DaemonState, Job, JobStatus
 from app.services.ats_detector import detect_ats
 from app.services.career_ops_bridge import CareerOpsBridge
+from app.services.direct_link_finder import (
+    DirectLinkFinder,
+    default_portal_paths,
+    load_portal_boards,
+)
+from app.services.jd_fetcher import is_job_board_url
 from app.services.url_utils import _canonicalize_url, unwrap_and_canonicalize
 
 logger = logging.getLogger(__name__)
@@ -31,6 +37,8 @@ class ScoutSummary(BaseModel):
     discovered: int = 0
     inserted: int = 0
     duplicates: int = 0
+    direct_links_checked: int = 0
+    direct_links_found: int = 0
     errors: list[str] = Field(default_factory=list)
 
 
@@ -109,8 +117,17 @@ class ScoutService:
         jobspy_runner: Callable[..., Any] | None = None,
         jobspy_searches: Sequence[dict[str, Any]] | None = None,
         jobspy_pause_s: float = 2.0,
+        direct_link_finder_factory: Callable[[httpx.AsyncClient], DirectLinkFinder] | None = None,
+        direct_links_per_cycle: int = 100,
     ) -> None:
         self.db_session_factory = db_session_factory
+        portal_boards = load_portal_boards(
+            default_portal_paths(career_ops_bridge.settings.career_ops_dir)
+        )
+        self._finder_factory = direct_link_finder_factory or (
+            lambda client: DirectLinkFinder(client, portal_boards)
+        )
+        self.direct_links_per_cycle = direct_links_per_cycle
         self.career_ops_bridge = career_ops_bridge
 
         boards_cfg = _load_boards_config(career_ops_bridge.settings.career_ops_dir)
@@ -336,6 +353,93 @@ class ScoutService:
         if enable_jobspy:
             await self._store_postings(await self._poll_jobspy(summary.errors), summary)
 
+        try:
+            await self.resolve_direct_links(summary)
+        except Exception as exc:  # noqa: BLE001
+            summary.errors.append(f"direct links: {exc}")
+        return summary
+
+    async def resolve_direct_links(self, summary: ScoutSummary | None = None) -> ScoutSummary:
+        """Point LinkedIn / Indeed jobs at the employer's own posting.
+
+        The listing stays in Job.listing_url. A job whose employer posting is
+        already in the queue is dropped as a duplicate (if untouched). Jobs with
+        no direct link found are re-checked after 3 days.
+        """
+        summary = summary or ScoutSummary()
+        active = (
+            JobStatus.SCOUTED.value,
+            JobStatus.READY_FOR_REVIEW.value,
+            JobStatus.NEEDS_HUMAN_AUTH.value,
+        )
+        retry_before = datetime.now(timezone.utc) - timedelta(days=3)
+        with self.db_session_factory() as session:
+            rows = session.scalars(
+                select(Job)
+                .where(Job.status.in_(active))
+                .order_by(Job.fit_score.desc().nulls_last(), Job.created_at.desc())
+            ).all()
+            todo = []
+            for job in rows:
+                if not is_job_board_url(job.url):
+                    continue
+                checked = job.direct_link_checked_at
+                if checked is not None and checked.tzinfo is None:
+                    checked = checked.replace(tzinfo=timezone.utc)
+                if checked is not None and checked > retry_before:
+                    continue
+                todo.append((job.id, job.url, job.company, job.title, job.location))
+                if len(todo) >= self.direct_links_per_cycle:
+                    break
+        if not todo:
+            return summary
+
+        sem = asyncio.Semaphore(6)
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            finder = self._finder_factory(client)
+
+            async def _one(item: tuple) -> tuple[int, str, str | None]:
+                job_id, url, company, title, location = item
+                async with sem:
+                    try:
+                        found = await finder.find(url, company, title, location)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.info("Direct link lookup failed for job %s: %r", job_id, exc)
+                        found = None
+                return job_id, url, found
+
+            results = await asyncio.gather(*(_one(item) for item in todo))
+
+        now = datetime.now(timezone.utc)
+        with self.db_session_factory() as session:
+            for job_id, listing, direct in results:
+                job = session.get(Job, job_id)
+                if job is None or job.url != listing:
+                    continue
+                summary.direct_links_checked += 1
+                job.direct_link_checked_at = now
+                if not direct:
+                    continue
+                direct = _canonicalize_url(direct)
+                summary.direct_links_found += 1
+                other = session.scalar(select(Job).where(Job.url == direct, Job.id != job_id))
+                if other is not None:
+                    # Employer posting already queued: remember the listing there so
+                    # the next scan skips it, and drop this copy if it's untouched.
+                    other.listing_url = other.listing_url or listing
+                    if job.status == JobStatus.SCOUTED.value and job.user_fit_score is None:
+                        session.delete(job)
+                    continue
+                job.listing_url = listing
+                job.url = direct
+                job.ats_type = detect_ats(direct)
+            session.commit()
+        logger.info(
+            "Direct links: %s found of %s checked (%s)",
+            summary.direct_links_found,
+            summary.direct_links_checked,
+            getattr(finder, "stats", {}),
+        )
         return summary
 
     @staticmethod
@@ -365,6 +469,9 @@ class ScoutService:
         seen_in_batch: set[str] = set()
         with self.db_session_factory() as session:
             existing_urls = set(session.scalars(select(Job.url)).all())
+            existing_urls |= {
+                u for u in session.scalars(select(Job.listing_url)).all() if u
+            }
 
             for canon_url, item in canonicalized:
                 if canon_url in seen_in_batch or canon_url in existing_urls:

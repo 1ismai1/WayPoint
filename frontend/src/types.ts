@@ -214,6 +214,15 @@ export interface DaemonStatus {
   last_scan_result?: ScanNowResponse | null;
   last_scan_error?: string | null;
   unscored_count?: number;
+  grade_running?: boolean;
+  last_grade_result?: {
+    evaluated: number;
+    promoted: number;
+    rejected: number;
+    kept_scouted: number;
+    errors: number;
+  } | null;
+  last_grade_error?: string | null;
 }
 
 export interface ScanStartResponse {
@@ -231,6 +240,8 @@ export interface ScanNowResponse {
   scout: {
     inserted: number;
     skipped_duplicates?: number;
+    direct_links_checked?: number;
+    direct_links_found?: number;
     [key: string]: unknown;
   };
   worker: {

@@ -69,6 +69,7 @@ export function App() {
   const [modalError, setModalError] = useState("");
   const [kanbanError, setKanbanError] = useState("");
   const [scanBusy, setScanBusy] = useState(false);
+  const [gradeBusy, setGradeBusy] = useState(false);
   const [scanNotice, setScanNotice] = useState("");
 
   const timersRef = useRef<number[]>([]);
@@ -657,7 +658,10 @@ export function App() {
           } else {
             const res = status.last_scan_result;
             setScanNotice(
-              `Scouted ${res?.scout.inserted ?? 0} new · Evaluated ${res?.worker.evaluated ?? 0}`
+              `Scouted ${res?.scout.inserted ?? 0} new · Evaluated ${res?.worker.evaluated ?? 0}` +
+                (res?.scout.direct_links_checked
+                  ? ` · Company links found for ${res.scout.direct_links_found ?? 0} of ${res.scout.direct_links_checked} LinkedIn/Indeed jobs`
+                  : "")
             );
           }
           break;
@@ -668,6 +672,46 @@ export function App() {
       setScanNotice(getErrorMessage(err, "Scout & Worker scan failed"));
     } finally {
       setScanBusy(false);
+    }
+  }
+
+  async function handleGradeBatch() {
+    if (demoMode) {
+      setScanNotice("Demo: graded 10 jobs");
+      return;
+    }
+    setGradeBusy(true);
+    try {
+      const start = await apiClient.gradeBatch(10);
+      if (!start.started) {
+        setScanNotice("Busy: a scan or grading run is already going. Try again when it finishes.");
+        return;
+      }
+      setScanNotice("Grading 10 jobs…");
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 4000));
+        const [status, liveJobs] = await Promise.all([
+          apiClient.fetchDaemonStatus(),
+          apiClient.fetchJobs(),
+        ]);
+        setDaemonStatus(status);
+        setJobs(liveJobs);
+        if (!status.grade_running) {
+          const res = status.last_grade_result;
+          setScanNotice(
+            status.last_grade_error
+              ? `Grading failed: ${status.last_grade_error}`
+              : `Graded ${res?.evaluated ?? 0}: ${res?.promoted ?? 0} to review, ${
+                  res?.kept_scouted ?? 0
+                } maybe, ${res?.rejected ?? 0} rejected · ${status.unscored_count ?? 0} left`
+          );
+          break;
+        }
+      }
+    } catch (err) {
+      setScanNotice(getErrorMessage(err, "Grading failed"));
+    } finally {
+      setGradeBusy(false);
     }
   }
 
@@ -840,11 +884,13 @@ export function App() {
                   jobs={jobs}
                   daemonStatus={daemonStatus}
                   scanBusy={scanBusy}
+                  gradeBusy={gradeBusy}
                   scanNotice={scanNotice}
                   onToggleAutopilot={handleToggleAutopilot}
                   onSetLiveMode={handleSetLiveMode}
                   onToggleJobSpy={handleToggleJobSpy}
                   onScanNow={handleScanNow}
+                  onGradeBatch={handleGradeBatch}
                 />
               )}
             </main>

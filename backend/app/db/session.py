@@ -37,7 +37,12 @@ def init_db(db_path: Path) -> sessionmaker:
 # Columns added after the first release. create_all() never alters an existing
 # table, so add them to older databases here (SQLite ADD COLUMN is cheap).
 _ADDED_COLUMNS: dict[str, dict[str, str]] = {
-    "jobs": {"user_fit_score": "INTEGER", "user_grade_note": "TEXT"},
+    "jobs": {
+        "user_fit_score": "INTEGER",
+        "user_grade_note": "TEXT",
+        "listing_url": "VARCHAR(2048)",
+        "direct_link_checked_at": "DATETIME",
+    },
 }
 
 

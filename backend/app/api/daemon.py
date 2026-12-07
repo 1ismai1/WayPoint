@@ -54,6 +54,10 @@ def _serialize_daemon_status(request: Request) -> dict[str, Any]:
     payload["unscored_count"] = count_unscored_jobs(request.app.state.db_session_factory)
     payload["last_scan_result"] = getattr(request.app.state, "last_scan_result", None)
     payload["last_scan_error"] = getattr(request.app.state, "last_scan_error", None)
+    grade_task = getattr(request.app.state, "grade_task", None)
+    payload["grade_running"] = bool(grade_task is not None and not grade_task.done())
+    payload["last_grade_result"] = getattr(request.app.state, "last_grade_result", None)
+    payload["last_grade_error"] = getattr(request.app.state, "last_grade_error", None)
 
     if scheduler is not None:
         job = scheduler.get_job("autopilot_scout_cycle")
@@ -131,3 +135,33 @@ async def scan_now(request: Request, wait: bool = False) -> dict[str, Any]:
     app_state.scan_task = asyncio.create_task(_background())
     await asyncio.sleep(0)  # let the task take the autopilot lock
     return {"started": True, "scan_running": True}
+
+
+@router.post("/grade")
+async def grade_batch(request: Request, count: int = 10) -> dict[str, Any]:
+    """AI-grade the next `count` jobs that have no score yet, in the background.
+
+    Shares the scan lock, so grading never runs at the same time as a scan
+    (one model in VRAM at a time). Poll GET /status (grade_running,
+    last_grade_result).
+    """
+    count = max(1, min(int(count), 50))
+    app_state = request.app.state
+    running: asyncio.Task | None = getattr(app_state, "grade_task", None)
+    if (running is not None and not running.done()) or app_state.autopilot_lock.locked():
+        return {"started": False, "busy": True}
+
+    async def _background() -> None:
+        app_state.last_grade_error = None
+        try:
+            async with app_state.autopilot_lock:
+                app_state.last_grade_result = await app_state.worker._run_qwen4_scoring_batch(
+                    limit=count
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Grade batch failed")
+            app_state.last_grade_error = str(exc)
+
+    app_state.grade_task = asyncio.create_task(_background())
+    await asyncio.sleep(0)
+    return {"started": True, "busy": True, "count": count}

@@ -207,6 +207,15 @@ export const apiClient = {
     });
   },
 
+  /** AI-grades the next `count` unscored jobs in the background; poll fetchDaemonStatus(). */
+  gradeBatch(count = 10): Promise<{ started: boolean; busy: boolean }> {
+    return requestJson<{ started: boolean; busy: boolean }>(
+      `/api/daemon/grade?count=${count}`,
+      { method: "POST" },
+      15000
+    );
+  },
+
   /** Starts a scan in the background; poll fetchDaemonStatus() for progress. */
   scanNow(): Promise<ScanStartResponse> {
     return requestJson<ScanStartResponse>("/api/daemon/scan-now", { method: "POST" }, 15000);

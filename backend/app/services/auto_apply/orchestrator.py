@@ -24,7 +24,12 @@ from app.services.auto_apply.tier2_browser_use import (
     Tier2Result,
 )
 from app.services.credential_store import CredentialStore
-from app.services.jd_fetcher import is_job_board_url, resolve_job_board_apply_url
+from app.services.direct_link_finder import (
+    DirectLinkFinder,
+    default_portal_paths,
+    load_portal_boards,
+)
+from app.services.jd_fetcher import is_job_board_url
 from app.services.memory_store import MemoryStore
 from app.services.profile_store import ProfileStore
 
@@ -81,6 +86,18 @@ def _parse_drafted_answers(raw_json: str | None) -> list[dict[str, Any]]:
     return []
 
 
+async def _find_direct_link(
+    url: str,
+    client: httpx.AsyncClient,
+    company: str = "",
+    title: str = "",
+    location: str | None = None,
+) -> str | None:
+    """Employer's own posting for a job-board listing (see DirectLinkFinder)."""
+    finder = DirectLinkFinder(client, load_portal_boards(default_portal_paths()))
+    return await finder.find(url, company, title, location)
+
+
 class AutoApplyOrchestrator:
     """Coordinates Tier 1 Playwright + Tier 2 browser-use + SSE bus + Windows notifications."""
 
@@ -103,7 +120,7 @@ class AutoApplyOrchestrator:
             tier1_filler, "credential_store", None
         )
         self.notifier = notifier or notify_windows
-        self._resolve_apply_url = resolve_job_board_apply_url
+        self._resolve_apply_url = _find_direct_link
         self._read_screening_answers = read_screening_answers
         self._apply_screening_answers = apply_screening_answers
         self.last_form_url: dict[int, str] = {}
@@ -275,17 +292,21 @@ class AutoApplyOrchestrator:
                     f"for this action (current: {job.status})"
                 )
             job_url, company, title = job.url, job.company, job.title
+            location = job.location
         if not is_job_board_url(job_url):
             return True
 
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-            apply_url = await self._resolve_apply_url(job_url, client)
+            apply_url = await self._resolve_apply_url(
+                job_url, client, company=company, title=title, location=location
+            )
 
         with db_session_factory() as session:
             job = session.get(Job, job_id)
             if apply_url:
                 taken = session.scalar(select(Job.id).where(Job.url == apply_url, Job.id != job_id))
                 if taken is None:
+                    job.listing_url = job.listing_url or job_url
                     job.url = apply_url
                 job.ats_type = detect_ats(apply_url)
                 session.commit()
@@ -294,8 +315,9 @@ class AutoApplyOrchestrator:
                     self._apply_url_override[job_id] = apply_url
                 return True
             reason = (
-                "No company application link on this job-board listing (LinkedIn Easy Apply or "
-                "Indeed-only). Open the posting and apply there yourself."
+                "Couldn't find this job on the company's own site (LinkedIn's link, their "
+                "career board and a web search all came up empty: likely LinkedIn Easy Apply "
+                "or board-only). Open the posting and apply there yourself."
             )
             job.dealbreaker_reason = reason
             job.transition_to(JobStatus.SKIPPED)

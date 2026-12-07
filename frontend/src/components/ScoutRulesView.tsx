@@ -4,11 +4,13 @@ interface ScoutRulesViewProps {
   jobs: Job[];
   daemonStatus: DaemonStatus;
   scanBusy: boolean;
+  gradeBusy?: boolean;
   scanNotice: string;
   onToggleAutopilot: () => void;
   onSetLiveMode: (live: boolean) => void;
   onToggleJobSpy: () => void;
   onScanNow: () => void;
+  onGradeBatch?: () => void;
 }
 
 const PORTAL_GRID = [
@@ -26,12 +28,15 @@ const PORTAL_GRID = [
 export function ScoutRulesView({
   daemonStatus,
   scanBusy,
+  gradeBusy = false,
   scanNotice,
   onToggleAutopilot,
   onSetLiveMode,
   onToggleJobSpy,
   onScanNow,
+  onGradeBatch,
 }: ScoutRulesViewProps) {
+  const unscored = daemonStatus.unscored_count ?? 0;
   return (
     <div className="space-y-4">
       <div className="rounded-[10px] border border-[#DCE6E8] bg-white p-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -85,6 +90,18 @@ export function ScoutRulesView({
           >
             {scanBusy ? "SCANNING..." : "SCAN NOW"}
           </button>
+
+          {onGradeBatch && (
+            <button
+              type="button"
+              onClick={onGradeBatch}
+              disabled={gradeBusy || scanBusy || unscored === 0}
+              title="AI-grade the next 10 jobs that have no score yet"
+              className="px-3.5 py-1.5 rounded-[5px] bg-[#3C1642] hover:bg-[#086375] disabled:opacity-60 text-white font-semibold text-xs font-mono cursor-pointer transition"
+            >
+              {gradeBusy ? "GRADING..." : `GRADE 10 JOBS · ${unscored} left`}
+            </button>
+          )}
         </div>
       </div>
 
