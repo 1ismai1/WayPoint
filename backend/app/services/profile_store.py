@@ -42,7 +42,7 @@ class CandidateProfile(BaseModel):
     province_state: str = "ON"
     postal_code: str = ""
     country: str = "Canada"
-    location: str = "Waterloo / Greater Toronto Area, ON, Canada"
+    location: str = "Waterloo, ON, Canada"
     linkedin_url: str = ""
     github_url: str = "https://github.com/alex-example"
     portfolio_url: str = "https://alex-example.dev"

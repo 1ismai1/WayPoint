@@ -3,11 +3,11 @@
 # Personal contact placeholders can be customized locally.
 
 candidate:
-  full_name: "Alex"
+  full_name: "Alex Example"
   title: "Embedded Systems & Firmware Engineering Co-op"
   email: "candidate@example.com"
   phone: "+1-000-000-0000"
-  location: "Waterloo / Greater Toronto Area, ON, Canada"
+  location: "Waterloo, ON, Canada"
   portfolio_url: "https://alex-example.dev"
   github: "https://github.com/alex-example"
   photo: ""

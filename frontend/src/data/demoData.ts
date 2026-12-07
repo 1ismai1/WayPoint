@@ -347,7 +347,7 @@ export const INITIAL_DEMO_PROFILE: CandidateProfile = {
   province_state: "ON",
   postal_code: "",
   country: "Canada",
-  location: "Waterloo / Greater Toronto Area, ON, Canada",
+  location: "Waterloo, ON, Canada",
   linkedin_url: "",
   github_url: "https://github.com/alex-example",
   portfolio_url: "https://alex-example.dev",

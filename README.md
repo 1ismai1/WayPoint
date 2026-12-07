@@ -1,112 +1,101 @@
-# WayPoint — Local-First AI Auto Applier
+# WayPoint
 
-WayPoint is a local-first job discovery, Gatekeeper evaluation, CV tailoring, and two-tier browser auto-fill workbench built for Embedded Systems, Firmware, and Hardware/Silicon Engineering co-op pipelines. All LLM inference runs strictly on loopback Ollama (`http://localhost:11434`), and every final job application **Submit** action is hard-blocked in code so a human always reviews and clicks Submit.
+**A local-first AI assistant that finds jobs, scores them against your profile, and fills in application forms for you. You always click Submit yourself.**
 
----
+Everything runs on your own PC: a FastAPI backend, a React UI, local [Ollama](https://ollama.com) models, and your own Chrome window driven over the DevTools protocol. No cloud LLM is required.
 
-## Verified Local Runtime Baseline (Windows 11)
-
-- **OS & Hardware:** Windows 11 Desktop, NVIDIA RTX 5060 Ti (16 GB VRAM), AMD Ryzen 5 9600X, 32 GB DDR5 RAM (no Docker required)
-- **Python:** `3.12` managed via `uv` (`c:\WayPoint\backend\.venv\Scripts\python.exe`)
-- **Node.js:** `v24.14.1` (powers `career-ops/` scripts and `frontend/` Vite + React UI)
-- **Ollama:** `v0.40.21` listening on `http://localhost:11434` with `OLLAMA_KEEP_ALIVE=5m` and two pulled models:
-  - `qwen4:35b-a3b` (36 GB — Gatekeeper A–H scoring, Answer Bank drafting, CV tailoring)
-  - `qwen3:8b` (5.6 GB — Tier 2 `browser-use==1.0.9` agent fallback)
+![WayPoint screenshot](docs/screenshot.png)
+<!-- TODO: add docs/screenshot.png -->
 
 ---
 
-## Quick Start (Windows 11 PowerShell)
+## What it does
 
-### 1. Pull Local Ollama Models
+1. **Scout** – pulls postings from ATS job boards (Greenhouse, Lever, Ashby), company career sites and optional JobSpy searches. LinkedIn/Indeed listings are resolved to the employer's own application page.
+2. **Gatekeeper** – a regex pre-filter (term length, excluded sectors) plus a local LLM that grades each job A–H against your profile and gives it a 0–100 fit score. Low scores are rejected automatically; you can grade jobs yourself and those grades are fed back as examples.
+3. **Auto-fill** – opens the posting in your Chrome, clicks through Apply/Next, uploads your resume and fills the form with the tier ladder below.
+4. **Review** – the job stops at `AWAITING_SUBMIT`. You check the form and click Submit.
 
-Ensure Ollama is running locally with a 5-minute keep-alive TTL:
+## Tier ladder
+
+Each page is filled by the cheapest tier that can do it, escalating only for what is left:
+
+| Tier | Engine | Handles |
+| --- | --- | --- |
+| 1 | Playwright rules | Known fields from your profile (name, email, links, education, work authorization, dropdowns, radios), resume upload, multi-step navigation |
+| 2 | `qwen3:8b` (Ollama) | Picks answers for leftover fields, validated against the real options |
+| 3 | `qwen4:35b-a3b` (Ollama, vision) | Harder pages the 8B model could not finish |
+| 4 | Gemini (optional) | Off unless you store a key |
+| — | Human | Sign-in, OTP / email codes, CAPTCHA, anything still empty |
+
+## Safety: the human always clicks Submit
+
+- Submit / Apply-final buttons are blocked in code at two levels (Python click guard + an in-page DOM guard) until the tool hands the tab back to you.
+- Logins, verification codes and CAPTCHAs are never automated: the job pauses as **Needs You** and waits.
+- LLMs only run on `localhost` (non-loopback Ollama URLs are rejected).
+- Site passwords live in Windows Credential Manager (`keyring`) and are stripped from LLM prompts and logs.
+
+## Setup (Windows 11)
+
+**Requirements:** Python 3.12 + [uv](https://docs.astral.sh/uv/), Node.js 20+, Google Chrome, Ollama, and a GPU with ~16 GB VRAM for the 35B model (the 8B model alone runs on less).
+
+### 1. Ollama models
 
 ```powershell
-$env:OLLAMA_KEEP_ALIVE = "5m"
-ollama pull qwen4:35b-a3b
-ollama pull qwen3:8b
-ollama list
+ollama pull qwen4:35b-a3b   # scoring + Tier 3
+ollama pull qwen3:8b        # Tier 2
 ```
 
-### 2. Configure `career-ops/` and Candidate Profile
-
-`career-ops/` and private candidate files (`backend/.env`, `backend/app/data/profile.local.json`, `*.db`, `resumes/*.pdf`) are git-ignored. Seed templates live in `backend/app/data/`.
+### 2. Config and profile
 
 ```powershell
-# Copy seed files into git-ignored career-ops/ (clone/place career-ops at c:\WayPoint\career-ops first)
-New-Item -ItemType Directory -Force -Path career-ops\config | Out-Null
-Copy-Item backend\app\data\career_ops_seed\cv.md career-ops\cv.md
-Copy-Item backend\app\data\career_ops_seed\portals.yml career-ops\portals.yml
-Copy-Item backend\app\data\career_ops_seed\profile.yml career-ops\config\profile.yml
-
-# Create local candidate profile and backend .env
-Copy-Item backend\app\data\profile.example.json backend\app\data\profile.local.json
+git clone https://github.com/1ismai1/WayPoint.git C:\WayPoint
+cd C:\WayPoint
 Copy-Item backend\.env.example backend\.env
+Copy-Item backend\app\data\profile.example.json backend\app\data\profile.local.json
 ```
 
-> **Path note:** `backend/.env.example` leaves `SQLITE_PATH`, `RESUMES_DIR` and `CAREER_OPS_DIR` commented out, so `backend/app/config.py` resolves absolute defaults next to `backend/`. Only override them with absolute paths.
+- Edit `profile.local.json` with your own details (or use the Profile panel in the UI).
+- Put your resume PDF in `resumes\` and set `default_resume_filename`.
+- Optional: clone [career-ops](https://github.com/career-ops-hq/career-ops) into `career-ops\` and copy the seeds from `backend\app\data\career_ops_seed\` into it (`cv.md`, `portals.yml`, `config\profile.yml`).
 
-Place your base resume PDF inside `resumes/` (matching `default_resume_filename` in `backend/app/data/profile.local.json`).
+`backend/.env`, `profile.local.json`, `resumes/*`, the database and `chrome_profile/` are git-ignored.
 
-### 3. Install & Start the Backend (`:8000`)
+### 3. Run
 
 ```powershell
-cd c:\WayPoint\backend
+# Backend (:8000)
+cd C:\WayPoint\backend
 uv sync --python 3.12
-.\.venv\Scripts\python.exe -m playwright install chromium
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 
-### 4. Install & Start the Frontend (`:3000`)
-
-In a second PowerShell window:
-
-```powershell
-cd c:\WayPoint\frontend
+# Frontend (:3000), second window
+cd C:\WayPoint\frontend
 npm install
 npm run dev
+
+# Chrome with WayPoint's own profile and remote debugging
+C:\WayPoint\launch_waypoint_chrome.bat
 ```
 
-Open `http://127.0.0.1:3000`. Vite proxies `/api/*` requests to `http://127.0.0.1:8000`.
+Open **http://localhost:3000**. Sign in to job sites once in the WayPoint Chrome window; logins persist in `chrome_profile\`. With no backend running, the UI falls back to a demo mode with sample data.
 
-### 5. Demo Mode (Offline Portfolio Preview)
-
-If the FastAPI backend on `:8000` is unreachable (or when toggling **Demo Mode** in the top bar), `frontend/src/App.tsx` automatically loads deterministic sample postings, rubric scores, simulated CDP live-stream logs, and an OTP pause/resume showcase from `frontend/src/data/demoData.ts` so the entire UI can be explored without running Ollama or Chromium.
-
----
-
-## Verification Suites
-
-### Offline Backend Suite (Unit + Offline E2E)
-
-Runs all unit tests plus `test_e2e_offline_stage_evaluate_fill_guardrail_submit_and_ledger` against an isolated SQLite WAL DB, local HTTP fixture server, and ephemeral Chromium CDP (live Ollama tests skip by default):
+## Tests
 
 ```powershell
-cd c:\WayPoint\backend
-.\.venv\Scripts\python.exe -m pytest -v
+cd backend;  uv run pytest            # offline suite (live Ollama tests are skipped)
+cd frontend; npm test -- --run
 ```
 
-### Live Local E2E Suite (`@pytest.mark.live_local`)
+## Docs
 
-Exercises real `http://localhost:11434` (`qwen4:35b-a3b` Gatekeeper + `qwen3:8b` via `browser-use==1.0.9`) and real Chromium CDP fill + Submit guardrail enforcement:
+- [ARCHITECTURE.md](ARCHITECTURE.md) – components, trade-offs, bug stories, known issues
+- [docs/superpowers](docs/superpowers) – original design spec and build plan
 
-```powershell
-cd c:\WayPoint\backend
-.\.venv\Scripts\python.exe -m pytest -m live_local -v -s
-```
+## Disclaimer
 
-### Frontend Unit Tests & Production Build
+WayPoint is a personal project for automating *your own* job applications. Many job sites and applicant tracking systems restrict automated access in their terms of service. You are responsible for checking and following the terms of every site you use it on, and for every application you submit. Review each form before you click Submit: AI-filled answers can be wrong. No warranty; see [LICENSE](LICENSE).
 
-```powershell
-cd c:\WayPoint\frontend
-npm test -- --run
-npm run build
-```
+## License
 
----
-
-## Security & Secret Hygiene
-
-- `backend/app/config.py` and `backend/app/services/llm_client.py` reject any non-loopback `ollama_base_url` (`localhost` / `127.0.0.1` only).
-- ATS account passwords are stored in Windows Credential Manager via `keyring` (`backend/app/services/credential_store.py`), never returned by `/api/credentials`, stripped by `ProfileStore.to_llm_context()` and `tier2_browser_use.sanitize_for_llm()`, and scrubbed from SSE streams by `_redact_payload()` in `backend/app/services/auto_apply/orchestrator.py`.
-- `backend/app/services/auto_apply/guardrails.py` and `tier2_browser_use.py` enforce both Python-level (`GuardedController`, `assert_click_allowed`) and capture-phase DOM-level (`_DOM_SUBMIT_GUARD_JS`) Submit blocking until teardown, leaving the page in `AWAITING_SUBMIT` for human verification.
+[MIT](LICENSE)
