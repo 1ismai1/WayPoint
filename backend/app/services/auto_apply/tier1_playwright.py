@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 import string
@@ -28,6 +29,9 @@ from app.services.memory_store import MemoryStore
 from app.services.profile_store import CandidateProfile
 
 
+logger = logging.getLogger(__name__)
+
+
 class Tier1Result(BaseModel):
     """Structured outcome from deterministic Tier 1 Playwright form filling."""
 
@@ -37,6 +41,8 @@ class Tier1Result(BaseModel):
     auth_pause_reason: str | None = None
     elapsed_ms: int = 0
     page_url: str | None = None
+    # What Tier 1 saw and did on generic sites (shown in the trace when stuck).
+    notes: list[str] = Field(default_factory=list)
 
 
 _INSPECT_CONTROLS_JS = """
@@ -361,6 +367,14 @@ _PAGE_STATE_JS = """
     return rect.width > 0 && rect.height > 0;
   };
   const norm = (v) => (v || '').replace(/\\s+/g, ' ').trim();
+  // Visible words only: drop icon glyphs / icon-font ligatures ("list_alt").
+  const cleanLabel = (el) => {
+    const clone = el.cloneNode(true);
+    clone.querySelectorAll('svg, i, img, [aria-hidden="true"], .material-icons, .material-icons-outlined, .material-symbols-outlined, [class*="icon" i]')
+      .forEach((n) => n.remove());
+    return norm(clone.textContent || '') ||
+      norm(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+  };
   const chrome = 'header, nav, footer, [role="search"], [role="navigation"], [role="banner"], [role="contentinfo"]';
   const cookieRe = /(cookie|consent|onetrust|gdpr|truste|privacy-banner)/i;
   const inCookieBanner = (el, includeSelf) => {
@@ -402,7 +416,7 @@ _PAGE_STATE_JS = """
   let idx = 0;
   for (const el of document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')) {
     if (!isVisible(el)) continue;
-    const label = norm(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+    const label = cleanLabel(el);
     if (!label || label.length > 60) continue;
     const low = label.toLowerCase();
     const href = (el.getAttribute('href') || '').toLowerCase();
@@ -584,6 +598,11 @@ class Tier1PlaywrightFiller:
         self.credential_store = credential_store
         self.inbox_verifier = inbox_verifier
         self.auto_create_accounts = auto_create_accounts
+        self._notes: list[str] = []
+
+    def _note(self, text: str) -> None:
+        logger.info("Tier1: %s", text)
+        self._notes.append(text)
 
     async def _resolve_target_root(self, page: Page, ats_type: ATSType) -> Page | Frame:
         if ats_type == "amd_icims":
@@ -914,7 +933,21 @@ class Tier1PlaywrightFiller:
             root = await self._resolve_target_root(page, ats_type)
 
             state = await root.evaluate(_PAGE_STATE_JS)
+            # Single-page apps (UKG, Workday...) draw the page after load: give
+            # them a few seconds before deciding there is no form / no Apply.
+            for _ in range(8):
+                if state.get("fieldCount") or state.get("hasFile") or any(
+                    c["kind"] in ("entry", "forward") for c in state.get("controls", [])
+                ):
+                    break
+                await page.wait_for_timeout(1000)
+                root = await self._resolve_target_root(page, ats_type)
+                state = await root.evaluate(_PAGE_STATE_JS)
             controls: list[dict[str, Any]] = state.get("controls", [])
+            self._note(
+                f"{page.url[:120]} fields={state.get('fieldCount', 0)} "
+                f"buttons={[c['label'] for c in controls][:12]}"
+            )
             step_name = "review" if state.get("review") else ""
             # Any real field counts: "Apply now" next to even one field could be
             # the final button of a short form, so it is never clicked there.
@@ -948,7 +981,10 @@ class Tier1PlaywrightFiller:
                     ),
                     None,
                 )
+                if entry is None:
+                    self._note("no button matched Apply / Apply now / Start application")
                 if entry is not None:
+                    self._note(f"clicking {entry['label']!r}")
                     page = await self._click_and_settle(
                         context, page, root, f'[data-wp-cand="{entry["token"]}"]', ats_type
                     )
@@ -987,6 +1023,7 @@ class Tier1PlaywrightFiller:
             )
             if forward is None:
                 break  # last page: only Submit left, which the human clicks
+            self._note(f"clicking {forward['label']!r}")
             page = await self._click_and_settle(
                 context, page, root, f'[data-wp-cand="{forward["token"]}"]', ats_type
             )
@@ -1099,6 +1136,7 @@ class Tier1PlaywrightFiller:
         reloading the original job URL.
         """
         started = time.monotonic()
+        self._notes = []
         final_page_url: str | None = None
         filled_total = 0
         remaining_fields: list[dict[str, Any]] = []
@@ -1230,6 +1268,7 @@ class Tier1PlaywrightFiller:
             auth_pause_reason=auth_pause_reason,
             elapsed_ms=elapsed_ms,
             page_url=final_page_url,
+            notes=list(self._notes),
         )
 
 

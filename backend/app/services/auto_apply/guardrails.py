@@ -95,6 +95,23 @@ FORWARD_WIZARD_LABELS = frozenset(
 )
 
 
+# Icon-font ligatures (Material Icons render the word as a glyph, but it is
+# still in the button's text, e.g. "list_alt Apply now").
+_ICON_WORDS = frozenset(
+    {"description", "assignment", "list_alt", "edit_note", "launch", "open_in_new",
+     "arrow_forward", "arrow_right", "chevron_right", "work", "work_outline", "how_to_reg",
+     "article", "note_add", "post_add", "add", "east"}
+)
+
+
+def _strip_icon_tokens(label: str) -> str:
+    words = label.split()
+    for _ in range(2):
+        if len(words) > 1 and ("_" in words[0] or words[0] in _ICON_WORDS):
+            words = words[1:]
+    return " ".join(words)
+
+
 def is_entry_apply_control(
     label: str,
     page_has_form_fields: bool,
@@ -111,7 +128,7 @@ def is_entry_apply_control(
     if any(token in norm_step for token in _REVIEW_STEP_TOKENS):
         return False
     norm_label = " ".join((label or "").strip().lower().replace("\u2019", "'").split())
-    norm_label = norm_label.rstrip(" >\u203a\u2192")
+    norm_label = _strip_icon_tokens(norm_label.rstrip(" >\u203a\u2192"))
     return bool(_ENTRY_APPLY_LABEL_RE.match(norm_label))
 
 

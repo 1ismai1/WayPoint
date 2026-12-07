@@ -428,6 +428,14 @@ class AutoApplyOrchestrator:
                 ):
                     # Tier 1 found no Apply button it recognised: let the agent
                     # click through to the form, then fill it deterministically.
+                    if tier1_result.notes:
+                        await self._emit_event(
+                            job_id=job_id,
+                            stage="tier1_notes",
+                            status=JobStatus.FILLING.value,
+                            message="Saw: " + " | ".join(tier1_result.notes[-3:]),
+                            secrets=secrets,
+                        )
                     navigate = getattr(self.tier2_runner, "navigate_to_form", None)
                     if navigate is not None:
                         await self._emit_event(
@@ -438,7 +446,23 @@ class AutoApplyOrchestrator:
                             secrets=secrets,
                         )
                         try:
-                            await navigate(cdp_url=cdp_url, page_url=tier1_result.page_url)
+                            nav = await navigate(cdp_url=cdp_url, page_url=tier1_result.page_url)
+                            moved = bool(
+                                getattr(nav, "final_url", None)
+                                and nav.final_url != tier1_result.page_url
+                            )
+                            await self._emit_event(
+                                job_id=job_id,
+                                stage="navigate_done",
+                                status=JobStatus.FILLING.value,
+                                message=(
+                                    f"Agent ended on {nav.final_url}"
+                                    if moved
+                                    else "Agent did not get past the posting page"
+                                ) + (f": {nav.summary[:160]}" if getattr(nav, "summary", "") else ""),
+                                secrets=secrets,
+                                data={"final_url": getattr(nav, "final_url", None)},
+                            )
                         except SubmitGuardrailTriggered as guard_exc:
                             await self._emit_event(
                                 job_id=job_id,

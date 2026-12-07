@@ -44,6 +44,16 @@ from app.services.profile_store import ProfileStore
 
 logger = logging.getLogger(__name__)
 
+# Show WayPoint's own INFO logs (what auto-fill saw and clicked) in the
+# uvicorn console; uvicorn only configures its own loggers.
+_app_logger = logging.getLogger("app")
+if not _app_logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("WAYPOINT  %(name)s: %(message)s"))
+    _app_logger.addHandler(_handler)
+    _app_logger.setLevel(logging.INFO)
+    _app_logger.propagate = False
+
 
 def _wire_session_factory(app: FastAPI, session_factory: sessionmaker) -> None:
     app.state.db_session_factory = session_factory

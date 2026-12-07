@@ -313,3 +313,40 @@ async def test_orchestrator_runs_navigator_when_no_form_then_refills(
     assert status == JobStatus.AWAITING_SUBMIT
     with session_factory() as s:
         assert s.get(Job, job_id).status == JobStatus.AWAITING_SUBMIT.value
+
+
+@pytest.mark.asyncio
+async def test_late_rendered_icon_apply_button_is_found(
+    tmp_path, base_url, stores, resume, profile
+):
+    """UKG: "Apply now" has a Material icon ligature ("list_alt") and the page
+    renders after load."""
+    manager, port, result = await _run_fill(
+        tmp_path, stores, resume, profile, f"{base_url}/ukg_like_posting.html"
+    )
+    try:
+        assert result.page_url and "generic_apply_step2.html" in result.page_url
+        assert any("Apply now" in n for n in result.notes)
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_dom_guard_allows_icon_apply_button_on_posting(base_url):
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(args=["--no-sandbox"])
+        try:
+            page = await browser.new_page()
+            await page.goto(f"{base_url}/ukg_like_posting.html")
+            await page.wait_for_selector("#apply")
+            await install_dom_submit_guard(page)
+            await page.click("#apply")
+            await page.wait_for_url("**/generic_apply_step1.html")
+        finally:
+            await browser.close()
+
+
+def test_icon_ligature_prefix_ignored_but_risky_words_kept():
+    assert is_entry_apply_control("list_alt Apply now", page_has_form_fields=False)
+    assert not is_entry_apply_control("Easy Apply", page_has_form_fields=False)
+    assert not is_entry_apply_control("Submit and apply", page_has_form_fields=False)

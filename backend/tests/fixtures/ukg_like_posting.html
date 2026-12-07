@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html><head><title>Test Engineer- Co-op | HPS Opportunities</title></head>
+<body>
+  <header><a href="#">Find Opportunities</a> <a href="#">Sign In</a></header>
+  <div id="app">Loading…</div>
+  <script>
+    // Knockout-style SPA: the page body (and Apply button) render late.
+    setTimeout(() => {
+      document.getElementById('app').innerHTML = `
+        <h1>Test Engineer- Co-op</h1>
+        <button type="button" id="share"><span class="material-icons">share</span> Share</button>
+        <a href="generic_apply_step1.html" id="apply" class="btn btn-primary" role="button">
+          <span class="material-icons" aria-hidden="true">list_alt</span>
+          <span>Apply now</span>
+        </a>
+        <h2>Job Details</h2><p>Description of the co-op.</p>`;
+    }, 1500);
+  </script>
+</body></html>

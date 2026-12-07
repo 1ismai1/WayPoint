@@ -55,6 +55,7 @@ class Tier2Result(BaseModel):
     guardrail_label: str | None = None
     actions_taken: int = 0
     summary: str = ""
+    final_url: str | None = None
 
 
 def sanitize_for_llm(obj: Any) -> Any:
@@ -274,9 +275,15 @@ _DOM_SUBMIT_GUARD_JS = """
       .map((n) => norm(n.textContent)).join(' | ');
     return /(review (your|my|and|&)|^review$|\\| review|review \\||application summary|confirm (your )?submission)/.test(txt);
   };
+  const iconWords = new Set(['description', 'assignment', 'list_alt', 'edit_note', 'launch', 'open_in_new',
+    'arrow_forward', 'arrow_right', 'chevron_right', 'work', 'work_outline', 'how_to_reg', 'article',
+    'note_add', 'post_add', 'add', 'east']);
   const isEntryApplyJS = (label) => {
     const l = norm(label).replace(/’/g, "'").replace(/[\\s>›→]+$/, '');
-    return entryApplyRe.test(l) && !pageHasFormFields() && !pageLooksLikeReview();
+    const words = l.split(' ');
+    for (let i = 0; i < 2 && words.length > 1 && (words[0].includes('_') || iconWords.has(words[0])); i++) words.shift();
+    const stripped = words.join(' ');
+    return entryApplyRe.test(stripped) && !pageHasFormFields() && !pageLooksLikeReview();
   };
 
   const isSubmitControlJS = (label, autoId, stepName, controlType) => {
@@ -298,7 +305,13 @@ _DOM_SUBMIT_GUARD_JS = """
 
   const readLabel = (el) => {
     if (!el) return '';
+    // Visible words only: drop icon glyphs / icon-font ligatures ("list_alt").
+    const clone = el.cloneNode(true);
+    clone.querySelectorAll('svg, i, img, [aria-hidden="true"], .material-icons, .material-icons-outlined, .material-symbols-outlined, [class*="icon" i]')
+      .forEach((n) => n.remove());
+    const words = (clone.textContent || '').replace(/\\s+/g, ' ').trim();
     return (
+      words ||
       el.innerText ||
       el.textContent ||
       el.value ||
@@ -684,9 +697,22 @@ class Tier2BrowserUseRunner:
         final_fn = getattr(history, "final_result", None)
         summary = final_fn() if callable(final_fn) else getattr(history, "text", "")
         completed = (status == "completed") if status is not None else True
+        final_url = None
+        urls_fn = getattr(history, "urls", None)
+        if callable(urls_fn):
+            try:
+                visited = [u for u in (urls_fn() or []) if u]
+                final_url = visited[-1] if visited else None
+            except Exception:  # noqa: BLE001
+                final_url = None
+        logger.info(
+            "browser-use finished: steps=%s final_url=%s summary=%r",
+            steps, final_url, str(summary or "")[:300],
+        )
         return Tier2Result(
             completed=completed,
             guardrail_triggered=False,
             actions_taken=int(steps),
             summary=str(summary or ""),
+            final_url=final_url,
         )
