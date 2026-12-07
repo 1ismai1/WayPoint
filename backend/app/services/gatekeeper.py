@@ -86,7 +86,13 @@ How to read the posting:
   responsibilities, team/product description or company blurb (e.g. "you will work on
   <product>", certification standards the team follows). Interns learn those on the job.
   Do not list them in missing_keywords.
-- missing_keywords = only real requirements the candidate lacks.
+- matched_keywords = posting requirements the candidate HAS. missing_keywords = skills the
+  POSTING asks for that the candidate LACKS. Never put the candidate's own skills in
+  missing_keywords just because the posting does not use them; that is not a gap.
+- An electrical / computer engineering intern role that the candidate's program qualifies them
+  for is a good fit (70+) even when it uses different tools (PLC, SCADA, HMI, power systems):
+  interns are trained on the job. Score low only for real blockers (wrong field, term, level,
+  location/authorization, defense).
 - A software / firmware role should not lose points on B (hardware/PCB) just because it is
   not a hardware role: score B 3 when hardware is irrelevant to the posting.
 - Light flags (small deduction, never a rejection on their own): a preferred year of study the
@@ -136,6 +142,35 @@ class GatekeeperResult(BaseModel):
     matched_keywords: list[str] = Field(default_factory=list)
     missing_keywords: list[str] = Field(default_factory=list)
     drafted_answers: list[dict[str, Any]] = Field(default_factory=list)
+
+
+def _kw_norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9+#]+", " ", (text or "").lower()).strip()
+
+
+def real_gaps(missing: list[str], jd_text: str, profile: dict[str, Any]) -> list[str]:
+    """Keep only gaps the posting actually asks for and the candidate doesn't list.
+
+    The model sometimes lists the candidate's own skills (STM32, RTOS...) as
+    "gaps" because the posting doesn't use them. A gap must appear in the
+    posting and must not be one of the candidate's skills.
+    """
+    jd = f" {_kw_norm(jd_text)} "
+    own_text = _kw_norm(json.dumps(profile.get("core_stack") or []) + " " + json.dumps(
+        profile.get("flagship_artifacts") or []
+    ))
+    own = f" {own_text} "
+    kept: list[str] = []
+    for kw in missing:
+        k = _kw_norm(kw)
+        if not k:
+            continue
+        words = [w for w in k.split() if len(w) > 2 or w in ("c", "c++", "c#", "ai", "ml")]
+        in_jd = f" {k} " in jd or (words and all(f" {w} " in jd for w in words))
+        is_own = f" {k} " in own
+        if in_jd and not is_own:
+            kept.append(kw)
+    return kept
 
 
 def rubric_fit_score(rubric: Any) -> int | None:
@@ -459,7 +494,11 @@ class Gatekeeper:
             reject_reason=reject_reason,
             rubric=_coerce_dict_list(raw.get("rubric")),
             matched_keywords=_coerce_str_list(raw.get("matched_keywords")),
-            missing_keywords=_coerce_str_list(raw.get("missing_keywords")),
+            missing_keywords=real_gaps(
+                _coerce_str_list(raw.get("missing_keywords")),
+                jd_text,
+                candidate_context,
+            ),
             drafted_answers=_coerce_dict_list(raw.get("drafted_answers")),
         )
 
