@@ -236,6 +236,27 @@ class AutoApplyOrchestrator:
             job.transition_to(target)
             session.commit()
 
+    def _tier_model(self, tier: int) -> str:
+        settings = getattr(self.tier2_runner, "settings", None)
+        if settings is None:
+            return "qwen3:8b" if tier < 3 else "qwen4:35b-a3b"
+        return settings.ollama_agent_model if tier < 3 else settings.ollama_reasoning_model
+
+    async def _unload(self, model: str) -> None:
+        unload = getattr(self.tier2_runner, "unload_model", None)
+        if unload is not None:
+            try:
+                await unload(model)
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+
+    async def _safe_empty_required(self, cdp_url: str, page_url: str | None) -> list[str]:
+        try:
+            return await self._list_empty_required(cdp_url, page_url)
+        except Exception as exc:  # noqa: BLE001 - check only
+            logger.warning("Empty-field check failed: %r", exc)
+            return []
+
     async def _capture_screening_answers(
         self,
         job_id: int,
@@ -448,36 +469,47 @@ class AutoApplyOrchestrator:
                             secrets=secrets,
                         )
                     navigate = getattr(self.tier2_runner, "navigate_to_form", None)
-                    if navigate is not None:
+                    # Escalate: 8B agent first, then the 35B (vision) agent, and only
+                    # then hand the page to the human.
+                    for tier in (2, 3) if navigate is not None else ():
+                        model = self._tier_model(tier)
+                        if tier == 3:
+                            await self._unload(self._tier_model(2))
                         await self._emit_event(
                             job_id=job_id,
                             stage="navigate_start",
                             status=JobStatus.FILLING.value,
-                            message="No form on the page yet: agent is looking for the Apply button",
+                            message=(
+                                f"Tier {tier} ({model}): no form on the page yet, "
+                                "looking for the Apply / sign-in path"
+                            ),
                             secrets=secrets,
+                            data={"tier": tier, "model": model},
                         )
                         try:
-                            nav = await navigate(cdp_url=cdp_url, page_url=tier1_result.page_url)
+                            nav = await navigate(
+                                cdp_url=cdp_url, page_url=tier1_result.page_url, tier=tier
+                            )
                             moved = bool(
                                 getattr(nav, "final_url", None)
                                 and nav.final_url != tier1_result.page_url
                             )
+                            summary = str(getattr(nav, "summary", "") or "").strip()
                             await self._emit_event(
                                 job_id=job_id,
                                 stage="navigate_done",
                                 status=JobStatus.FILLING.value,
                                 message=(
-                                    f"Agent ended on {nav.final_url}"
+                                    f"Tier {tier} ended on {nav.final_url}"
                                     if moved
-                                    else "Agent did not get past the posting page"
+                                    else f"Tier {tier} stayed on the same page"
                                 ) + (
-                                    f": {nav.summary[:160]}"
-                                    if str(getattr(nav, "summary", "") or "").strip().lower()
-                                    not in ("", "null", "none")
+                                    f": {summary[:160]}"
+                                    if summary.lower() not in ("", "null", "none")
                                     else ""
                                 ),
                                 secrets=secrets,
-                                data={"final_url": getattr(nav, "final_url", None)},
+                                data={"tier": tier, "final_url": getattr(nav, "final_url", None)},
                             )
                         except SubmitGuardrailTriggered as guard_exc:
                             await self._emit_event(
@@ -489,7 +521,7 @@ class AutoApplyOrchestrator:
                                 data={"control_label": guard_exc.control_label},
                             )
                         except Exception as nav_exc:  # noqa: BLE001
-                            logger.warning("Apply navigation agent failed: %r", nav_exc)
+                            logger.warning("Tier %s navigation agent failed: %r", tier, nav_exc)
                         tier1_result = await self.tier1_filler.fill(
                             cdp_url=cdp_url,
                             job_url=job_url,
@@ -499,16 +531,24 @@ class AutoApplyOrchestrator:
                             tenant_host=tenant_host,
                             reuse_open_page=True,
                         )
+                        progressed = bool(
+                            tier1_result.filled_count
+                            or tier1_result.remaining_fields
+                            or tier1_result.reached_review_step
+                            or tier1_result.auth_pause_reason
+                        )
                         await self._emit_event(
                             job_id=job_id,
                             stage="tier1_done",
                             status=JobStatus.FILLING.value,
                             message=(
-                                f"Tier 1 filled {tier1_result.filled_count} field(s), "
-                                f"{len(tier1_result.remaining_fields)} remaining"
+                                f"After Tier {tier}: Tier 1 filled {tier1_result.filled_count} "
+                                f"field(s), {len(tier1_result.remaining_fields)} remaining"
                             ),
                             secrets=secrets,
                             data={
+                                "tier": tier,
+                                "progressed": progressed,
                                 "filled_count": tier1_result.filled_count,
                                 "remaining_count": len(tier1_result.remaining_fields),
                                 "reached_review_step": tier1_result.reached_review_step,
@@ -516,6 +556,8 @@ class AutoApplyOrchestrator:
                                 "elapsed_ms": tier1_result.elapsed_ms,
                             },
                         )
+                        if progressed:
+                            break
 
                 if tier1_result.auth_pause_reason:
                     if tier1_result.notes:
@@ -627,15 +669,58 @@ class AutoApplyOrchestrator:
                 )
 
                 guardrail_emitted = False
+                t2_error: Exception | None = None
                 try:
-                    tier2_result = await self.tier2_runner.run(
-                        cdp_url=cdp_url,
-                        remaining_fields=tier1_result.remaining_fields,
-                        profile_context=profile_context,
-                        learned_answers=learned_answers,
-                        drafted_answers=drafted_answers,
-                        page_url=tier1_result.page_url,
-                    )
+                    try:
+                        tier2_result = await self.tier2_runner.run(
+                            cdp_url=cdp_url,
+                            remaining_fields=tier1_result.remaining_fields,
+                            profile_context=profile_context,
+                            learned_answers=learned_answers,
+                            drafted_answers=drafted_answers,
+                            page_url=tier1_result.page_url,
+                        )
+                    except SubmitGuardrailTriggered:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - Tier 3 still gets a go
+                        logger.warning("Tier 2 agent failed: %r", exc)
+                        t2_error = exc
+                        tier2_result = Tier2Result(completed=False, summary=f"Tier 2 failed: {exc!r}")
+                    t3_ok = False
+                    # Tier 3: the 35B (vision) agent takes whatever Tier 2 left empty.
+                    still_empty = await self._safe_empty_required(cdp_url, tier1_result.page_url)
+                    if still_empty:
+                        await self._unload(self._tier_model(2))
+                        await self._emit_event(
+                            job_id=job_id,
+                            stage="tier3_start",
+                            status=JobStatus.FILLING.value,
+                            message=(
+                                f"Tier 3 ({self._tier_model(3)}) for {len(still_empty)} field(s) "
+                                f"Tier 2 left empty: {'; '.join(still_empty[:5])}"
+                            ),
+                            secrets=secrets,
+                            data={"tier": 3, "fields": still_empty},
+                        )
+                        try:
+                            await self.tier2_runner.run(
+                                cdp_url=cdp_url,
+                                remaining_fields=[
+                                    {"label": lbl, "required": True} for lbl in still_empty
+                                ],
+                                profile_context=profile_context,
+                                learned_answers=learned_answers,
+                                drafted_answers=drafted_answers,
+                                page_url=tier1_result.page_url,
+                                tier=3,
+                            )
+                            t3_ok = True
+                        except SubmitGuardrailTriggered:
+                            raise
+                        except Exception as t3_exc:  # noqa: BLE001
+                            logger.warning("Tier 3 agent failed: %r", t3_exc)
+                    if t2_error is not None and not t3_ok:
+                        raise t2_error  # both agents failed: back to the queue with the error
                 except SubmitGuardrailTriggered as guard_exc:
                     guardrail_emitted = True
                     await self._emit_event(

@@ -290,7 +290,7 @@ async def test_orchestrator_runs_navigator_when_no_form_then_refills(
     navigated: list[str | None] = []
 
     class _Tier2(Tier2BrowserUseRunner):
-        async def navigate_to_form(self, cdp_url, page_url=None, max_steps=8):
+        async def navigate_to_form(self, cdp_url, page_url=None, max_steps=8, tier=2):
             navigated.append(page_url)
             return Tier2Result(completed=True)
 
@@ -405,3 +405,58 @@ async def test_signin_chooser_takes_email_route_and_declines_cookies(
         assert not any("apple" in n.lower() and "never" not in n.lower() for n in result.notes)
     finally:
         await manager.close()
+
+
+
+@pytest.mark.asyncio
+async def test_navigation_escalates_to_tier3_after_tier2_gets_nowhere(tmp_path, monkeypatch):
+    """Tier 2 (8B) can't find the form; Tier 3 (35B) does, after the 8B is unloaded."""
+    from app.config import Settings
+    from app.db.models import JobStatus
+    from app.services.auto_apply import (
+        AutoApplyOrchestrator,
+        Tier1Result,
+        Tier2BrowserUseRunner,
+        Tier2Result,
+    )
+    from tests.test_tier2_and_orchestrator import _FakeBrowserManager, _setup_env
+
+    session_factory, profile_store, memory_store, cred_store, job_id = _setup_env(
+        tmp_path, monkeypatch
+    )
+    calls: list[str] = []
+
+    class _Tier1(Tier1PlaywrightFiller):
+        async def fill(self, **kwargs) -> Tier1Result:
+            calls.append("tier1")
+            if "tier3" in calls:
+                return Tier1Result(filled_count=4, reached_review_step=True)
+            return Tier1Result(page_url="https://acme.example/jobs/1")
+
+    class _Tier2(Tier2BrowserUseRunner):
+        async def navigate_to_form(self, cdp_url, page_url=None, max_steps=8, tier=2):
+            calls.append(f"tier{tier}")
+            return Tier2Result(completed=True)
+
+        async def unload_model(self, model):
+            calls.append(f"unload:{model}")
+
+        async def run(self, **kwargs) -> Tier2Result:
+            raise AssertionError("fill agent not needed")
+
+    settings = Settings()
+    orch = AutoApplyOrchestrator(
+        browser_manager=_FakeBrowserManager(),
+        tier1_filler=_Tier1(memory_store, cred_store),
+        tier2_runner=_Tier2(settings),
+        profile_store=profile_store,
+        memory_store=memory_store,
+        credential_store=cred_store,
+        notifier=lambda *_: None,
+    )
+    status = await orch.run_job(job_id, session_factory)
+
+    assert calls == [
+        "tier1", "tier2", "tier1", f"unload:{settings.ollama_agent_model}", "tier3", "tier1",
+    ]
+    assert status == JobStatus.AWAITING_SUBMIT

@@ -477,6 +477,28 @@ class Tier2BrowserUseRunner:
         Settings.validate_loopback_ollama_url(settings.ollama_base_url)
         self.settings = settings
 
+    async def model_has_vision(self, model: str) -> bool:
+        """Ollama /api/show lists "vision" in capabilities for image models."""
+        try:
+            async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
+                r = await client.post(
+                    f"{self.settings.ollama_base_url}/api/show", json={"model": model}
+                )
+                return "vision" in (r.json().get("capabilities") or [])
+        except (httpx.HTTPError, ValueError):
+            return False
+
+    async def unload_model(self, model: str) -> None:
+        """Free VRAM before the next model loads (keep_alive=0 unloads)."""
+        try:
+            async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
+                await client.post(
+                    f"{self.settings.ollama_base_url}/api/generate",
+                    json={"model": model, "keep_alive": 0},
+                )
+        except httpx.HTTPError:
+            pass
+
     def build_guarded_controller(self) -> GuardedController:
         """Create a guarded browser-use Controller blocking Submit controls."""
         return GuardedController()
@@ -533,8 +555,12 @@ class Tier2BrowserUseRunner:
         learned_answers: dict[str, str],
         drafted_answers: list[dict[str, Any]],
         page_url: str | None = None,
+        tier: int = 2,
     ) -> Tier2Result:
-        """Attach to existing Chromium via CDP and fill remaining fields with qwen3:8b."""
+        """Attach to existing Chromium via CDP and fill remaining fields.
+
+        tier 2 = qwen3:8b (fast, text only); tier 3 = the 35B model with vision.
+        """
         Settings.validate_loopback_ollama_url(self.settings.ollama_base_url)
         task_prompt = self.build_task_prompt(
             remaining_fields=remaining_fields,
@@ -543,7 +569,9 @@ class Tier2BrowserUseRunner:
             drafted_answers=drafted_answers,
             page_url=page_url,
         )
-        return await self._run_agent(cdp_url, task_prompt, max_steps=15)
+        return await self._run_agent(
+            cdp_url, task_prompt, max_steps=15 if tier < 3 else 25, tier=tier
+        )
 
     def build_navigation_prompt(self, page_url: str | None = None) -> str:
         """Prompt for getting from a job posting to the first page of its form."""
@@ -568,7 +596,7 @@ class Tier2BrowserUseRunner:
         )
 
     async def navigate_to_form(
-        self, cdp_url: str, page_url: str | None = None, max_steps: int = 8
+        self, cdp_url: str, page_url: str | None = None, max_steps: int = 8, tier: int = 2
     ) -> Tier2Result:
         """Let the agent click through Apply buttons Tier 1 didn't recognise.
 
@@ -579,8 +607,9 @@ class Tier2BrowserUseRunner:
         return await self._run_agent(
             cdp_url,
             self.build_navigation_prompt(page_url),
-            max_steps=max_steps,
+            max_steps=max_steps if tier < 3 else max_steps + 6,
             allow_entry_apply=True,
+            tier=tier,
         )
 
     async def _run_agent(
@@ -589,13 +618,16 @@ class Tier2BrowserUseRunner:
         task_prompt: str,
         max_steps: int,
         allow_entry_apply: bool = False,
+        tier: int = 2,
     ) -> Tier2Result:
+        big = tier >= 3
         llm = ChatOpenAI(
-            model=self.settings.ollama_agent_model,
+            model=self.settings.ollama_reasoning_model if big else self.settings.ollama_agent_model,
             base_url=f"{self.settings.ollama_base_url}/v1",
             api_key="ollama",
             temperature=0.0,
-            reasoning_effort="none",
+            # Tier 3 thinks a little (low = still quick); Tier 2 doesn't.
+            reasoning_effort="low" if big else "none",
         )
         browser = Browser(cdp_url=cdp_url, keep_alive=True)
         controller = (
@@ -608,7 +640,7 @@ class Tier2BrowserUseRunner:
             llm=llm,
             browser=browser,
             controller=controller,
-            use_vision=False,
+            use_vision=big and await self.model_has_vision(self.settings.ollama_reasoning_model),
             judge=False,
         )
 
