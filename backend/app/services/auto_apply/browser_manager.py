@@ -8,10 +8,31 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import os
+import shutil
+
 import httpx
 from playwright.async_api import async_playwright
 
 from app.config import REPO_ROOT
+
+
+def find_chrome(explicit: str = "") -> str | None:
+    """Path to an installed Google Chrome, or None."""
+    candidates = [explicit] if explicit else []
+    if sys.platform == "win32":
+        for env in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            base = os.environ.get(env)
+            if base:
+                candidates.append(str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
+    elif sys.platform == "darwin":
+        candidates.append("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    else:
+        candidates += [shutil.which("google-chrome") or "", shutil.which("google-chrome-stable") or ""]
+    for path in candidates:
+        if path and Path(path).is_file():
+            return path
+    return None
 
 
 class BrowserManager:
@@ -22,13 +43,14 @@ class BrowserManager:
         cdp_port: int = 9222,
         user_data_dir: Path | None = None,
         headless: bool = False,
+        prefer_chrome: bool = False,
+        chrome_path: str = "",
     ) -> None:
         self.cdp_port = cdp_port
-        self.user_data_dir = (
-            Path(user_data_dir)
-            if user_data_dir is not None
-            else (REPO_ROOT / "browser_profile")
-        )
+        # Real Google Chrome (own WayPoint profile) when asked for and installed.
+        self.chrome_exe = find_chrome(chrome_path) if prefer_chrome else None
+        default_dir = REPO_ROOT / ("chrome_profile" if self.chrome_exe else "browser_profile")
+        self.user_data_dir = Path(user_data_dir) if user_data_dir is not None else default_dir
         self.headless = headless
         self.cdp_url = f"http://127.0.0.1:{self.cdp_port}"
         self._lock = asyncio.Lock()
@@ -48,9 +70,12 @@ class BrowserManager:
             return False
 
     async def _resolve_executable_path(self) -> str:
-        """Resolve Playwright's installed Chromium binary path."""
+        """Your Google Chrome when found, else Playwright's installed Chromium."""
         if self._executable_path and Path(self._executable_path).is_file():
             return self._executable_path
+        if self.chrome_exe:
+            self._executable_path = self.chrome_exe
+            return self.chrome_exe
         async with async_playwright() as p:
             exe = p.chromium.executable_path
         if not exe or not Path(exe).is_file():

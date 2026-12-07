@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     ollama_num_ctx: int = 12288
     fit_score_threshold: int = 70
     cdp_port: int = 9222
+    # "chrome" = your installed Google Chrome with its own WayPoint profile
+    # (chrome_profile/); falls back to Playwright's Chromium if Chrome isn't found.
+    # "chromium" = always Playwright's bundled Chrome for Testing.
+    browser: str = "chrome"
+    chrome_path: str = ""  # optional: full path to chrome.exe
     sqlite_path: Path = BACKEND_DIR / "auto_applier.db"
     resumes_dir: Path = REPO_ROOT / "resumes"
     career_ops_dir: Path = REPO_ROOT / "career-ops"

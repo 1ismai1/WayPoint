@@ -227,7 +227,11 @@ def create_app(
     )
 
     if orchestrator is None:
-        browser_manager = BrowserManager(cdp_port=resolved_settings.cdp_port)
+        browser_manager = BrowserManager(
+            cdp_port=resolved_settings.cdp_port,
+            prefer_chrome=resolved_settings.browser.lower() == "chrome",
+            chrome_path=resolved_settings.chrome_path,
+        )
         tier1_filler = Tier1PlaywrightFiller(
             credential_store=resolved_credential_store,
             memory_store=resolved_memory_store,
