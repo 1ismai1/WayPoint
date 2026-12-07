@@ -1,0 +1,677 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator, Callable
+from datetime import datetime, timezone
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
+
+from app.db.models import Job, JobStatus
+from app.services.ats_detector import ATSType, detect_ats
+from app.services.auto_apply.browser_manager import BrowserManager
+from app.services.auto_apply.screening import apply_screening_answers, read_screening_answers
+from app.services.auto_apply.tier1_playwright import Tier1PlaywrightFiller
+from app.services.auto_apply.tier2_browser_use import (
+    _SECRET_KEY_TOKENS,
+    SubmitGuardrailTriggered,
+    Tier2BrowserUseRunner,
+    Tier2Result,
+)
+from app.services.credential_store import CredentialStore
+from app.services.direct_link_finder import (
+    DirectLinkFinder,
+    default_portal_paths,
+    load_portal_boards,
+)
+from app.services.jd_fetcher import is_job_board_url
+from app.services.memory_store import MemoryStore
+from app.services.profile_store import ProfileStore
+
+logger = logging.getLogger(__name__)
+
+
+def notify_windows(title: str, message: str) -> None:
+    """Send a Windows desktop toast notification without crashing in headless/CI runs."""
+    try:
+        from winotify import Notification
+
+        toast = Notification(
+            app_id="WayPoint Auto Applier",
+            title=title,
+            msg=message,
+        )
+        toast.show()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Windows toast notification skipped: %s", exc)
+
+
+def _redact_payload(obj: Any, secrets: list[str]) -> Any:
+    """Recursively redact secret keys and known secret strings from payloads."""
+    if isinstance(obj, dict):
+        redacted: dict[Any, Any] = {}
+        for k, v in obj.items():
+            if any(tok in str(k).lower() for tok in _SECRET_KEY_TOKENS):
+                redacted[k] = "[REDACTED]"
+            else:
+                redacted[k] = _redact_payload(v, secrets)
+        return redacted
+    if isinstance(obj, list):
+        return [_redact_payload(item, secrets) for item in obj]
+    if isinstance(obj, str):
+        text = obj
+        for secret in secrets:
+            if secret and secret in text:
+                text = text.replace(secret, "[REDACTED]")
+        return text
+    return obj
+
+
+def _parse_drafted_answers(raw_json: str | None) -> list[dict[str, Any]]:
+    if not raw_json:
+        return []
+    try:
+        parsed = json.loads(raw_json)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if isinstance(parsed, list):
+        return [item for item in parsed if isinstance(item, dict)]
+    if isinstance(parsed, dict):
+        return [{"question": str(k), "answer": str(v)} for k, v in parsed.items()]
+    return []
+
+
+async def _find_direct_link(
+    url: str,
+    client: httpx.AsyncClient,
+    company: str = "",
+    title: str = "",
+    location: str | None = None,
+) -> str | None:
+    """Employer's own posting for a job-board listing (see DirectLinkFinder)."""
+    finder = DirectLinkFinder(client, load_portal_boards(default_portal_paths()))
+    return await finder.find(url, company, title, location)
+
+
+class AutoApplyOrchestrator:
+    """Coordinates Tier 1 Playwright + Tier 2 browser-use + SSE bus + Windows notifications."""
+
+    def __init__(
+        self,
+        browser_manager: BrowserManager,
+        tier1_filler: Tier1PlaywrightFiller,
+        tier2_runner: Tier2BrowserUseRunner,
+        profile_store: ProfileStore,
+        memory_store: MemoryStore,
+        credential_store: CredentialStore | None = None,
+        notifier: Callable[[str, str], None] | None = None,
+    ) -> None:
+        self.browser_manager = browser_manager
+        self.tier1_filler = tier1_filler
+        self.tier2_runner = tier2_runner
+        self.profile_store = profile_store
+        self.memory_store = memory_store
+        self.credential_store = credential_store or getattr(
+            tier1_filler, "credential_store", None
+        )
+        self.notifier = notifier or notify_windows
+        self._resolve_apply_url = _find_direct_link
+        self._read_screening_answers = read_screening_answers
+        self._apply_screening_answers = apply_screening_answers
+        self.last_form_url: dict[int, str] = {}
+        self._apply_url_override: dict[int, str] = {}
+        self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+
+    def _collect_known_secrets(self, tenant_host: str) -> list[str]:
+        if self.credential_store is None:
+            return []
+        found: set[str] = set()
+        scopes: list[str] = [tenant_host, "default"]
+        try:
+            for item in self.credential_store.list_configured_scopes():
+                scope = str(item.get("scope") or "").strip()
+                if scope:
+                    scopes.append(scope)
+        except Exception:  # noqa: BLE001
+            pass
+
+        for scope in scopes:
+            if not scope:
+                continue
+            try:
+                creds = self.credential_store.get_credentials(scope)
+            except Exception:  # noqa: BLE001
+                creds = None
+            if creds and creds[1]:
+                found.add(creds[1])
+
+        return sorted(found, key=len, reverse=True)
+
+    def _notify(self, title: str, message: str, secrets: list[str]) -> None:
+        safe_title = _redact_payload(title, secrets)
+        safe_msg = _redact_payload(message, secrets)
+        try:
+            self.notifier(str(safe_title), str(safe_msg))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Notifier callback failed cleanly: %s", exc)
+
+    async def _emit_event(
+        self,
+        *,
+        job_id: int,
+        stage: str,
+        status: str,
+        message: str,
+        secrets: list[str],
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        raw_event = {
+            "job_id": job_id,
+            "stage": stage,
+            "message": message,
+            "status": status,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "data": data or {},
+        }
+        safe_event = _redact_payload(raw_event, secrets)
+        logger.info("Job %s [%s]: %s", job_id, stage, safe_event["message"])
+        for queue in list(self._subscribers):
+            queue.put_nowait(safe_event)
+        await asyncio.sleep(0)
+
+    async def subscribe_events(self) -> AsyncIterator[dict[str, Any]]:
+        """Subscribe to real-time secret-redacted SSE event payloads."""
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self._subscribers.add(queue)
+        try:
+            while True:
+                event = await queue.get()
+                yield event
+        finally:
+            self._subscribers.discard(queue)
+
+    def _build_learned_answers(
+        self, tenant_host: str, ats_type: ATSType
+    ) -> dict[str, str]:
+        entries = self.memory_store.list_all()
+        scope_priority = {tenant_host.lower(): 3, ats_type.lower(): 2, "*": 1}
+        chosen: dict[str, tuple[int, str]] = {}
+        for entry in entries:
+            prio = scope_priority.get((entry.ats_scope or "*").lower(), 0)
+            if prio == 0:
+                continue
+            prev = chosen.get(entry.question_text)
+            if prev is None or prio > prev[0]:
+                chosen[entry.question_text] = (prio, entry.answer)
+        return {q: ans for q, (_, ans) in chosen.items()}
+
+    def _transition_job(
+        self,
+        db_session_factory: sessionmaker,
+        job_id: int,
+        target: JobStatus,
+        expected_from: JobStatus | None = None,
+    ) -> None:
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                raise ValueError(f"Job {job_id} not found")
+            current = getattr(job.status, "value", job.status)
+            if expected_from is not None and current != expected_from.value:
+                raise ValueError(
+                    f"Job {job_id} must be {expected_from.value} for this action (current: {current})"
+                )
+            job.transition_to(target)
+            session.commit()
+
+    async def _capture_screening_answers(
+        self,
+        job_id: int,
+        db_session_factory: sessionmaker,
+        cdp_url: str,
+        page_url: str | None,
+        remaining_fields: list[dict[str, Any]],
+        secrets: list[str],
+    ) -> None:
+        """Save the questions the form really asked, with the answers now in it."""
+        if page_url:
+            self.last_form_url[job_id] = page_url
+        labels = [str(f.get("label") or "") for f in remaining_fields]
+        try:
+            answers = await self._read_screening_answers(cdp_url, page_url, labels)
+        except Exception as exc:  # noqa: BLE001 - nice-to-have, never blocks the fill
+            logger.warning("Could not read screening answers for job %s: %r", job_id, exc)
+            return
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                return
+            job.drafted_answers_json = json.dumps(answers)
+            session.commit()
+        if answers:
+            await self._emit_event(
+                job_id=job_id,
+                stage="answers_captured",
+                status=JobStatus.FILLING.value,
+                message=f"Read {len(answers)} screening question(s) from the form",
+                secrets=secrets,
+                data={"count": len(answers)},
+            )
+
+    async def run_job(
+        self, job_id: int, db_session_factory: sessionmaker
+    ) -> JobStatus:
+        """Execute Tier 1 -> optional Tier 2 auto-apply pipeline for a READY_FOR_REVIEW job."""
+        if not await self._swap_job_board_for_apply_url(job_id, db_session_factory):
+            return JobStatus.SKIPPED
+        self._transition_job(
+            db_session_factory, job_id, JobStatus.FILLING, JobStatus.READY_FOR_REVIEW
+        )
+        return await self._execute_filling_pipeline(job_id, db_session_factory)
+
+    async def _swap_job_board_for_apply_url(
+        self, job_id: int, db_session_factory: sessionmaker
+    ) -> bool:
+        """LinkedIn/Indeed pages are listings, not forms: point the job at the employer's form.
+
+        Returns False (job moved to SKIPPED with a reason) when there is no
+        employer link to follow, e.g. LinkedIn Easy Apply.
+        """
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                raise ValueError(f"Job {job_id} not found")
+            if job.status != JobStatus.READY_FOR_REVIEW.value:
+                raise ValueError(
+                    f"Job {job_id} must be {JobStatus.READY_FOR_REVIEW.value} "
+                    f"for this action (current: {job.status})"
+                )
+            job_url, company, title = job.url, job.company, job.title
+            location = job.location
+        if not is_job_board_url(job_url):
+            return True
+
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            apply_url = await self._resolve_apply_url(
+                job_url, client, company=company, title=title, location=location
+            )
+
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if apply_url:
+                taken = session.scalar(select(Job.id).where(Job.url == apply_url, Job.id != job_id))
+                if taken is None:
+                    job.listing_url = job.listing_url or job_url
+                    job.url = apply_url
+                job.ats_type = detect_ats(apply_url)
+                session.commit()
+                if taken is not None:
+                    # Same posting already scouted from the employer's board; fill that URL.
+                    self._apply_url_override[job_id] = apply_url
+                return True
+            reason = (
+                "Couldn't find this job on the company's own site (LinkedIn's link, their "
+                "career board and a web search all came up empty: likely LinkedIn Easy Apply "
+                "or board-only). Open the posting and apply there yourself."
+            )
+            job.dealbreaker_reason = reason
+            job.transition_to(JobStatus.SKIPPED)
+            session.commit()
+
+        await self._emit_event(
+            job_id=job_id,
+            stage="error",
+            status=JobStatus.SKIPPED.value,
+            message=f"Skipped {company} — {title}: {reason}",
+            secrets=[],
+            data={"reason": "job_board_no_apply_link", "url": job_url},
+        )
+        return False
+
+    async def resume_job(
+        self, job_id: int, db_session_factory: sessionmaker
+    ) -> JobStatus:
+        """Resume a job paused in NEEDS_HUMAN_AUTH after human sign-in / OTP / CAPTCHA."""
+        self._transition_job(
+            db_session_factory, job_id, JobStatus.FILLING, JobStatus.NEEDS_HUMAN_AUTH
+        )
+        return await self._execute_filling_pipeline(job_id, db_session_factory, resume=True)
+
+    async def _execute_filling_pipeline(
+        self, job_id: int, db_session_factory: sessionmaker, resume: bool = False
+    ) -> JobStatus:
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                raise ValueError(f"Job {job_id} not found")
+            job_url = self._apply_url_override.get(job_id, job.url)
+            job_title = job.title
+            job_company = job.company
+            raw_ats = job.ats_type
+            raw_resume = job.resume_path
+            raw_drafted = job.drafted_answers_json
+
+        if job_id in self._apply_url_override or raw_ats in (None, "", "generic"):
+            raw_ats = detect_ats(job_url)
+        ats_type: ATSType = (raw_ats or detect_ats(job_url))  # type: ignore[assignment]
+        tenant_host = (urlparse(job_url).hostname or "").lower()
+        secrets = self._collect_known_secrets(tenant_host)
+        drafted_answers = _parse_drafted_answers(raw_drafted)
+
+        try:
+            profile = self.profile_store.load()
+            resume_path = self.profile_store.resolve_resume_path(raw_resume)
+
+            await self._emit_event(
+                job_id=job_id,
+                stage="tier1_start",
+                status=JobStatus.FILLING.value,
+                message=f"Starting Tier 1 Playwright fill for {job_company} — {job_title}",
+                secrets=secrets,
+                data={"ats_type": ats_type, "tenant_host": tenant_host},
+            )
+
+            async with self.browser_manager.acquire_session() as cdp_url:
+                tier1_result = await self.tier1_filler.fill(
+                    cdp_url=cdp_url,
+                    job_url=job_url,
+                    ats_type=ats_type,
+                    resume_path=resume_path,
+                    profile=profile,
+                    tenant_host=tenant_host,
+                    reuse_open_page=resume,
+                )
+
+                await self._emit_event(
+                    job_id=job_id,
+                    stage="tier1_done",
+                    status=JobStatus.FILLING.value,
+                    message=(
+                        f"Tier 1 filled {tier1_result.filled_count} field(s), "
+                        f"{len(tier1_result.remaining_fields)} remaining"
+                    ),
+                    secrets=secrets,
+                    data={
+                        "filled_count": tier1_result.filled_count,
+                        "remaining_count": len(tier1_result.remaining_fields),
+                        "reached_review_step": tier1_result.reached_review_step,
+                        "auth_pause_reason": tier1_result.auth_pause_reason,
+                        "elapsed_ms": tier1_result.elapsed_ms,
+                    },
+                )
+
+                if (
+                    tier1_result.filled_count == 0
+                    and not tier1_result.remaining_fields
+                    and not tier1_result.reached_review_step
+                    and not tier1_result.auth_pause_reason
+                ):
+                    # Tier 1 found no Apply button it recognised: let the agent
+                    # click through to the form, then fill it deterministically.
+                    navigate = getattr(self.tier2_runner, "navigate_to_form", None)
+                    if navigate is not None:
+                        await self._emit_event(
+                            job_id=job_id,
+                            stage="navigate_start",
+                            status=JobStatus.FILLING.value,
+                            message="No form on the page yet: agent is looking for the Apply button",
+                            secrets=secrets,
+                        )
+                        try:
+                            await navigate(cdp_url=cdp_url, page_url=tier1_result.page_url)
+                        except SubmitGuardrailTriggered as guard_exc:
+                            await self._emit_event(
+                                job_id=job_id,
+                                stage="guardrail_triggered",
+                                status=JobStatus.FILLING.value,
+                                message=f"Submit guardrail blocked click on {guard_exc.control_label}",
+                                secrets=secrets,
+                                data={"control_label": guard_exc.control_label},
+                            )
+                        except Exception as nav_exc:  # noqa: BLE001
+                            logger.warning("Apply navigation agent failed: %r", nav_exc)
+                        tier1_result = await self.tier1_filler.fill(
+                            cdp_url=cdp_url,
+                            job_url=job_url,
+                            ats_type=ats_type,
+                            resume_path=resume_path,
+                            profile=profile,
+                            tenant_host=tenant_host,
+                            reuse_open_page=True,
+                        )
+                        await self._emit_event(
+                            job_id=job_id,
+                            stage="tier1_done",
+                            status=JobStatus.FILLING.value,
+                            message=(
+                                f"Tier 1 filled {tier1_result.filled_count} field(s), "
+                                f"{len(tier1_result.remaining_fields)} remaining"
+                            ),
+                            secrets=secrets,
+                            data={
+                                "filled_count": tier1_result.filled_count,
+                                "remaining_count": len(tier1_result.remaining_fields),
+                                "reached_review_step": tier1_result.reached_review_step,
+                                "auth_pause_reason": tier1_result.auth_pause_reason,
+                                "elapsed_ms": tier1_result.elapsed_ms,
+                            },
+                        )
+
+                if tier1_result.auth_pause_reason:
+                    self._transition_job(
+                        db_session_factory, job_id, JobStatus.NEEDS_HUMAN_AUTH
+                    )
+                    await self._emit_event(
+                        job_id=job_id,
+                        stage="auth_paused",
+                        status=JobStatus.NEEDS_HUMAN_AUTH.value,
+                        message=(
+                            "Sign-in needed: no saved login worked for "
+                            f"{tenant_host}. Sign in (or create the account) in the "
+                            "automation browser, then press Resume."
+                            if tier1_result.auth_pause_reason == "sign_in"
+                            else "Email verification needed for "
+                            f"{job_company}: open the email, enter the code or click the link, "
+                            "then press Resume. (Save your Gmail + app password under scope "
+                            "\"inbox\" to have this done for you.)"
+                            if tier1_result.auth_pause_reason == "otp"
+                            else f"Paused for human verification ({tier1_result.auth_pause_reason}) "
+                            f"on {job_company} — {job_title}"
+                        ),
+                        secrets=secrets,
+                        data={"reason": tier1_result.auth_pause_reason},
+                    )
+                    self._notify(
+                        "WayPoint: Human Verification Needed",
+                        f"{tier1_result.auth_pause_reason.upper()} required for {job_company} — {job_title}.",
+                        secrets,
+                    )
+                    return JobStatus.NEEDS_HUMAN_AUTH
+
+                if (
+                    tier1_result.filled_count == 0
+                    and not tier1_result.remaining_fields
+                    and not tier1_result.reached_review_step
+                ):
+                    # Nothing to fill: a job description page, an "Apply" button that
+                    # still has to be clicked, or a sign-in wall Tier 1 didn't spot.
+                    # Tier 2 on an empty page just stalls, so hand it to the human.
+                    self._transition_job(
+                        db_session_factory, job_id, JobStatus.NEEDS_HUMAN_AUTH
+                    )
+                    await self._emit_event(
+                        job_id=job_id,
+                        stage="auth_paused",
+                        status=JobStatus.NEEDS_HUMAN_AUTH.value,
+                        message=(
+                            f"No application form found for {job_company} — {job_title}. "
+                            "In the automation browser, click Apply (sign in if asked) until the "
+                            "form shows, then press Resume."
+                        ),
+                        secrets=secrets,
+                        data={"reason": "no_form_found"},
+                    )
+                    return JobStatus.NEEDS_HUMAN_AUTH
+
+                if tier1_result.reached_review_step and not tier1_result.remaining_fields:
+                    await self._capture_screening_answers(
+                        job_id, db_session_factory, cdp_url, tier1_result.page_url, [], secrets
+                    )
+                    self._transition_job(
+                        db_session_factory, job_id, JobStatus.AWAITING_SUBMIT
+                    )
+                    await self._emit_event(
+                        job_id=job_id,
+                        stage="awaiting_submit",
+                        status=JobStatus.AWAITING_SUBMIT.value,
+                        message=f"Ready for human review & submit ({job_company} — {job_title}); Tier 2 skipped",
+                        secrets=secrets,
+                        data={"tier2_skipped": True},
+                    )
+                    self._notify(
+                        "WayPoint: Ready to Submit",
+                        f"Review and submit {job_company} — {job_title} in browser.",
+                        secrets,
+                    )
+                    return JobStatus.AWAITING_SUBMIT
+
+                await self._emit_event(
+                    job_id=job_id,
+                    stage="cdp_handoff",
+                    status=JobStatus.FILLING.value,
+                    message="Handing off open tab over CDP to Tier 2 browser-use agent",
+                    secrets=secrets,
+                    data={"remaining_count": len(tier1_result.remaining_fields)},
+                )
+
+                profile_context = self.profile_store.to_llm_context()
+                learned_answers = self._build_learned_answers(tenant_host, ats_type)
+
+                await self._emit_event(
+                    job_id=job_id,
+                    stage="tier2_start",
+                    status=JobStatus.FILLING.value,
+                    message=(
+                        f"Starting Tier 2 agent for {len(tier1_result.remaining_fields)} remaining field(s)"
+                    ),
+                    secrets=secrets,
+                    data={"remaining_count": len(tier1_result.remaining_fields)},
+                )
+
+                guardrail_emitted = False
+                try:
+                    tier2_result = await self.tier2_runner.run(
+                        cdp_url=cdp_url,
+                        remaining_fields=tier1_result.remaining_fields,
+                        profile_context=profile_context,
+                        learned_answers=learned_answers,
+                        drafted_answers=drafted_answers,
+                        page_url=tier1_result.page_url,
+                    )
+                except SubmitGuardrailTriggered as guard_exc:
+                    guardrail_emitted = True
+                    await self._emit_event(
+                        job_id=job_id,
+                        stage="guardrail_triggered",
+                        status=JobStatus.FILLING.value,
+                        message=f"Submit guardrail blocked click on {guard_exc.control_label}",
+                        secrets=secrets,
+                        data={
+                            "control_label": guard_exc.control_label,
+                            "automation_id": guard_exc.automation_id,
+                            "step_name": guard_exc.step_name,
+                        },
+                    )
+                    tier2_result = Tier2Result(
+                        completed=True,
+                        guardrail_triggered=True,
+                        guardrail_label=guard_exc.control_label,
+                    )
+
+                if tier2_result.guardrail_triggered and not guardrail_emitted:
+                    await self._emit_event(
+                        job_id=job_id,
+                        stage="guardrail_triggered",
+                        status=JobStatus.FILLING.value,
+                        message=(
+                            f"Submit guardrail blocked click on "
+                            f"{tier2_result.guardrail_label or 'Submit'}"
+                        ),
+                        secrets=secrets,
+                        data={"control_label": tier2_result.guardrail_label},
+                    )
+
+                await self._capture_screening_answers(
+                    job_id,
+                    db_session_factory,
+                    cdp_url,
+                    tier1_result.page_url,
+                    tier1_result.remaining_fields,
+                    secrets,
+                )
+                self._transition_job(
+                    db_session_factory, job_id, JobStatus.AWAITING_SUBMIT
+                )
+                await self._emit_event(
+                    job_id=job_id,
+                    stage="awaiting_submit",
+                    status=JobStatus.AWAITING_SUBMIT.value,
+                    message=f"Ready for human review & submit ({job_company} — {job_title})",
+                    secrets=secrets,
+                    data={
+                        "tier2_skipped": False,
+                        "guardrail_triggered": tier2_result.guardrail_triggered,
+                        "actions_taken": tier2_result.actions_taken,
+                        "summary": tier2_result.summary,
+                    },
+                )
+                self._notify(
+                    "WayPoint: Ready to Submit",
+                    f"Review and submit {job_company} — {job_title} in browser.",
+                    secrets,
+                )
+                return JobStatus.AWAITING_SUBMIT
+
+        except Exception as exc:
+            with db_session_factory() as session:
+                job = session.get(Job, job_id)
+                if job is not None and job.status == JobStatus.FILLING.value:
+                    job.transition_to(JobStatus.READY_FOR_REVIEW)
+                    session.commit()
+
+            await self._emit_event(
+                job_id=job_id,
+                stage="error",
+                status=JobStatus.READY_FOR_REVIEW.value,
+                message=f"Auto-apply failed for {job_company} — {job_title}: {exc}",
+                secrets=secrets,
+                data={"error_type": type(exc).__name__},
+            )
+            raise
+
+
+    async def update_screening_answers(
+        self, job_id: int, db_session_factory: sessionmaker, answers: list[dict[str, Any]]
+    ) -> list[str]:
+        """Write the human's edited answers into the open form and save them."""
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                raise ValueError(f"Job {job_id} not found")
+            if job.status != JobStatus.AWAITING_SUBMIT.value:
+                raise ValueError(
+                    "The form isn't open in the browser any more. Run auto-fill again to edit answers."
+                )
+        applied = await self._apply_screening_answers(
+            self.browser_manager.cdp_url, self.last_form_url.get(job_id), answers
+        )
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            job.drafted_answers_json = json.dumps(answers)
+            session.commit()
+        return applied

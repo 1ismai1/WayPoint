@@ -1,0 +1,29 @@
+[project]
+name = "ai-auto-applier-backend"
+version = "0.1.0"
+description = "Local-first AI Auto Applier backend powered by Ollama and Playwright"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "sqlalchemy",
+    "alembic",
+    "pydantic-settings",
+    "apscheduler",
+    "playwright",
+    "browser-use==1.0.9",
+    "langchain-openai",
+    "httpx",
+    "keyring",
+    "winotify",
+    "python-jobspy",
+    "pytest",
+    "pytest-asyncio",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "live_local: live local Ollama + Chromium CDP end-to-end verification tests",
+]

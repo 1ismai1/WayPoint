@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<html><head><title>One-page form</title></head>
+<body>
+  <script>window.__submitted = false;</script>
+  <h1>Apply</h1>
+  <form onsubmit="window.__submitted = true; event.preventDefault();">
+    <label for="first">First name</label><input id="first" name="first_name">
+    <label for="last">Last name</label><input id="last" name="last_name">
+    <button type="submit" onclick="window.__submitted = true">Apply now</button>
+  </form>
+</body></html>

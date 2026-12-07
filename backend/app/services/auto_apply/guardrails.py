@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page
+
+_SUBMIT_LABEL_PATTERNS = (
+    re.compile(r"\bsubmit\b"),
+    re.compile(r"\bapply\s+now\b"),
+    re.compile(r"\bsend\s+application\b"),
+    re.compile(r"\bconfirm\s+submission\b"),
+    re.compile(r"\bsubmit\s+application\b"),
+    re.compile(r"\bcomplete\s+application\b"),
+    re.compile(r"\bfinish\s+and\s+submit\b"),
+    re.compile(r"\bfinalize\s+application\b"),
+)
+
+_NON_FINAL_WIZARD_LABELS = frozenset(
+    {
+        "next",
+        "next step",
+        "continue",
+        "save and continue",
+        "save & continue",
+        "save and next",
+        "proceed",
+        "back",
+        "previous",
+        "prev",
+        "sign in",
+        "log in",
+        "login",
+    }
+)
+
+_REVIEW_STEP_TOKENS = ("review", "summary", "confirm submission")
+
+
+def is_submit_control(
+    label: str,
+    automation_id: str | None = None,
+    step_name: str | None = None,
+    control_type: str | None = None,
+) -> bool:
+    """Return True if a button/link must be hard-blocked as a final Submit control."""
+    norm_label = " ".join((label or "").strip().lower().split())
+    norm_auto_id = (automation_id or "").strip().lower()
+    norm_step = " ".join((step_name or "").strip().lower().split())
+    norm_type = (control_type or "").strip().lower()
+
+    is_review_step = any(token in norm_step for token in _REVIEW_STEP_TOKENS)
+
+    if any(pattern.search(norm_label) for pattern in _SUBMIT_LABEL_PATTERNS):
+        return True
+
+    if norm_auto_id == "bottom-navigation-next-button":
+        if is_review_step:
+            return True
+        # Unknown step: a submit-type control is only safe with a known wizard label.
+        return norm_type == "submit" and norm_label not in _NON_FINAL_WIZARD_LABELS
+
+    if norm_type == "submit":
+        if is_review_step:
+            return True
+        return norm_label not in _NON_FINAL_WIZARD_LABELS
+
+    return False
+
+
+# Buttons that OPEN an application (on a job-description page), as opposed to
+# sending one. "Apply now" is in both camps, so it is only treated as an entry
+# control when the page has no form fields and isn't a review step.
+_ENTRY_APPLY_LABEL_RE = re.compile(
+    r"^(?:apply|apply now|apply online|apply here|apply today|apply for (?:this|the) "
+    r"(?:job|position|role|opportunity)|apply to (?:this|the) (?:job|position|role)|"
+    r"apply for job|start (?:your |my )?application|begin (?:your )?application|"
+    r"apply with (?:your )?(?:resume|cv)|i'?m interested|apply manually)$"
+)
+
+# Wizard buttons that move forward without sending anything.
+FORWARD_WIZARD_LABELS = frozenset(
+    {
+        "next",
+        "next step",
+        "continue",
+        "save and continue",
+        "save & continue",
+        "save and next",
+        "save & next",
+        "proceed",
+        "continue to next step",
+    }
+)
+
+
+def is_entry_apply_control(
+    label: str,
+    page_has_form_fields: bool,
+    step_name: str | None = None,
+) -> bool:
+    """True for an Apply/Start-application button that only opens the form.
+
+    Safe to click only on a page with no application fields (a job description)
+    and never on a review/summary step, where the same words could submit.
+    """
+    if page_has_form_fields:
+        return False
+    norm_step = " ".join((step_name or "").strip().lower().split())
+    if any(token in norm_step for token in _REVIEW_STEP_TOKENS):
+        return False
+    norm_label = " ".join((label or "").strip().lower().replace("\u2019", "'").split())
+    norm_label = norm_label.rstrip(" >\u203a\u2192")
+    return bool(_ENTRY_APPLY_LABEL_RE.match(norm_label))
+
+
+# Creating a job-site ACCOUNT (user-approved) is not submitting an application.
+_ACCOUNT_CREATE_LABEL_RE = re.compile(
+    r"^(?:create (?:an |my |your |new )?account|create profile|register|"
+    r"register now|sign up|sign up now|create login|join now)$"
+)
+_VERIFY_LABEL_RE = re.compile(
+    r"^(?:verify|verify (?:email|code|account)|confirm (?:email|code)|"
+    r"activate(?: account)?|continue|next|submit code)$"
+)
+
+
+def _norm_label(label: str) -> str:
+    out = " ".join((label or "").strip().lower().replace("\u2019", "'").split())
+    return out.rstrip(" >\u203a\u2192")
+
+
+def is_account_create_control(label: str, page_has_password_field: bool) -> bool:
+    """True for "Create account" / "Register" on a signup form (has a password box)."""
+    return page_has_password_field and bool(_ACCOUNT_CREATE_LABEL_RE.match(_norm_label(label)))
+
+
+def is_verification_control(label: str, page_has_code_field: bool) -> bool:
+    """True for "Verify" / "Continue" on an email-code page (has a code box)."""
+    return page_has_code_field and bool(_VERIFY_LABEL_RE.match(_norm_label(label)))
+
+
+_DETECT_AUTH_GATE_JS = """
+() => {
+  const isVisible = (el) => {
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+
+  // 1. CAPTCHA widgets, iframes, and challenge prompts
+  const isNotHidden = (el) => {
+    if (!el) return false;
+    for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+      const style = window.getComputedStyle(cur);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+        return false;
+      }
+    }
+    return true;
+  };
+  const explicitCaptchaSelectors = [
+    'iframe[src*="recaptcha"]',
+    'iframe[src*="hcaptcha"]',
+    'iframe[src*="challenges.cloudflare.com"]',
+    '.g-recaptcha',
+    '.h-captcha',
+    '.cf-turnstile',
+    'input[name="cf-turnstile-response"]',
+  ];
+  for (const sel of explicitCaptchaSelectors) {
+    for (const el of document.querySelectorAll(sel)) {
+      if (isNotHidden(el)) {
+        return 'captcha';
+      }
+    }
+  }
+  const genericCaptchaSelectors = [
+    '[id*="captcha" i]',
+    '[class*="captcha" i]',
+    '[aria-label*="captcha" i]',
+  ];
+  for (const sel of genericCaptchaSelectors) {
+    for (const el of document.querySelectorAll(sel)) {
+      if (isVisible(el)) {
+        return 'captcha';
+      }
+    }
+  }
+
+  const bodyText = (document.body ? document.body.innerText : '').toLowerCase();
+  if (
+    bodyText.includes('verify you are human') ||
+    bodyText.includes("i'm not a robot") ||
+    bodyText.includes('complete the captcha')
+  ) {
+    return 'captcha';
+  }
+
+  // 2. Email OTP / MFA / 2FA inputs and prompts
+  const otpInputRegex = /(^|[^a-z])(otp|mfa|2fa|passcode|two[-_\\s]?factor|verification[-_\\s]?code|security[-_\\s]?code|one[-_\\s]?time)([^a-z]|$)/i;
+  for (const input of document.querySelectorAll('input')) {
+    if (!isVisible(input)) continue;
+    const ac = (input.getAttribute('autocomplete') || '').toLowerCase();
+    if (ac === 'one-time-code') {
+      return 'otp';
+    }
+    const attrs = [
+      input.name || '',
+      input.id || '',
+      input.placeholder || '',
+      input.getAttribute('aria-label') || '',
+    ].join(' ');
+    if (otpInputRegex.test(attrs)) {
+      return 'otp';
+    }
+  }
+
+  const otpPhrases = [
+    'verification code',
+    'one-time verification',
+    'one-time code',
+    '6-digit code',
+    'enter the code sent',
+    'check your email for a code',
+    'two-factor authentication',
+    'multi-factor authentication',
+    'enter otp',
+    'enter passcode',
+  ];
+  if (otpPhrases.some((phrase) => bodyText.includes(phrase))) {
+    return 'otp';
+  }
+
+  return null;
+}
+"""
+
+
+async def detect_otp_or_captcha(page: Page) -> Literal["otp", "captcha"] | None:
+    """Detect visible CAPTCHA widgets or Email OTP/MFA gates without bypassing them."""
+    try:
+        result = await page.evaluate(_DETECT_AUTH_GATE_JS)
+        if result in ("otp", "captcha"):
+            return result
+        for frame in page.frames:
+            if frame == page.main_frame:
+                continue
+            try:
+                frame_res = await frame.evaluate(_DETECT_AUTH_GATE_JS)
+            except PlaywrightError:
+                continue
+            if frame_res in ("otp", "captcha"):
+                return frame_res
+    except PlaywrightError:
+        return None
+    return None

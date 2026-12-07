@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>ATS Sign-In &amp; Email OTP Gate</title>
+  <style>
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <section id="signin-section">
+    <h1>Candidate Sign In</h1>
+    <form id="signin-form" onsubmit="handleSignIn(); return false;">
+      <div>
+        <label for="login-email">Email Address</label>
+        <input id="login-email" name="email" type="email" required />
+      </div>
+      <div>
+        <label for="login-password">Password</label>
+        <input id="login-password" name="password" type="password" required />
+      </div>
+      <button id="signin-btn" type="submit">Sign In</button>
+    </form>
+  </section>
+
+  <section id="otp-section" class="hidden">
+    <h2>Email Verification Required</h2>
+    <p>Enter the 6-digit verification code sent to your email address.</p>
+    <label for="otp-input">One-Time Verification Code (OTP)</label>
+    <input id="otp-input" name="otp" type="text" autocomplete="one-time-code" placeholder="6-digit code" />
+    <button id="verify-otp-btn" type="button">Verify</button>
+  </section>
+
+  <script>
+    window.__signInAttempted = false;
+    window.__signedInEmail = "";
+    window.__signedInHasPassword = false;
+
+    function handleSignIn() {
+      const email = document.getElementById("login-email").value;
+      const password = document.getElementById("login-password").value;
+      window.__signInAttempted = true;
+      window.__signedInEmail = email;
+      window.__signedInHasPassword = Boolean(password && password.length > 0);
+      if (email && password) {
+        document.getElementById("signin-section").classList.add("hidden");
+        document.getElementById("otp-section").classList.remove("hidden");
+      }
+    }
+  </script>
+</body>
+</html>

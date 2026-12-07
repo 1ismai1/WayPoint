@@ -1,0 +1,87 @@
+{
+  "full_name": "Alex",
+  "first_name": "Alex",
+  "last_name": "",
+  "email": "candidate@example.com",
+  "phone": "+1-000-000-0000",
+  "address": "",
+  "city": "Waterloo",
+  "province_state": "ON",
+  "postal_code": "",
+  "country": "Canada",
+  "location": "Waterloo / Greater Toronto Area, ON, Canada",
+  "linkedin_url": "",
+  "github_url": "https://github.com/alex-example",
+  "portfolio_url": "https://alex-example.dev",
+  "university": "",
+  "degree": "B.Eng. Computer Engineering",
+  "major": "Computer Engineering",
+  "graduation_date": "2028-05",
+  "gpa": "",
+  "current_year_of_study": "3rd Year",
+  "citizenships": [
+    "Canada"
+  ],
+  "work_authorization_canada": true,
+  "work_authorization_us": false,
+  "authorized_countries": [
+    "Canada"
+  ],
+  "j1_eligible": true,
+  "enrolled_in_coop": true,
+  "available_terms": [
+    "Summer 2027 (May-Aug)",
+    "Winter/Spring 2027 (Jan-May)"
+  ],
+  "preferred_term_lengths_months": [
+    4,
+    8
+  ],
+  "requires_sponsorship_canada": false,
+  "requires_sponsorship_us": true,
+  "requires_sponsorship": false,
+  "gender": "Prefer not to say",
+  "ethnicity": "Prefer not to say",
+  "veteran_status": "I am not a protected veteran",
+  "disability_status": "I do not wish to answer",
+  "eeo_disclosures": {
+    "lgbtq": "Prefer not to say",
+    "indigenous": "Prefer not to say"
+  },
+  "headline": "Bare-metal C/C++ firmware, STM32/FreeRTOS systems, custom Altium PCB design, and FPGA/Verilog",
+  "target_roles": [
+    "Firmware Engineering Intern / Co-op",
+    "Embedded Systems Engineering Intern / Co-op",
+    "Silicon / Post-Silicon Validation Intern / Co-op",
+    "Hardware / PCB Design Engineering Intern / Co-op"
+  ],
+  "core_stack": [
+    "Bare-metal C/C++ (register-level, no HAL)",
+    "STM32 (Cortex-M4)",
+    "FreeRTOS",
+    "DMA",
+    "FatFS",
+    "I2C/SPI/UART/ADC",
+    "ESP32",
+    "Verilog/FPGA (Quartus, DE10)",
+    "Altium Designer",
+    "KiCad",
+    "OTA Bootloaders",
+    "Go",
+    "Python",
+    "Logic Analyzers"
+  ],
+  "flagship_artifacts": [
+    {
+      "name": "Secure Dual-A/B OTA Firmware Bootloader (STM32)",
+      "url": "https://github.com/alex-example",
+      "summary": "VTOR relocation, CRC32 integrity verification, Go chunked signing server, and Python fault-injection test suite"
+    },
+    {
+      "name": "Bare-Metal STM32 IMU Data Logger + Custom Altium PCB Shield",
+      "url": "https://alex-example.dev",
+      "summary": "FreeRTOS, DMA, FatFS, SD power-cycling recovery, <0.06% clock drift calibration"
+    }
+  ],
+  "default_resume_filename": null
+}

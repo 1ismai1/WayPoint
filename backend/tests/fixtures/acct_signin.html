@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html><head><title>Candidate sign in</title></head>
+<body>
+  <h1>Sign in</h1>
+  <p id="err"></p>
+  <form onsubmit="event.preventDefault(); signIn();">
+    <label for="u">Email</label><input id="u" type="email">
+    <label for="p">Password</label><input id="p" type="password">
+    <button type="submit">Sign in</button>
+  </form>
+  <a href="acct_signup.html">Create an account</a>
+  <script>
+    function signIn() {
+      const ok = localStorage.getItem('acct_email') === document.getElementById('u').value
+        && localStorage.getItem('acct_pw') === document.getElementById('p').value
+        && localStorage.getItem('acct_verified') === '1';
+      if (ok) { window.location.href = 'generic_apply_step1.html'; }
+      else { document.getElementById('err').textContent = 'Invalid login'; }
+    }
+  </script>
+</body></html>

@@ -1,0 +1,340 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.api import auto_apply_router, daemon_router, jobs_router, profile_router
+from app.config import Settings
+from app.config import settings as default_settings
+from app.db.models import DaemonState, Job, JobStatus
+from app.db.session import init_db
+from app.services.auto_apply import (
+    AutoApplyOrchestrator,
+    BrowserManager,
+    Tier1PlaywrightFiller,
+    Tier2BrowserUseRunner,
+)
+from app.services.career_ops_bridge import CareerOpsBridge
+from app.services.credential_store import CredentialStore
+from app.services.inbox_verifier import InboxVerifier
+from app.services.daemon import (
+    AutopilotWorker,
+    ScoutService,
+    ensure_daemon_state,
+    run_autopilot_cycle,
+)
+from app.services.gatekeeper import (
+    LOW_FIT_REJECT_BELOW,
+    Gatekeeper,
+    is_student_role,
+    rubric_fit_score,
+)
+from app.services.llm_client import OllamaClient
+from app.services.memory_store import MemoryStore
+from app.services.profile_store import ProfileStore
+
+logger = logging.getLogger(__name__)
+
+
+def _wire_session_factory(app: FastAPI, session_factory: sessionmaker) -> None:
+    app.state.db_session_factory = session_factory
+    app.state.memory_store._session_factory = session_factory
+    app.state.scout_service.db_session_factory = session_factory
+    app.state.worker.db_session_factory = session_factory
+
+
+def _recover_interrupted_fills(session: Session, state: DaemonState) -> None:
+    """A job left in FILLING means the backend died mid-fill; requeue it.
+
+    Without this, the autopilot sees an "active" browser job forever and never
+    dispatches again after a crash or restart.
+    """
+    stuck = session.scalars(select(Job).where(Job.status == JobStatus.FILLING.value)).all()
+    for job in stuck:
+        job.transition_to(JobStatus.READY_FOR_REVIEW)
+        logger.warning("Requeued job %s left in FILLING by a previous run", job.id)
+    if state.current_job_id is not None:
+        state.current_job_id = None
+    session.commit()
+
+
+def _reject_stale_scored_jobs(session: Session) -> None:
+    """Re-check jobs scored by older rules against the current filters.
+
+    Scoring only looks at unscored jobs, so anything scored before the
+    student-role filter or the low-fit cutoff existed would sit in the
+    Kanban forever. Reject those here on startup.
+    """
+    stale = session.scalars(
+        select(Job).where(
+            Job.status.in_([JobStatus.SCOUTED.value, JobStatus.READY_FOR_REVIEW.value]),
+            Job.fit_score.is_not(None),
+        )
+    ).all()
+    for job in stale:
+        if not is_student_role(job.title or "", job.description or ""):
+            reason = "Not an intern/co-op/student role."
+        elif job.fit_score < LOW_FIT_REJECT_BELOW:
+            reason = f"Low fit score ({job.fit_score}/100)."
+        else:
+            continue
+        job.dealbreaker_reason = reason
+        job.transition_to(JobStatus.REJECTED)
+        logger.info("Rejected stale job %s: %s", job.id, reason)
+    session.commit()
+
+
+def _repair_rubric_scale_rejections(session: Session, threshold: int) -> None:
+    """Re-score jobs rejected as "Low fit" because the model wrote a 0-5 fit_score.
+
+    The A-H rubric saved with each job is on the right scale, so the real fit
+    can be recomputed without calling the model again. A one-off data repair:
+    jobs whose true fit clears the bar go back to SCOUTED / READY_FOR_REVIEW.
+    """
+    rejected = session.scalars(
+        select(Job).where(
+            Job.status == JobStatus.REJECTED.value,
+            Job.dealbreaker_reason.like("Low fit score (%"),
+        )
+    ).all()
+    for job in rejected:
+        try:
+            analysis = json.loads(job.fit_analysis_json or "{}")
+        except json.JSONDecodeError:
+            continue
+        score = rubric_fit_score(analysis.get("rubric"))
+        if score is None or job.fit_score is None or job.fit_score > 5:
+            continue
+        job.fit_score = score
+        if score < LOW_FIT_REJECT_BELOW:
+            job.dealbreaker_reason = f"Low fit score ({score}/100)."
+            continue
+        job.dealbreaker_reason = None
+        # Direct write: REJECTED -> SCOUTED isn't a user-facing transition.
+        ready = score >= threshold and not analysis.get("term_unknown")
+        job.status = (JobStatus.READY_FOR_REVIEW if ready else JobStatus.SCOUTED).value
+        logger.info("Restored job %s with rubric fit %s", job.id, score)
+    session.commit()
+
+
+def _reject_low_user_grades(session: Session) -> None:
+    """Jobs you graded under the bar before auto-reject existed: reject them now."""
+    from app.api.jobs import USER_GRADE_REJECT_BELOW, _user_grade_reason, reject_by_user
+
+    low = session.scalars(
+        select(Job).where(
+            Job.user_fit_score.is_not(None), Job.user_fit_score < USER_GRADE_REJECT_BELOW
+        )
+    ).all()
+    for job in low:
+        reject_by_user(job, _user_grade_reason(job))
+    session.commit()
+
+
+def create_app(
+    *,
+    settings: Settings | None = None,
+    db_session_factory: sessionmaker | None = None,
+    gatekeeper: Gatekeeper | None = None,
+    orchestrator: AutoApplyOrchestrator | None = None,
+    career_ops_bridge: CareerOpsBridge | None = None,
+    profile_store: ProfileStore | None = None,
+    memory_store: MemoryStore | None = None,
+    credential_store: CredentialStore | None = None,
+    scout_service: ScoutService | None = None,
+    worker: AutopilotWorker | None = None,
+    start_scheduler: bool = True,
+    defer_db_init: bool = False,
+) -> FastAPI:
+    """Build and wire the WayPoint Auto Applier FastAPI application."""
+    resolved_settings = settings or default_settings
+
+    resolved_session_factory = db_session_factory
+    if resolved_session_factory is None and not defer_db_init:
+        resolved_session_factory = init_db(resolved_settings.sqlite_path)
+
+    resolved_profile_store = profile_store or ProfileStore(
+        resumes_dir=resolved_settings.resumes_dir
+    )
+    resolved_memory_store = memory_store or MemoryStore(
+        resolved_session_factory  # type: ignore[arg-type]
+    )
+    resolved_credential_store = credential_store or CredentialStore()
+    llm_client = OllamaClient(settings=resolved_settings)
+
+    def _user_graded_examples() -> list[dict]:
+        session_factory = app.state.db_session_factory
+        if session_factory is None:
+            return []
+        with session_factory() as session:
+            rows = session.scalars(
+                select(Job)
+                .where(Job.user_fit_score.is_not(None))
+                .order_by(Job.updated_at.desc())
+                .limit(20)
+            ).all()
+            return [
+                {
+                    "title": j.title,
+                    "company": j.company,
+                    "description": j.description,
+                    "grade": j.user_fit_score,
+                    "note": j.user_grade_note,
+                }
+                for j in rows
+            ]
+
+    resolved_gatekeeper = gatekeeper or Gatekeeper(
+        llm_client=llm_client,
+        profile_store=resolved_profile_store,
+        threshold=resolved_settings.fit_score_threshold,
+        examples_provider=_user_graded_examples,
+    )
+    resolved_bridge = career_ops_bridge or CareerOpsBridge(
+        settings=resolved_settings,
+        llm_client=llm_client,
+        profile_store=resolved_profile_store,
+    )
+
+    if orchestrator is None:
+        browser_manager = BrowserManager(cdp_port=resolved_settings.cdp_port)
+        tier1_filler = Tier1PlaywrightFiller(
+            credential_store=resolved_credential_store,
+            memory_store=resolved_memory_store,
+            inbox_verifier=InboxVerifier(resolved_credential_store),
+        )
+        tier2_runner = Tier2BrowserUseRunner(settings=resolved_settings)
+        resolved_orchestrator = AutoApplyOrchestrator(
+            browser_manager=browser_manager,
+            tier1_filler=tier1_filler,
+            tier2_runner=tier2_runner,
+            profile_store=resolved_profile_store,
+            memory_store=resolved_memory_store,
+            credential_store=resolved_credential_store,
+        )
+    else:
+        resolved_orchestrator = orchestrator
+
+    resolved_scout = scout_service or ScoutService(
+        db_session_factory=resolved_session_factory,  # type: ignore[arg-type]
+        career_ops_bridge=resolved_bridge,
+    )
+    resolved_worker = worker or AutopilotWorker(
+        db_session_factory=resolved_session_factory,  # type: ignore[arg-type]
+        gatekeeper=resolved_gatekeeper,
+        orchestrator=resolved_orchestrator,
+    )
+
+    autopilot_lock = asyncio.Lock()
+    scheduler = AsyncIOScheduler()
+
+    async def _scheduled_autopilot_tick() -> None:
+        session_factory = app.state.db_session_factory
+        if session_factory is None:
+            return
+        await run_autopilot_cycle(
+            db_session_factory=session_factory,
+            scout_service=app.state.scout_service,
+            worker=app.state.worker,
+            autopilot_lock=autopilot_lock,
+            require_enabled=True,
+        )
+
+    scheduler.add_job(
+        _scheduled_autopilot_tick,
+        trigger="interval",
+        minutes=45,
+        jitter=600,
+        misfire_grace_time=300,
+        id="autopilot_scout_cycle",
+        replace_existing=True,
+        coalesce=True,
+        max_instances=1,
+    )
+
+    @asynccontextmanager
+    async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
+        if fastapi_app.state.db_session_factory is None:
+            _wire_session_factory(
+                fastapi_app,
+                init_db(resolved_settings.sqlite_path),
+            )
+
+        with fastapi_app.state.db_session_factory() as session:
+            state = ensure_daemon_state(session)
+            _recover_interrupted_fills(session, state)
+            _repair_rubric_scale_rejections(session, resolved_settings.fit_score_threshold)
+            _reject_stale_scored_jobs(session)
+            _reject_low_user_grades(session)
+
+        if start_scheduler and not scheduler.running:
+            scheduler.start()
+
+        try:
+            yield
+        finally:
+            if scheduler.running:
+                scheduler.shutdown(wait=False)
+            try:
+                await resolved_orchestrator.browser_manager.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("BrowserManager close on shutdown skipped: %s", exc)
+
+            sf = fastapi_app.state.db_session_factory
+            if sf is not None:
+                bind = sf.kw.get("bind")
+                if bind is not None:
+                    bind.dispose()
+
+    app = FastAPI(
+        title="WayPoint AI Auto Applier",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+        ],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    app.state.settings = resolved_settings
+    app.state.db_session_factory = resolved_session_factory
+    app.state.gatekeeper = resolved_gatekeeper
+    app.state.orchestrator = resolved_orchestrator
+    app.state.career_ops_bridge = resolved_bridge
+    app.state.profile_store = resolved_profile_store
+    app.state.memory_store = resolved_memory_store
+    app.state.credential_store = resolved_credential_store
+    app.state.scout_service = resolved_scout
+    app.state.worker = resolved_worker
+    app.state.scheduler = scheduler
+    app.state.autopilot_lock = autopilot_lock
+
+    @app.get("/api/health")
+    def healthcheck() -> dict[str, str]:
+        return {"status": "ok"}
+
+    app.include_router(jobs_router)
+    app.include_router(auto_apply_router)
+    app.include_router(profile_router)
+    app.include_router(daemon_router)
+
+    return app
+
+
+app = create_app(defer_db_init=True)

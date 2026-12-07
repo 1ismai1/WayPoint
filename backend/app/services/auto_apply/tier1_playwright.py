@@ -1,0 +1,1326 @@
+from __future__ import annotations
+
+import re
+import secrets
+import string
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Frame, Page, async_playwright
+from pydantic import BaseModel, Field
+
+from app.db.models import LearnedAnswer
+from app.services.ats_detector import ATSType
+from app.services.auto_apply.guardrails import (
+    FORWARD_WIZARD_LABELS,
+    detect_otp_or_captcha,
+    is_account_create_control,
+    is_entry_apply_control,
+    is_submit_control,
+    is_verification_control,
+)
+from app.services.credential_store import CATCH_ALL_SCOPES, CredentialStore
+from app.services.inbox_verifier import InboxVerifier
+from app.services.memory_store import MemoryStore
+from app.services.profile_store import CandidateProfile
+
+
+class Tier1Result(BaseModel):
+    """Structured outcome from deterministic Tier 1 Playwright form filling."""
+
+    filled_count: int = 0
+    remaining_fields: list[dict[str, Any]] = Field(default_factory=list)
+    reached_review_step: bool = False
+    auth_pause_reason: str | None = None
+    elapsed_ms: int = 0
+    page_url: str | None = None
+
+
+_INSPECT_CONTROLS_JS = """
+() => {
+  const isVisible = (el) => {
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (el.offsetParent === null && style.position !== 'fixed') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+
+  const getLabelText = (el) => {
+    if (el.id) {
+      const explicit = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      if (explicit && explicit.textContent) return explicit.textContent.trim();
+    }
+    const parentLabel = el.closest('label');
+    if (parentLabel) {
+      const clone = parentLabel.cloneNode(true);
+      clone.querySelectorAll('input, select, textarea').forEach((n) => n.remove());
+      const txt = (clone.textContent || '').trim();
+      if (txt) return txt;
+    }
+    const ariaLabel = el.getAttribute('aria-label');
+    if (ariaLabel) return ariaLabel.trim();
+    const labelledBy = el.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      const parts = labelledBy.split(/\\s+/)
+        .map((id) => document.getElementById(id)?.textContent?.trim() || '')
+        .filter(Boolean);
+      if (parts.length) return parts.join(' ');
+    }
+    if (el.getAttribute('placeholder')) return el.getAttribute('placeholder').trim();
+    return (el.getAttribute('data-automation-id') || el.name || el.id || '').trim();
+  };
+
+  const results = [];
+  const controls = document.querySelectorAll('input, select, textarea');
+  let idx = 0;
+  for (const el of controls) {
+    if (el.disabled || el.readOnly) continue;
+    const tag = el.tagName.toLowerCase();
+    const inputType = tag === 'input'
+      ? (el.getAttribute('type') || 'text').toLowerCase()
+      : tag;
+    // ATS upload widgets hide the real <input type="file"> behind a styled button.
+    if (inputType !== 'file' && !isVisible(el)) continue;
+    if (['hidden', 'submit', 'button', 'reset', 'image'].includes(inputType)) {
+      continue;
+    }
+
+    const token = `wp-f-${idx++}`;
+    el.setAttribute('data-wp-field-id', token);
+
+    const rawLabel = getLabelText(el);
+    const cleanLabel = rawLabel.replace(/\\s*\\*\\s*$/, '').trim();
+    const required = Boolean(
+      el.required ||
+      el.getAttribute('aria-required') === 'true' ||
+      rawLabel.includes('*')
+    );
+
+    const item = {
+      token,
+      tag,
+      field_type: inputType,
+      label: cleanLabel,
+      name: el.getAttribute('name') || '',
+      id: el.getAttribute('id') || '',
+      automation_id: el.getAttribute('data-automation-id') || '',
+      placeholder: el.getAttribute('placeholder') || '',
+      required,
+      value: '',
+      selected_text: '',
+      checked: false,
+      has_file: false,
+      options: [],
+    };
+
+    if (tag === 'select') {
+      item.value = el.value || '';
+      const selOpt = el.selectedOptions && el.selectedOptions[0];
+      item.selected_text = selOpt ? (selOpt.textContent || '').trim() : '';
+      item.options = Array.from(el.options).map((o) => ({
+        value: o.value,
+        text: (o.textContent || '').trim(),
+      }));
+    } else if (inputType === 'file') {
+      item.has_file = Boolean(el.files && el.files.length > 0);
+    } else if (inputType === 'checkbox' || inputType === 'radio') {
+      item.checked = Boolean(el.checked);
+      item.value = el.value || '';
+    } else {
+      item.value = el.value || '';
+    }
+
+    results.push(item);
+  }
+  return results;
+}
+"""
+
+_DETECT_SIGNIN_FORM_JS = """
+() => {
+  const isVisible = (el) => {
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (el.offsetParent === null && style.position !== 'fixed') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+
+  for (const pwd of document.querySelectorAll('input[type="password"]')) {
+    if (!isVisible(pwd)) continue;
+    const container = pwd.closest('form, section, [role="dialog"]') || document.body;
+    const buttons = Array.from(container.querySelectorAll('button, input[type="submit"], input[type="button"]'))
+      .filter(isVisible);
+    const signInBtn = buttons.find((btn) => {
+      const txt = (btn.innerText || btn.value || btn.getAttribute('aria-label') || '').toLowerCase();
+      return /\\b(sign\\s*in|sign\\s*on|log\\s*in|login)\\b/.test(txt);
+    });
+    if (!signInBtn) continue;
+
+    pwd.setAttribute('data-wp-signin-password', '1');
+    signInBtn.setAttribute('data-wp-signin-btn', '1');
+
+    const emailInput = Array.from(container.querySelectorAll('input'))
+      .filter((el) => isVisible(el) && el !== pwd)
+      .find((el) => {
+        const t = (el.getAttribute('type') || 'text').toLowerCase();
+        if (['hidden', 'submit', 'button', 'password', 'checkbox', 'radio', 'file'].includes(t)) return false;
+        if (t === 'email') return true;
+        const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label') || ''].join(' ').toLowerCase();
+        return /(email|user|login|account)/.test(hint);
+      });
+    if (emailInput) {
+      emailInput.setAttribute('data-wp-signin-email', '1');
+    }
+    return {
+      found: true,
+      hasEmail: Boolean(emailInput),
+      buttonLabel: (signInBtn.innerText || signInBtn.value || signInBtn.getAttribute('aria-label') || '').trim(),
+      buttonType: (signInBtn.getAttribute('type') || 'button').toLowerCase(),
+      automationId: signInBtn.getAttribute('data-automation-id') || null,
+    };
+  }
+  return { found: false };
+}
+"""
+
+_DETECT_WORKDAY_STEP_JS = """
+() => {
+  const isVisible = (el) => {
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (el.offsetParent === null && style.position !== 'fixed') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const candidates = document.querySelectorAll(
+    '[data-automation-id="stepTitle"], [data-automation-id="step-title"], [data-automation-id="progressBarActiveStep"], h1, h2'
+  );
+  for (const el of candidates) {
+    if (isVisible(el)) {
+      const txt = (el.textContent || '').trim();
+      if (txt) return txt;
+    }
+  }
+  return '';
+}
+"""
+
+
+def _norm(value: str) -> str:
+    return re.sub(r"\s+", " ", (value or "").strip().lower())
+
+
+def _resolve_last_name(profile: CandidateProfile) -> str:
+    if profile.last_name.strip():
+        return profile.last_name.strip()
+    parts = profile.full_name.strip().split()
+    return parts[-1] if len(parts) > 1 else ""
+
+
+def _split_identifier(value: str) -> str:
+    """Turn addressSection_city / first-name / legalName.lastName into spaced words."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", value or "")
+    return _norm(re.sub(r"[_\-.:\[\]]+", " ", spaced))
+
+
+_US_MENTION_RE = re.compile(
+    r"united states|\busa\b|\bu\.s\.?(?:a\.?)?(?=\W|$)|\bus\s+(?:citizen|work|employ|based|person)"
+    r"|\b(?:in|within|the)\s+(?:the\s+)?us\b|\(us\)"
+)
+
+
+def _mentions_us(meta: str) -> bool:
+    """True when a question is about the United States (not the pronoun "us")."""
+    return bool(_US_MENTION_RE.search(meta))
+
+
+def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> str | None:
+    label = _norm(field.get("label", ""))
+    raw_attrs = [field.get("name", ""), field.get("id", ""), field.get("automation_id", "")]
+    meta = " ".join(
+        [label]
+        + [_norm(v) for v in raw_attrs]
+        + [_split_identifier(v) for v in raw_attrs]
+        + [_norm(field.get("placeholder", ""))]
+    )
+
+    if any(tok in meta for tok in ("first name", "first_name", "firstname", "fname")):
+        return profile.first_name or None
+    if any(tok in meta for tok in ("last name", "last_name", "lastname", "lname")):
+        return _resolve_last_name(profile) or None
+    if "full name" in meta or (
+        re.search(r"\bname\b", meta)
+        and not any(
+            ex in meta
+            for ex in ("first", "last", "company", "school", "university", "user", "file")
+        )
+    ):
+        return profile.full_name or None
+    if "email" in meta or "e-mail" in meta:
+        return profile.email or None
+    if any(tok in meta for tok in ("phone", "telephone", "mobile")):
+        return profile.phone or None
+    if "linkedin" in meta:
+        return profile.linkedin_url or None
+    if "github" in meta:
+        return profile.github_url or profile.portfolio_url or None
+    if any(tok in meta for tok in ("portfolio", "website", "personal site")):
+        return profile.portfolio_url or None
+    if any(tok in meta for tok in ("authorized", "work auth", "eligible to work", "legally")):
+        if "canada" in meta:
+            return "Yes" if profile.work_authorization_canada else "No"
+        if _mentions_us(meta):
+            return "Yes" if profile.work_authorization_us else "No"
+        return (
+            "Yes"
+            if (profile.work_authorization_canada or profile.work_authorization_us)
+            else "No"
+        )
+
+    if "sponsorship" in meta or "sponsor" in meta:
+        if "canada" in meta:
+            return "Yes" if profile.requires_sponsorship_canada else "No"
+        if _mentions_us(meta):
+            return "Yes" if profile.requires_sponsorship_us else "No"
+        return "Yes" if profile.requires_sponsorship else "No"
+
+    if any(tok in meta for tok in ("co-op", "coop", "internship program")):
+        return "Yes" if profile.enrolled_in_coop else "No"
+
+    if "gender" in meta:
+        return profile.gender or None
+    if "ethnicity" in meta or re.search(r"\brace\b", meta):
+        return profile.ethnicity or None
+    if "veteran" in meta:
+        return profile.veteran_status or None
+    if "disability" in meta:
+        return profile.disability_status or None
+
+    # Specific address parts first: Workday ids look like addressSection_city.
+    if re.search(r"\bcity\b", meta):
+        return profile.city or None
+    if re.search(r"\b(province|state|region)\b", meta) and "united states" not in meta:
+        return profile.province_state or None
+    if re.search(r"\b(postal|zip)\b", meta):
+        return profile.postal_code or None
+    if re.search(r"\bcountry\b", meta):
+        return profile.country or None
+    if re.search(r"\b(street|address)\b", meta):
+        return profile.address or None
+    if re.search(r"\blocation\b", meta):
+        return profile.location or None
+    if any(tok in meta for tok in ("university", "school", "college")):
+        return profile.university or None
+    if re.search(r"\bdegree\b", meta):
+        return profile.degree or None
+    if any(tok in meta for tok in ("major", "field of study", "discipline")):
+        return profile.major or None
+    if "graduation" in meta or "grad date" in meta:
+        return profile.graduation_date or None
+    if re.search(r"\bgpa\b", meta):
+        return profile.gpa or None
+
+    return None
+
+
+def _match_select_option(options: list[dict[str, str]], target: str) -> str | None:
+    target_norm = _norm(target)
+    if not target_norm:
+        return None
+    for opt in options:
+        if _norm(opt.get("value", "")) == target_norm or _norm(opt.get("text", "")) == target_norm:
+            return opt["value"]
+    for opt in options:
+        opt_text = _norm(opt.get("text", ""))
+        opt_val = _norm(opt.get("value", ""))
+        if target_norm in opt_text or (opt_val and target_norm in opt_val):
+            return opt["value"]
+    return None
+
+
+
+# Snapshot of a generic (non-Workday) page: how many real application fields it
+# has, whether it looks like a review step, and the clickable controls that
+# could open the form (Apply...) or move the wizard forward (Next/Continue).
+_PAGE_STATE_JS = """
+() => {
+  const isVisible = (el) => {
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (el.offsetParent === null && style.position !== 'fixed') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const norm = (v) => (v || '').replace(/\\s+/g, ' ').trim();
+  const chrome = 'header, nav, footer, [role="search"], [role="navigation"], [role="banner"], [role="contentinfo"]';
+  const cookieRe = /(cookie|consent|onetrust|gdpr|truste|privacy-banner)/i;
+  const inCookieBanner = (el, includeSelf) => {
+    for (let n = includeSelf ? el : el.parentElement; n && n !== document.body; n = n.parentElement) {
+      const hint = [n.id || '', typeof n.className === 'string' ? n.className : '', n.getAttribute('aria-label') || ''].join(' ');
+      if (cookieRe.test(hint)) return true;
+    }
+    return false;
+  };
+
+  document.querySelectorAll('[data-wp-cand]').forEach((n) => n.removeAttribute('data-wp-cand'));
+
+  let fieldCount = 0;
+  let hasFile = false;
+  let hasTextarea = false;
+  for (const el of document.querySelectorAll('input, select, textarea')) {
+    if (el.disabled) continue;
+    const tag = el.tagName.toLowerCase();
+    const type = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : tag;
+    if (['hidden', 'submit', 'button', 'reset', 'image', 'search', 'password'].includes(type)) continue;
+    if (type === 'file') {
+      if (el.closest('form') || isVisible(el)) { hasFile = true; fieldCount += 1; }
+      continue;
+    }
+    if (!isVisible(el)) continue;
+    if (el.closest(chrome) || inCookieBanner(el, false)) continue;
+    const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label') || ''].join(' ').toLowerCase();
+    if (/(search|keyword|query|filter|newsletter|subscribe)/.test(hint)) continue;
+    if (tag === 'textarea') hasTextarea = true;
+    fieldCount += 1;
+  }
+
+  const headingText = Array.from(document.querySelectorAll(
+    'h1, h2, h3, legend, [role="heading"], [aria-current="step"], [data-automation-id="stepTitle"]'
+  )).filter(isVisible).map((n) => norm(n.textContent)).join(' | ').toLowerCase();
+  const review = /(review (your|my|and|&) ?(application|submit)?|^review$|\\| review|review \\||application summary|confirm (your )?submission|review & submit|review and submit)/.test(headingText);
+
+  const controls = [];
+  let idx = 0;
+  for (const el of document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')) {
+    if (!isVisible(el)) continue;
+    const label = norm(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+    if (!label || label.length > 60) continue;
+    const low = label.toLowerCase();
+    const href = (el.getAttribute('href') || '').toLowerCase();
+    if (href.startsWith('mailto:') || href.startsWith('tel:')) continue;
+    let kind = null;
+    if (/(apply|application|interested)/.test(low)) kind = 'entry';
+    else if (/^(next|continue|proceed|save (and|&) (continue|next)|next step|continue to next step)\\b/.test(low)) kind = 'forward';
+    else if (/^(accept|allow|i accept|agree)/.test(low) && inCookieBanner(el, true)) kind = 'cookie';
+    if (!kind) continue;
+    const token = String(idx++);
+    el.setAttribute('data-wp-cand', token);
+    controls.push({
+      token,
+      kind,
+      label,
+      control_type: (el.getAttribute('type') || el.tagName || '').toLowerCase(),
+      automation_id: el.getAttribute('data-automation-id') || null,
+      external_oauth: /(linkedin|indeed|glassdoor|facebook|google)\\./.test(href),
+    });
+  }
+  return { fieldCount, hasFile, hasTextarea, review, headingText: headingText.slice(0, 300), controls };
+}
+"""
+
+# Cheap fingerprint used to notice an SPA re-render after a click.
+_PAGE_SIGNATURE_JS = """
+() => {
+  const parts = [location.href];
+  document.querySelectorAll('h1, h2, h3, legend').forEach((n) => parts.push((n.textContent || '').trim().slice(0, 60)));
+  document.querySelectorAll('input, select, textarea').forEach((n) => parts.push(n.name || n.id || n.type || ''));
+  return parts.join('|').slice(0, 4000);
+}
+"""
+
+
+# Account signup form: password + confirm-password boxes. Marks the email,
+# password and terms boxes and lists the buttons in the same container.
+_DETECT_SIGNUP_FORM_JS = """
+() => {
+  const isVisible = (el) => {
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (el.offsetParent === null && style.position !== 'fixed') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const norm = (v) => (v || '').replace(/\\s+/g, ' ').trim();
+  ['data-wp-su-pw', 'data-wp-su-email', 'data-wp-su-terms', 'data-wp-su-btn'].forEach((a) =>
+    document.querySelectorAll(`[${a}]`).forEach((n) => n.removeAttribute(a)));
+
+  const pws = Array.from(document.querySelectorAll('input[type="password"]')).filter(isVisible);
+  if (pws.length < 2) return { found: false, passwordCount: pws.length };
+  let container = pws[0].closest('form, [role="dialog"], section, main') || document.body;
+  if (!pws.every((p) => container.contains(p))) container = document.body;
+
+  pws.forEach((p, i) => p.setAttribute('data-wp-su-pw', String(i)));
+  let emails = 0;
+  for (const el of container.querySelectorAll('input')) {
+    if (!isVisible(el)) continue;
+    const t = (el.getAttribute('type') || 'text').toLowerCase();
+    if (['hidden', 'password', 'checkbox', 'radio', 'submit', 'button', 'file'].includes(t)) continue;
+    const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label') || '',
+      el.getAttribute('data-automation-id') || '',
+      el.id ? (document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent || '') : ''].join(' ').toLowerCase();
+    if (t === 'email' || /(e-?mail|user ?name|user ?id|login)/.test(hint)) {
+      el.setAttribute('data-wp-su-email', String(emails++));
+    }
+  }
+  let terms = 0;
+  for (const cb of container.querySelectorAll('input[type="checkbox"]')) {
+    const label = norm((cb.closest('label')?.textContent || '') + ' ' +
+      (cb.id ? (document.querySelector(`label[for="${CSS.escape(cb.id)}"]`)?.textContent || '') : '') + ' ' +
+      (cb.getAttribute('aria-label') || '') + ' ' + (cb.getAttribute('data-automation-id') || '')).toLowerCase();
+    if (/(marketing|newsletter|promot|job alert|sms|text message|offers)/.test(label)) continue;
+    if (/(terms|privacy|agree|consent|policy|accept|createaccountcheckbox)/.test(label)) {
+      cb.setAttribute('data-wp-su-terms', String(terms++));
+    }
+  }
+  const buttons = [];
+  let idx = 0;
+  for (const b of container.querySelectorAll('button, input[type="submit"], [role="button"], a')) {
+    if (!isVisible(b)) continue;
+    const label = norm(b.innerText || b.value || b.getAttribute('aria-label') || '');
+    if (!label || label.length > 40) continue;
+    b.setAttribute('data-wp-su-btn', String(idx));
+    buttons.push({ token: String(idx++), label });
+  }
+  return { found: true, passwordCount: pws.length, emailCount: emails, termsCount: terms, buttons };
+}
+"""
+
+# Link/button from a sign-in page to the signup page.
+_FIND_CREATE_ACCOUNT_LINK_JS = """
+() => {
+  const isVisible = (el) => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  document.querySelectorAll('[data-wp-create-link]').forEach((n) => n.removeAttribute('data-wp-create-link'));
+  const re = /^(create (an |a new |new |your |my )?(account|profile)|sign up( now| here)?|register( now| here)?|new user\\??|create one|join now)$/;
+  for (const el of document.querySelectorAll('a, button, [role="button"], [role="link"]')) {
+    if (!isVisible(el)) continue;
+    const label = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+    if (re.test(label) || el.getAttribute('data-automation-id') === 'createAccountLink') {
+      el.setAttribute('data-wp-create-link', '1');
+      return label;
+    }
+  }
+  return null;
+}
+"""
+
+_NEEDS_EMAIL_VERIFY_JS = """
+() => /(verify your email|verification (email|link)|check your (email|inbox)|confirm your email|activation (email|link)|activate your account|sent (you )?an? (email|link)|we('ve| have) sent)/i
+  .test(document.body ? document.body.innerText : '')
+"""
+
+# Email-code boxes: one input, or one box per digit. Lists Verify-style buttons.
+_FIND_CODE_INPUTS_JS = """
+() => {
+  const isVisible = (el) => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  ['data-wp-code', 'data-wp-code-btn'].forEach((a) =>
+    document.querySelectorAll(`[${a}]`).forEach((n) => n.removeAttribute(a)));
+  const re = /(otp|mfa|2fa|passcode|code|pin|token|verification)/i;
+  const inputs = Array.from(document.querySelectorAll('input')).filter((el) => {
+    if (!isVisible(el) || el.disabled) return false;
+    const t = (el.getAttribute('type') || 'text').toLowerCase();
+    if (!['text', 'tel', 'number', 'password'].includes(t)) return false;
+    if (t === 'password' && el.getAttribute('autocomplete') !== 'one-time-code') return false;
+    const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label') || '', el.getAttribute('autocomplete') || ''].join(' ');
+    return re.test(hint) || el.maxLength === 1;
+  });
+  inputs.forEach((el, i) => el.setAttribute('data-wp-code', String(i)));
+  const split = inputs.length >= 4 && inputs.every((el) => el.maxLength === 1);
+  const buttons = [];
+  let idx = 0;
+  for (const b of document.querySelectorAll('button, input[type="submit"], [role="button"]')) {
+    if (!isVisible(b)) continue;
+    const label = (b.innerText || b.value || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+    if (!label || label.length > 30) continue;
+    b.setAttribute('data-wp-code-btn', String(idx));
+    buttons.push({ token: String(idx++), label });
+  }
+  return { count: inputs.length, split, buttons };
+}
+"""
+
+
+def _generate_password() -> str:
+    """16 chars with upper, lower, digit and symbol: passes typical ATS rules."""
+    alphabet = string.ascii_letters + string.digits
+    core = "".join(secrets.choice(alphabet) for _ in range(12))
+    return f"{core}{secrets.choice(string.ascii_uppercase)}{secrets.choice(string.ascii_lowercase)}{secrets.choice(string.digits)}!"
+
+
+GENERIC_MAX_STEPS = 12
+ENTRY_MAX_HOPS = 3
+
+
+class Tier1PlaywrightFiller:
+    """Deterministic sub-3s Playwright fast-filler for known ATS forms."""
+
+    def __init__(
+        self,
+        memory_store: MemoryStore,
+        credential_store: CredentialStore,
+        inbox_verifier: InboxVerifier | None = None,
+        auto_create_accounts: bool = True,
+    ) -> None:
+        self.memory_store = memory_store
+        self.credential_store = credential_store
+        self.inbox_verifier = inbox_verifier
+        self.auto_create_accounts = auto_create_accounts
+
+    async def _resolve_target_root(self, page: Page, ats_type: ATSType) -> Page | Frame:
+        if ats_type == "amd_icims":
+            iframe_handle = await page.query_selector("#icims_content_iframe")
+            if iframe_handle is not None:
+                # Ensure frame_locator resolves the embedded iCIMS frame cleanly
+                await page.frame_locator("#icims_content_iframe").locator("body").wait_for(
+                    state="attached", timeout=3000
+                )
+                frame = await iframe_handle.content_frame()
+                if frame is not None:
+                    return frame
+        return page
+
+    async def _handle_sign_in(
+        self,
+        root: Page | Frame,
+        page: Page,
+        tenant_host: str,
+        pause_without_creds: bool = False,
+    ) -> str | None:
+        """Sign in with saved credentials when a login form is showing.
+
+        pause_without_creds: on generic sites, a login wall with no saved (or
+        working) login pauses for the human ("sign_in") instead of being
+        treated as an application form.
+        """
+        info = await root.evaluate(_DETECT_SIGNIN_FORM_JS)
+        if not isinstance(info, dict) or not info.get("found"):
+            return None
+
+        creds = self.credential_store.get_credentials(tenant_host)
+        if creds is None:
+            return "sign_in" if pause_without_creds else None
+
+        email, password = creds
+        if info.get("hasEmail"):
+            await root.locator('[data-wp-signin-email="1"]').fill(email)
+        await root.locator('[data-wp-signin-password="1"]').fill(password)
+
+        if not is_submit_control(
+            info.get("buttonLabel", ""),
+            automation_id=info.get("automationId"),
+            control_type=info.get("buttonType"),
+        ):
+            await root.locator('[data-wp-signin-btn="1"]').click()
+            await page.wait_for_timeout(150)
+            if pause_without_creds:
+                # Give the login a moment to land, then check it actually worked.
+                try:
+                    await page.wait_for_load_state("domcontentloaded", timeout=10000)
+                except PlaywrightError:
+                    pass
+                await page.wait_for_timeout(1500)
+
+        gate = await detect_otp_or_captcha(page)
+        if gate is not None:
+            return gate
+        if pause_without_creds:
+            try:
+                still = await root.evaluate(_DETECT_SIGNIN_FORM_JS)
+            except PlaywrightError:
+                still = None
+            if isinstance(still, dict) and still.get("found"):
+                return "sign_in"
+        return None
+
+    async def _click_and_settle(
+        self,
+        context: Any,
+        page: Page,
+        root: Page | Frame,
+        selector: str,
+        ats_type: ATSType = "generic",
+    ) -> Page:
+        """Click a control and wait for whatever it opens: a new tab, a new URL,
+        or an in-place re-render. Returns the page to keep working in."""
+        before_pages = list(context.pages)
+        try:
+            before_sig = await root.evaluate(_PAGE_SIGNATURE_JS)
+        except PlaywrightError:
+            before_sig = ""
+        locator = root.locator(selector).first
+        try:
+            await locator.click(timeout=5000)
+        except PlaywrightError:
+            # Overlays (cookie bars, sticky headers) can intercept the pointer.
+            try:
+                await locator.evaluate("(el) => el.click()")
+            except PlaywrightError:
+                return page
+
+        target = page
+        for _ in range(80):  # ~8s
+            try:
+                await page.wait_for_timeout(100)
+            except PlaywrightError:
+                pass
+            fresh = [
+                pg for pg in context.pages
+                if pg not in before_pages and not pg.is_closed()
+            ]
+            if fresh:
+                target = fresh[-1]
+                break
+            if page.is_closed():
+                break
+            try:
+                cur_root = await self._resolve_target_root(page, ats_type)
+                if await cur_root.evaluate(_PAGE_SIGNATURE_JS) != before_sig:
+                    break
+            except PlaywrightError:
+                continue  # mid-navigation
+        try:
+            await target.wait_for_load_state("domcontentloaded", timeout=10000)
+            await target.wait_for_timeout(800)  # let SPA forms render
+        except PlaywrightError:
+            pass
+        try:
+            await target.bring_to_front()
+        except PlaywrightError:
+            pass
+        return target
+
+    def _has_site_login(self, tenant_host: str) -> bool:
+        norm = self.credential_store._normalize_scope(tenant_host)
+        return self.credential_store._read_keyring_scope(norm) is not None
+
+    async def _verify_via_inbox(
+        self,
+        context: Any,
+        page: Page,
+        tenant_host: str,
+        since: datetime,
+        job_url: str,
+    ) -> tuple[Page, str | None]:
+        """Finish email verification from the inbox: type the code, or open the
+        link. Returns ("otp") when it can't, so the human does it."""
+        if self.inbox_verifier is None or not self.inbox_verifier.is_configured():
+            return page, "otp"
+        hit = await self.inbox_verifier.wait_for_verification(since, tenant_host)
+        if hit is None:
+            return page, "otp"
+
+        if hit.code:
+            root = await self._resolve_target_root(page, "generic")
+            info = await root.evaluate(_FIND_CODE_INPUTS_JS)
+            if not info.get("count"):
+                return page, "otp"
+            if info.get("split"):
+                for i, ch in enumerate(hit.code[: info["count"]]):
+                    await root.locator(f'[data-wp-code="{i}"]').fill(ch)
+            else:
+                await root.locator('[data-wp-code="0"]').fill(hit.code)
+            btn = next(
+                (
+                    b for b in info.get("buttons", [])
+                    if is_verification_control(b["label"], page_has_code_field=True)
+                ),
+                None,
+            )
+            if btn is not None:
+                page = await self._click_and_settle(
+                    context, page, root, f'[data-wp-code-btn="{btn["token"]}"]'
+                )
+            else:
+                await page.wait_for_timeout(2000)  # some forms auto-submit the code
+            return page, await detect_otp_or_captcha(page)
+
+        # Verification link: open it in its own tab, then go back to the job.
+        link_page = await context.new_page()
+        try:
+            await link_page.goto(hit.link, wait_until="domcontentloaded", timeout=30000)
+            await link_page.wait_for_timeout(3000)
+        except PlaywrightError:
+            pass
+        finally:
+            await link_page.close()
+        try:
+            await page.goto(job_url, wait_until="domcontentloaded")
+            await page.wait_for_timeout(800)
+        except PlaywrightError:
+            pass
+        return page, None
+
+    async def _create_account(
+        self,
+        context: Any,
+        page: Page,
+        profile: CandidateProfile,
+        tenant_host: str,
+        job_url: str,
+    ) -> tuple[Page, str | None]:
+        """Create a job-site account (user-approved), save its login, verify
+        the email if asked. Returns a pause reason when a human is needed."""
+        root = await self._resolve_target_root(page, "generic")
+        info = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
+        if not info.get("found"):
+            if await root.evaluate(_FIND_CREATE_ACCOUNT_LINK_JS) is None:
+                return page, "sign_in"
+            page = await self._click_and_settle(
+                context, page, root, '[data-wp-create-link="1"]'
+            )
+            root = await self._resolve_target_root(page, "generic")
+            info = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
+            if not info.get("found"):
+                return page, "sign_in"
+
+        # Use the catch-all login if there is one (the user knows it), else a
+        # strong generated password. Either way it is saved for this site.
+        creds = next(
+            (
+                c for c in (
+                    self.credential_store._read_keyring_scope(scope)
+                    for scope in CATCH_ALL_SCOPES
+                )
+                if c is not None
+            ),
+            None,
+        )
+        email_addr, password = creds if creds else (profile.email, _generate_password())
+        if not email_addr:
+            return page, "sign_in"
+
+        for i in range(int(info.get("emailCount", 0))):
+            await root.locator(f'[data-wp-su-email="{i}"]').fill(email_addr)
+        for i in range(int(info.get("passwordCount", 0))):
+            await root.locator(f'[data-wp-su-pw="{i}"]').fill(password)
+        for i in range(int(info.get("termsCount", 0))):
+            try:
+                await root.locator(f'[data-wp-su-terms="{i}"]').check(timeout=3000)
+            except PlaywrightError:
+                await root.locator(f'[data-wp-su-terms="{i}"]').evaluate(
+                    "(el) => { if (!el.checked) el.click(); }"
+                )
+        # Name / phone / anything else the profile answers.
+        _, remaining = await self._fill_visible_fields(
+            root, "generic", Path(""), profile, tenant_host
+        )
+        if remaining:
+            return page, "sign_in"
+
+        btn = next(
+            (
+                b for b in info.get("buttons", [])
+                if is_account_create_control(b["label"], page_has_password_field=True)
+            ),
+            None,
+        )
+        if btn is None:
+            return page, "sign_in"
+
+        self.credential_store.set_credentials(tenant_host, email_addr, password)
+        since = datetime.now(timezone.utc)
+        page = await self._click_and_settle(
+            context, page, root, f'[data-wp-su-btn="{btn["token"]}"]'
+        )
+
+        gate = await detect_otp_or_captcha(page)
+        if gate == "captcha":
+            return page, gate
+        root = await self._resolve_target_root(page, "generic")
+        if gate == "otp" or await root.evaluate(_NEEDS_EMAIL_VERIFY_JS):
+            return await self._verify_via_inbox(
+                context, page, tenant_host, since, job_url
+            )
+        still = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
+        if still.get("found"):
+            return page, "sign_in"  # rejected (e.g. account already exists)
+        return page, None
+
+    async def _fill_generic_flow(
+        self,
+        context: Any,
+        page: Page,
+        ats_type: ATSType,
+        resume_path: Path,
+        profile: CandidateProfile,
+        tenant_host: str,
+        job_url: str = "",
+        stop_at_form: bool = False,
+    ) -> tuple[Page, int, list[dict[str, Any]], bool, str | None]:
+        """Click Apply until a form shows, sign in (or create the account) if
+        asked, fill each page and click Next/Continue. Never clicks a final
+        Submit. stop_at_form: return as soon as the form shows (Workday has its
+        own step loop)."""
+        filled_total = 0
+        remaining: list[dict[str, Any]] = []
+        reached_review = False
+        entry_hops = 0
+        advanced = False
+        account_attempted = False
+        inbox_attempts = 0
+
+        for _ in range(GENERIC_MAX_STEPS):
+            gate = await detect_otp_or_captcha(page)
+            if gate == "otp" and inbox_attempts < 1:
+                # e.g. a login code: fetch it from the inbox if we can.
+                inbox_attempts += 1
+                page, gate = await self._verify_via_inbox(
+                    context, page, tenant_host,
+                    datetime.now(timezone.utc) - timedelta(minutes=5), job_url,
+                )
+                if gate is None:
+                    entry_hops = 0
+                    continue
+            if gate is not None:
+                return page, filled_total, remaining, reached_review, gate
+            root = await self._resolve_target_root(page, ats_type)
+
+            signup = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
+            if signup.get("found") and not self._has_site_login(tenant_host):
+                gate = "sign_in"
+            else:
+                gate = await self._handle_sign_in(
+                    root, page, tenant_host, pause_without_creds=True
+                )
+            if gate == "sign_in" and self.auto_create_accounts and not account_attempted:
+                account_attempted = True
+                page, gate = await self._create_account(
+                    context, page, profile, tenant_host, job_url
+                )
+                if gate is None:
+                    entry_hops = 0
+                    continue
+            if gate is not None:
+                return page, filled_total, remaining, reached_review, gate
+            root = await self._resolve_target_root(page, ats_type)
+
+            state = await root.evaluate(_PAGE_STATE_JS)
+            controls: list[dict[str, Any]] = state.get("controls", [])
+            step_name = "review" if state.get("review") else ""
+            # Any real field counts: "Apply now" next to even one field could be
+            # the final button of a short form, so it is never clicked there.
+            has_form = bool(
+                state.get("fieldCount", 0) >= 1
+                or state.get("hasFile")
+                or state.get("hasTextarea")
+            )
+
+            can_open = not (advanced or filled_total or entry_hops >= ENTRY_MAX_HOPS)
+            if not has_form and can_open and any(
+                c["kind"] == "entry" for c in controls
+            ):
+                # Job description (or a landing page): open the application.
+                cookie = next((c for c in controls if c["kind"] == "cookie"), None)
+                if cookie is not None:
+                    page = await self._click_and_settle(
+                        context, page, root, f'[data-wp-cand="{cookie["token"]}"]', ats_type
+                    )
+                    root = await self._resolve_target_root(page, ats_type)
+                    state = await root.evaluate(_PAGE_STATE_JS)
+                    controls = state.get("controls", [])
+                entry = next(
+                    (
+                        c for c in controls
+                        if c["kind"] == "entry"
+                        and not c.get("external_oauth")
+                        and is_entry_apply_control(
+                            c["label"], page_has_form_fields=False, step_name=step_name
+                        )
+                    ),
+                    None,
+                )
+                if entry is not None:
+                    page = await self._click_and_settle(
+                        context, page, root, f'[data-wp-cand="{entry["token"]}"]', ats_type
+                    )
+                    entry_hops += 1
+                    continue
+                # Nothing we recognise as Apply: fill whatever is on the page.
+
+            if stop_at_form:
+                break
+
+            step_filled, remaining = await self._fill_visible_fields(
+                root, ats_type, resume_path, profile, tenant_host
+            )
+            filled_total += step_filled
+
+            if step_name:
+                reached_review = True
+                break
+            if remaining:
+                # Required answers missing: Tier 2 / the human finish this page.
+                break
+
+            forward = next(
+                (
+                    c for c in controls
+                    if c["kind"] == "forward"
+                    and c["label"].strip().lower() in FORWARD_WIZARD_LABELS
+                    and not is_submit_control(
+                        c["label"],
+                        automation_id=c.get("automation_id"),
+                        step_name=step_name,
+                        control_type=c.get("control_type"),
+                    )
+                ),
+                None,
+            )
+            if forward is None:
+                break  # last page: only Submit left, which the human clicks
+            page = await self._click_and_settle(
+                context, page, root, f'[data-wp-cand="{forward["token"]}"]', ats_type
+            )
+            advanced = True
+
+        return page, filled_total, remaining, reached_review, None
+
+    async def _fill_visible_fields(
+        self,
+        root: Page | Frame,
+        ats_type: ATSType,
+        resume_path: Path,
+        profile: CandidateProfile,
+        tenant_host: str,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        fields: list[dict[str, Any]] = await root.evaluate(_INSPECT_CONTROLS_JS)
+        filled_count = 0
+        remaining: list[dict[str, Any]] = []
+
+        for field in fields:
+            field_type = field.get("field_type", "")
+            token = field["token"]
+            locator = root.locator(f'[data-wp-field-id="{token}"]')
+
+            if field_type == "password":
+                continue
+
+            if field_type == "file":
+                if not field.get("has_file") and resume_path.is_file():
+                    await locator.set_input_files(str(resume_path))
+                    filled_count += 1
+                elif field.get("required") and not field.get("has_file"):
+                    remaining.append(
+                        {
+                            "label": field.get("label", ""),
+                            "field_type": "file",
+                            "name": field.get("name", ""),
+                            "id": field.get("id", ""),
+                            "required": True,
+                        }
+                    )
+                continue
+
+            already_filled = (
+                bool(field.get("checked"))
+                if field_type in ("checkbox", "radio")
+                else bool(field.get("value", "").strip())
+            )
+            if already_filled:
+                continue
+
+            resolved = _resolve_profile_value(field, profile)
+            if not resolved and field.get("label"):
+                resolved = self.memory_store.lookup_best(
+                    field["label"], ats_scope=tenant_host
+                ) or self.memory_store.lookup_best(field["label"], ats_scope=ats_type)
+
+            did_fill = False
+            if resolved:
+                if field.get("tag") == "select":
+                    option_val = _match_select_option(
+                        field.get("options", []), resolved
+                    )
+                    if option_val is not None:
+                        await locator.select_option(value=option_val)
+                        did_fill = True
+                elif field_type == "checkbox":
+                    if _norm(resolved) in {"yes", "true", "1", "checked"}:
+                        await locator.check()
+                        did_fill = True
+                elif field_type == "radio":
+                    if _norm(field.get("value", "")) == _norm(resolved) or _norm(
+                        field.get("label", "")
+                    ) == _norm(resolved):
+                        await locator.check()
+                        did_fill = True
+                else:
+                    await locator.fill(str(resolved))
+                    did_fill = True
+
+            if did_fill:
+                filled_count += 1
+            elif field.get("required"):
+                remaining.append(
+                    {
+                        "label": field.get("label", ""),
+                        "field_type": field_type,
+                        "name": field.get("name", ""),
+                        "id": field.get("id", ""),
+                        "required": True,
+                    }
+                )
+
+        return filled_count, remaining
+
+    async def fill(
+        self,
+        cdp_url: str,
+        job_url: str,
+        ats_type: ATSType,
+        resume_path: Path,
+        profile: CandidateProfile,
+        tenant_host: str,
+        reuse_open_page: bool = False,
+    ) -> Tier1Result:
+        """Connect over CDP, fill deterministic fields, respect Submit guardrails, and disconnect.
+
+        reuse_open_page: on Resume, keep working in the tab the human left open
+        (they may have clicked Apply onto another page or site) instead of
+        reloading the original job URL.
+        """
+        started = time.monotonic()
+        final_page_url: str | None = None
+        filled_total = 0
+        remaining_fields: list[dict[str, Any]] = []
+        reached_review_step = False
+        auth_pause_reason: str | None = None
+
+        async with async_playwright() as p:
+            browser = await p.chromium.connect_over_cdp(cdp_url)
+            try:
+                context = (
+                    browser.contexts[0]
+                    if browser.contexts
+                    else await browser.new_context()
+                )
+                page = next(
+                    (pg for pg in context.pages if pg.url.startswith(job_url)),
+                    None,
+                )
+                if reuse_open_page:
+                    open_pages = [
+                        pg for pg in context.pages
+                        if not pg.is_closed() and pg.url not in ("", "about:blank")
+                    ]
+                    if open_pages:
+                        page = open_pages[-1]  # most recently opened tab
+                if page is None:
+                    blank = next(
+                        (pg for pg in context.pages if pg.url == "about:blank"), None
+                    )
+                    page = blank if blank is not None else await context.new_page()
+                    await page.goto(job_url, wait_until="domcontentloaded")
+
+                if ats_type != "workday":
+                    (
+                        page,
+                        filled_total,
+                        remaining_fields,
+                        reached_review_step,
+                        auth_pause_reason,
+                    ) = await self._fill_generic_flow(
+                        context, page, ats_type, resume_path, profile, tenant_host,
+                        job_url=job_url,
+                    )
+                else:
+                    # Workday: open the form / sign in / create the account the
+                    # same way, then run its own step loop below.
+                    page, _, _, _, auth_pause_reason = await self._fill_generic_flow(
+                        context, page, ats_type, resume_path, profile, tenant_host,
+                        job_url=job_url, stop_at_form=True,
+                    )
+
+                if ats_type == "workday" and auth_pause_reason is None:
+                    max_steps = 10
+                    for _ in range(max_steps):
+                        root = await self._resolve_target_root(page, ats_type)
+                        step_name = (
+                            await root.evaluate(_DETECT_WORKDAY_STEP_JS)
+                            if ats_type == "workday"
+                            else ""
+                        )
+
+                        step_filled, step_remaining = await self._fill_visible_fields(
+                            root, ats_type, resume_path, profile, tenant_host
+                        )
+                        filled_total += step_filled
+                        remaining_fields = step_remaining
+
+                        if ats_type != "workday":
+                            break
+
+                        # Stop on a step with unfilled required fields: clicking Next
+                        # would only bounce off Workday validation (and lose this
+                        # step's remaining_fields for the Tier 2 hand-off).
+                        if step_remaining:
+                            if "review" in step_name.lower():
+                                reached_review_step = True
+                            break
+
+                        if "review" in step_name.lower():
+                            reached_review_step = True
+
+                        next_btn = root.locator(
+                            '[data-automation-id="bottom-navigation-next-button"]:visible'
+                        ).first
+                        if await next_btn.count() == 0:
+                            break
+
+                        btn_label = (await next_btn.inner_text()).strip() or (
+                            await next_btn.get_attribute("aria-label") or ""
+                        ).strip()
+                        btn_type = await next_btn.get_attribute("type")
+                        if is_submit_control(
+                            label=btn_label,
+                            automation_id="bottom-navigation-next-button",
+                            step_name=step_name,
+                            control_type=btn_type,
+                        ):
+                            if "review" in step_name.lower():
+                                reached_review_step = True
+                            break
+
+                        await next_btn.click()
+                        # Workday swaps steps asynchronously: wait (max ~5s) for the
+                        # step title to change so the next pass never re-reads the
+                        # previous step's DOM.
+                        for _ in range(50):
+                            await page.wait_for_timeout(100)
+                            try:
+                                new_root = await self._resolve_target_root(page, ats_type)
+                                new_step = await new_root.evaluate(_DETECT_WORKDAY_STEP_JS)
+                            except PlaywrightError:
+                                continue
+                            if new_step != step_name:
+                                break
+
+                        auth_pause_reason = await detect_otp_or_captcha(page)
+                        if auth_pause_reason is not None:
+                            break
+                final_page_url = page.url
+            finally:
+                # Disconnect CDP client only; keeps managed Chromium subprocess alive
+                await browser.close()
+
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        return Tier1Result(
+            filled_count=filled_total,
+            remaining_fields=remaining_fields,
+            reached_review_step=reached_review_step,
+            auth_pause_reason=auth_pause_reason,
+            elapsed_ms=elapsed_ms,
+            page_url=final_page_url,
+        )
+
+
+async def capture_user_interventions(
+    cdp_url: str,
+    job_url_prefix: str,
+    memory_store: MemoryStore,
+    ats_scope: str,
+) -> list[LearnedAnswer]:
+    """Read manually entered/changed visible form answers via CDP; return [] if tab closed."""
+    captured: list[LearnedAnswer] = []
+    try:
+        async with async_playwright() as p:
+            try:
+                browser = await p.chromium.connect_over_cdp(cdp_url)
+            except (PlaywrightError, OSError, TimeoutError):
+                return []
+
+            try:
+                target_page: Page | None = None
+                for ctx in browser.contexts:
+                    for pg in ctx.pages:
+                        if not pg.is_closed() and pg.url.startswith(job_url_prefix):
+                            target_page = pg
+                            break
+                    if target_page is not None:
+                        break
+
+                if target_page is None:
+                    return []
+
+                roots: list[Page | Frame] = [target_page]
+                for frame in target_page.frames:
+                    if frame != target_page.main_frame:
+                        roots.append(frame)
+
+                for root in roots:
+                    try:
+                        fields: list[dict[str, Any]] = await root.evaluate(
+                            _INSPECT_CONTROLS_JS
+                        )
+                    except PlaywrightError:
+                        continue
+
+                    for field in fields:
+                        field_type = field.get("field_type", "")
+                        if field_type in ("password", "hidden", "file"):
+                            continue
+
+                        label = (field.get("label") or "").strip()
+                        if not label:
+                            continue
+
+                        if field.get("tag") == "select":
+                            raw_val = (field.get("value") or "").strip()
+                            if not raw_val:
+                                continue
+                            answer = (field.get("selected_text") or raw_val).strip()
+                        elif field_type in ("checkbox", "radio"):
+                            if not field.get("checked"):
+                                continue
+                            answer = (
+                                (field.get("value") or "Yes").strip()
+                                if field_type == "radio"
+                                else "Yes"
+                            )
+                        else:
+                            answer = (field.get("value") or "").strip()
+
+                        if not answer:
+                            continue
+
+                        existing = memory_store.lookup_best(label, ats_scope=ats_scope)
+                        if existing == answer:
+                            continue
+
+                        entry = memory_store.record_answer(
+                            question_text=label,
+                            field_type=field_type,
+                            answer=answer,
+                            ats_scope=ats_scope,
+                        )
+                        captured.append(entry)
+            except (PlaywrightError, OSError, TimeoutError):
+                return []
+            finally:
+                try:
+                    await browser.close()
+                except (PlaywrightError, OSError, TimeoutError):
+                    pass
+    except (PlaywrightError, OSError, TimeoutError):
+        return []
+
+    return captured

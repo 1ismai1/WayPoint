@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html><body>
+  <h1>Enter the verification code</h1>
+  <p>Enter the 6-digit code we sent to your email.</p>
+  <div>
+    <input maxlength="1" class="d"><input maxlength="1" class="d"><input maxlength="1" class="d">
+    <input maxlength="1" class="d"><input maxlength="1" class="d"><input maxlength="1" class="d">
+  </div>
+  <button type="button" onclick="check()">Verify</button>
+  <script>
+    function check() {
+      const code = Array.from(document.querySelectorAll('.d')).map((d) => d.value).join('');
+      if (code === '482913') {
+        localStorage.setItem('acct_verified', '1');
+        window.location.href = 'acct_signin.html';
+      }
+    }
+  </script>
+</body></html>
