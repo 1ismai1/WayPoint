@@ -6,7 +6,7 @@ import logging
 import re
 from typing import Any
 
-from app.services.profile_store import CandidateProfile
+from app.services.profile_store import CandidateProfile, phone_digits
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,12 @@ def _education_value(field: dict[str, Any], meta: str, profile: CandidateProfile
             return f"{int(grad.group(2)):02d}"
         return grad.group(1)
     if re.search(r"first year attended|\bfrom\b|\bstart\b", meta):
-        return None
+        # Start year: set education_start (YYYY or YYYY-MM) in the profile,
+        # else a 4-year degree before graduation is assumed.
+        start = re.match(r"(\d{4})", str(getattr(profile, "education_start", "") or ""))
+        if start:
+            return start.group(1)
+        return str(int(grad.group(1)) - 4) if grad else None
     if re.search(r"field of study|major|discipline|area of study", meta):
         return profile.major or None
     if re.search(r"\bdegree\b", meta):
@@ -189,7 +194,7 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
     if re.search(r"(phone )?device type|phone type|type of phone", meta):
         return "Mobile"
     if any(tok in meta for tok in ("phone", "telephone", "mobile")):
-        return profile.phone or None
+        return phone_digits(profile.phone) or None
     if "linkedin" in meta:
         return profile.linkedin_url or None
     if "github" in meta:

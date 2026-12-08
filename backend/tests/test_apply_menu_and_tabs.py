@@ -367,7 +367,10 @@ async def test_workday_my_experience_adds_and_fills_rows(
             assert await val("#workExperience-1--startDate-dateSectionYear-input") == "2025"
             assert await val("#education-1--schoolName") == "Example University"
             assert (await txt("#education-1--degree")).strip() == "Bachelor's Degree"
-            assert await val("#education-1--fieldOfStudy") == "Computer Engineering"
+            # Searched for, not settled for "Applied Electronics" from the first page.
+            chips = await page.locator('[data-automation-id="selectedItem"] span:first-child').all_inner_texts()
+            assert chips == ["Computer Engineering"]
+            assert await val("#education-1--firstYearAttended-dateSectionYear-input") == "2025"
             assert await val("#education-1--lastYearAttended-dateSectionYear-input") == "2029"
             assert (await txt("#language-1--language")).strip() == "English"
             assert await page.locator("#language-1--native").is_checked()

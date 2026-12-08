@@ -41,7 +41,12 @@
       education: `<h4>Education 1</h4>
         <label for="education-1--schoolName">School or University*</label><input type="text" id="education-1--schoolName" aria-required="true">
         <label for="education-1--degree">Degree*</label><button type="button" aria-haspopup="listbox" id="education-1--degree" aria-label="Degree Select One Required">Select One</button>
-        <label for="education-1--fieldOfStudy">Field of Study</label><input type="text" id="education-1--fieldOfStudy">
+        <label for="education-1--fieldOfStudy">Field of Study</label>
+        <div data-automation-id="multiSelectContainer"><div class="chips"></div>
+          <input type="text" data-automation-id="searchBox" id="education-1--fieldOfStudy" placeholder="Search" autocomplete="off"></div>
+        <fieldset><legend>From*</legend>
+          <label for="education-1--firstYearAttended-dateSectionYear-input">Year</label><input type="text" id="education-1--firstYearAttended-dateSectionYear-input" aria-required="true">
+        </fieldset>
         <fieldset><legend>To (Actual or Expected)</legend>
           <label for="education-1--lastYearAttended-dateSectionYear-input">Year</label><input type="text" id="education-1--lastYearAttended-dateSectionYear-input">
         </fieldset>`,
@@ -70,7 +75,32 @@
       box.style.left = r.left + 'px'; box.style.top = (r.bottom + window.scrollY) + 'px';
       document.body.appendChild(box);
     }
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLists(); });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeLists();
+      // Like NVIDIA's Workday: Enter in a search prompt adds the first result by itself.
+      if (e.key === 'Enter' && e.target.dataset.automationId === 'searchBox') {
+        e.preventDefault(); addChip(e.target, FIELDS[0]);
+      }
+    });
+    const FIELDS = ['Applied Electronics', 'Architecture'];
+    function addChip(input, v) {
+      const chip = document.createElement('div'); chip.setAttribute('data-automation-id', 'selectedItem');
+      chip.innerHTML = '<span>' + v + '</span><span role="button" data-automation-id="DELETE_charm">x</span>';
+      chip.querySelector('[data-automation-id="DELETE_charm"]').onclick = () => chip.remove();
+      input.parentElement.querySelector('.chips').appendChild(chip); input.value = ''; closeLists();
+    }
+    // First page only shows a few; the rest come up when you search.
+    const ALL_FIELDS = ['Applied Electronics', 'Architecture', 'Computer Engineering', 'Computer Science'];
+    document.addEventListener('click', (e) => {
+      const sb = e.target.closest('[data-automation-id="searchBox"]');
+      if (sb) openList(sb, FIELDS, (v) => addChip(sb, v));
+    });
+    document.addEventListener('input', (e) => {
+      const sb = e.target.closest('[data-automation-id="searchBox"]');
+      if (!sb) return;
+      const q = sb.value.toLowerCase();
+      openList(sb, ALL_FIELDS.filter((f) => f.toLowerCase().includes(q)), (v) => addChip(sb, v));
+    });
     document.addEventListener('click', (e) => {
       const add = e.target.closest('[data-tpl]');
       if (add) {

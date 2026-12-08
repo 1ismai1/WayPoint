@@ -195,7 +195,7 @@ async def test_tier1_greenhouse_fills_fields_and_uploads_pdf_under_3s(
                     await page.locator("#email").input_value()
                     == "candidate@example.com"
                 )
-                assert await page.locator("#phone").input_value() == "+1-555-010-9999"
+                assert await page.locator("#phone").input_value() == "5550109999"
                 assert (
                     await page.locator("#github_url").input_value()
                     == "https://github.com/alex-example"

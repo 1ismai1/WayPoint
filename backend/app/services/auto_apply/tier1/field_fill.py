@@ -171,6 +171,7 @@ class FieldFillMixin:
             kind = await locator.evaluate(
                 "(el) => el.tagName === 'BUTTON' ? 'button' : (el.getAttribute('data-automation-id') === 'searchBox' ? 'prompt' : 'input')"
             )
+            chips_before = await _prompt_chips(locator) if kind == "prompt" else []
             await locator.click(timeout=3000)
             await page.wait_for_timeout(300)
             options, texts = await self._visible_options(root, locator, wait_ms=2500)
@@ -186,6 +187,11 @@ class FieldFillMixin:
                 options, texts = await self._visible_options(root, locator, wait_ms=3000)
                 hit = match_option(texts, value)
                 if hit is None and kind == "prompt":
+                    # Search-as-you-type lists can be slow: look again before Enter.
+                    await page.wait_for_timeout(900)
+                    options, texts = await self._visible_options(root, locator, wait_ms=1500)
+                    hit = match_option(texts, value)
+                if hit is None and kind == "prompt":
                     await locator.press("Enter")  # Workday prompts search on Enter
                     await page.wait_for_timeout(600)
                     options, texts = await self._visible_options(root, locator, wait_ms=3000)
@@ -194,6 +200,10 @@ class FieldFillMixin:
                 if kind != "button":
                     await locator.fill("")
                 await locator.press("Escape")
+                if kind == "prompt":
+                    # Enter can pick the first search result by itself
+                    # (NVIDIA: "Applied Electronics"): take back what we added.
+                    await _remove_new_chips(locator, chips_before)
                 return False
             want = _norm(value)
             shown = ""
@@ -209,6 +219,8 @@ class FieldFillMixin:
                     break
                 hit = nxt  # a category opened its own list
             logger.info("Dropdown %r: picked %r but it shows %r", value, hit, shown)
+            if kind == "prompt":
+                await _remove_new_chips(locator, chips_before)
             return False
         except PlaywrightError as exc:
             logger.debug("Dropdown pick %r failed: %r", value, exc)
@@ -329,10 +341,23 @@ class FieldFillMixin:
                         x for x in (field.get("section", ""), field.get("label", "")) if x
                     )
                     options = await self._dropdown_options(root, locator)
-                    pick = answer_choice(question, options, profile) if options else None
-                    if pick is None and hint:
-                        pick = (match_option(options, str(hint)) if options else None) or str(hint)
-                    if pick and await self._choose_dropdown(root, locator, pick):
+                    direct = match_option(options, str(hint)) if (hint and options) else None
+                    chosen = answer_choice(question, options, profile) if options else None
+                    if direct:
+                        tries = [direct]
+                    else:
+                        # A search box only shows part of its list: search for the
+                        # profile's own value before settling for a near option
+                        # (NVIDIA Field of Study took "Applied Electronics").
+                        searchable = await _is_text_input(locator)
+                        typed = str(hint) if hint else None
+                        tries = [typed, chosen] if searchable else [chosen, typed]
+                    done = False
+                    for pick in dict.fromkeys(t for t in tries if t):
+                        if await self._choose_dropdown(root, locator, pick):
+                            done = True
+                            break
+                    if done:
                         filled_count += 1
                         continue
                     if field.get("required") or hint:
@@ -461,3 +486,49 @@ class FieldFillMixin:
 
         remaining.extend(g for k, g in radio_groups.items() if k not in answered_groups)
         return filled_count, remaining
+
+
+_CHIPS_JS = """
+(el) => {
+  const box = el.closest('[data-automation-id="multiSelectContainer"]') || el.parentElement;
+  return Array.from((box && box.querySelectorAll('[data-automation-id="selectedItem"]')) || [])
+    .map(c => (c.innerText || c.textContent || '').replace(/\\s+/g, ' ').trim());
+}
+"""
+
+_REMOVE_CHIPS_JS = """
+(el, keep) => {
+  const box = el.closest('[data-automation-id="multiSelectContainer"]') || el.parentElement;
+  let removed = 0;
+  for (const c of Array.from((box && box.querySelectorAll('[data-automation-id="selectedItem"]')) || [])) {
+    const t = (c.innerText || c.textContent || '').replace(/\\s+/g, ' ').trim();
+    if (keep.includes(t)) continue;
+    const del = c.querySelector('[data-automation-id="DELETE_charm"], [aria-label*="delete" i], [aria-label*="remove" i], button, [role="button"]');
+    if (del) { del.click(); removed++; }
+  }
+  return removed;
+}
+"""
+
+
+async def _prompt_chips(locator: Any) -> list[str]:
+    try:
+        return list(await locator.evaluate(_CHIPS_JS) or [])
+    except PlaywrightError:
+        return []
+
+
+async def _remove_new_chips(locator: Any, keep: list[str]) -> None:
+    try:
+        removed = await locator.evaluate(_REMOVE_CHIPS_JS, keep)
+        if removed:
+            logger.info("Removed %s wrong pick(s) from a search prompt", removed)
+    except PlaywrightError:
+        pass
+
+
+async def _is_text_input(locator: Any) -> bool:
+    try:
+        return bool(await locator.evaluate("(el) => el.tagName === 'INPUT'"))
+    except PlaywrightError:
+        return False

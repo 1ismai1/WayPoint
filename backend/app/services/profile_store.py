@@ -127,6 +127,7 @@ class CandidateProfile(BaseModel):
     current_job_start: str = ""  # YYYY-MM
     currently_employed: bool = False
     current_job_description: str = ""
+    education_start: str = ""  # YYYY or YYYY-MM; empty = graduation year minus 4
     languages: str = "English"  # comma-separated, first = main language
     core_stack: list[str] = Field(
         default_factory=lambda: [
@@ -283,9 +284,20 @@ class ProfileStore:
     def to_llm_context(self) -> dict[str, Any]:
         """Return sanitized candidate profile context safe for local LLM prompts."""
         raw = self.load().model_dump(mode="json")
+        if raw.get("phone"):
+            raw["phone"] = phone_digits(str(raw["phone"]))  # forms want 4165550123
         return _strip_secret_keys(raw)
 
     def to_cloud_llm_context(self) -> dict[str, Any]:
         """Return PII/EEO-redacted profile context for optional cloud LLM tiers."""
         ctx = self.to_llm_context()
         return {k: v for k, v in ctx.items() if k not in _CLOUD_PII_REDACT_KEYS}
+
+
+def phone_digits(phone: str) -> str:
+    """Phone as plain digits, no country code for North America:
+    "+1-416-555-0123" -> "4165550123". Other numbers keep all their digits."""
+    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+    if len(digits) == 11 and digits.startswith("1"):
+        digits = digits[1:]
+    return digits

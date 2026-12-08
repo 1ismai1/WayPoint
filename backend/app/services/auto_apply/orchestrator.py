@@ -598,7 +598,11 @@ class AutoApplyOrchestrator:
             self._active_job_ids.discard(job_id)
 
     async def _execute_filling_pipeline(
-        self, job_id: int, db_session_factory: sessionmaker, resume: bool = False
+        self,
+        job_id: int,
+        db_session_factory: sessionmaker,
+        resume: bool = False,
+        _workday_depth: int = 0,
     ) -> JobStatus:
         with db_session_factory() as session:
             job = session.get(Job, job_id)
@@ -815,6 +819,7 @@ class AutoApplyOrchestrator:
                     tier1_result.filled_count == 0
                     and not tier1_result.remaining_fields
                     and not tier1_result.reached_review_step
+                    and _workday_depth == 0
                 ):
                     # Nothing to fill: a job description page, an "Apply" button that
                     # still has to be clicked, or a sign-in wall Tier 1 didn't spot.
@@ -1063,6 +1068,27 @@ class AutoApplyOrchestrator:
                 except Exception as exc:  # noqa: BLE001 - check only
                     logger.warning("Empty-field check failed for job %s: %r", job_id, exc)
                     still_empty = []
+                if (
+                    not still_empty
+                    and not tier1_result.reached_review_step
+                    and not tier2_result.guardrail_triggered
+                    and _workday_depth < _MAX_WORKDAY_CONTINUES
+                    and not any("stayed on" in n for n in (getattr(tier1_result, "notes", None) or []))
+                    and (ats_type == "workday" or _is_workday_page(tier1_result.page_url))
+                ):
+                    # Workday is a wizard: this step is done, so Save and Continue
+                    # to the next one. Only the Review step is "your turn".
+                    await self._emit_event(
+                        job_id=job_id,
+                        stage="workday_next_step",
+                        status=JobStatus.FILLING.value,
+                        message="Step filled; saving and continuing to the next Workday step",
+                        secrets=secrets,
+                    )
+                    return await self._execute_filling_pipeline(
+                        job_id, db_session_factory, resume=True,
+                        _workday_depth=_workday_depth + 1,
+                    )
                 self._transition_job(
                     db_session_factory, job_id, JobStatus.AWAITING_SUBMIT
                 )
@@ -1133,3 +1159,11 @@ class AutoApplyOrchestrator:
             job.drafted_answers_json = json.dumps(answers)
             session.commit()
         return applied
+
+
+_MAX_WORKDAY_CONTINUES = 8
+
+
+def _is_workday_page(url: str | None) -> bool:
+    host = (urlparse(url or "").hostname or "").lower()
+    return host.endswith(("myworkdayjobs.com", "myworkdaysite.com"))
