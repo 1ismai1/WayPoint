@@ -84,9 +84,9 @@ A: Core Firmware & Embedded Systems Fit (bare-metal C/C++, STM32, RTOS, drivers)
 B: Hardware / PCB / Bring-Up & Silicon Validation Alignment (Altium, KiCad, FPGA/Verilog, lab equipment).
    B is about designing, bringing up or testing electronics. Reading schematics, electrical
    basics or using a multimeter on their own are B 2 at most. If A is 0-2, B is at most 3.
-C: Co-op / Intern Level & Term Eligibility (4-month or 8-month co-ops and 3-month / 10-12-week
-   summer internships are all fine (C 4-5, never deduct for a 3-month term); 12/16-month is
-   disqualified; other lengths such as 6 months are a term mismatch: C = 1-2)
+C: Co-op / Intern Level & Term Eligibility (4-, 6- or 8-month co-ops and 3-month / 10-12-week
+   summer internships are all fine (C 4-5, never deduct for a 3- or 6-month term); 12/16-month
+   is disqualified; other lengths such as 5 or 10 months are a term mismatch: C = 1-2)
 D: Work Authorization & J-1 / Canadian Eligibility (flag security clearance or US-citizenship-only locks)
 E: Domain & Non-Defense Compliance (reject defense contractors)
 F: Flagship Proof-Point Overlap (OTA bootloader, DMA/FatFS telemetry logger, custom PCB)
@@ -293,7 +293,7 @@ _TERM_VALUE_RE = re.compile(
     r"^\s*(\d{1,2})(?:\.0+)?(?:\s*[-–—]?\s*(?:months?|mos?))?\s*$",
     re.IGNORECASE,
 )
-# A known term the candidate doesn't take (e.g. 6 months; 3, 4 and 8 are fine) is
+# A known term the candidate doesn't take (e.g. 10 months; 3, 4, 6 and 8 are fine) is
 # never auto-queued: capped under the bar, so it's rejected as low fit.
 TERM_MISMATCH_MAX_SCORE = 69
 
@@ -479,7 +479,7 @@ class Gatekeeper:
                 term_unknown=False,
                 fit_score=0,
                 career_ops_tier=5,
-                reject_reason=f"Excluded {months}-month co-op term (4-month or 8-month only).",
+                reject_reason=f"Excluded {months}-month co-op term (3, 4, 6 or 8 months only).",
             )
 
         jd_cleaned = _BOILERPLATE_12_16_RE.sub(" ", jd_text)
@@ -493,7 +493,7 @@ class Gatekeeper:
                 term_unknown=False,
                 fit_score=0,
                 career_ops_tier=5,
-                reject_reason=f"Excluded {months}-month co-op term (4-month or 8-month only).",
+                reject_reason=f"Excluded {months}-month co-op term (3, 4, 6 or 8 months only).",
             )
 
         return None
@@ -613,7 +613,7 @@ class Gatekeeper:
             decision = "REJECTED"
             reject_reason = (
                 reject_reason_str
-                or f"Excluded {term_months}-month co-op term (4-month or 8-month only)."
+                or f"Excluded {term_months}-month co-op term (3, 4, 6 or 8 months only)."
             )
         elif fit_score < LOW_FIT_REJECT_BELOW:
             decision = "REJECTED"

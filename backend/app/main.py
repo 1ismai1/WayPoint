@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import logging
 from pathlib import Path
 from collections.abc import AsyncIterator
@@ -106,6 +107,21 @@ def _recover_interrupted_fills(session: Session, state: DaemonState) -> None:
     session.commit()
 
 
+def _capped_by_old_term_rule(job: Job) -> bool:
+    """Scored 69 only because 6-month terms used to be capped (they're wanted now)."""
+    from app.services.gatekeeper import TERM_MISMATCH_MAX_SCORE
+    from app.services.term_detector import is_wanted_term
+
+    if job.fit_score != TERM_MISMATCH_MAX_SCORE:
+        return False
+    try:
+        term = str(json.loads(job.fit_analysis_json or "{}").get("term_months") or "")
+    except (json.JSONDecodeError, AttributeError):
+        return False
+    months = [int(n) for n in re.findall(r"\d+", term)]
+    return bool(months) and is_wanted_term(months)
+
+
 def _reject_stale_scored_jobs(session: Session) -> None:
     """Re-check jobs scored by older rules against the current filters.
 
@@ -122,6 +138,8 @@ def _reject_stale_scored_jobs(session: Session) -> None:
     for job in stale:
         if job.user_fit_score is not None and job.user_fit_score >= LOW_FIT_REJECT_BELOW:
             continue  # your own grade beats the AI's
+        if _capped_by_old_term_rule(job):
+            continue  # 69 came from the old 6-month cap: leave it for a re-grade
         if not is_student_role(job.title or "", job.description or ""):
             reason = "Not an intern/co-op/student role."
         elif job.fit_score < LOW_FIT_REJECT_BELOW:
@@ -197,7 +215,7 @@ def _recheck_stated_terms(session: Session) -> None:
 
     The grader used to round any term to 4/8/12/16 (a "3 Month Internship" showed as
     a 4-month co-op). Fix the shown term and cap the fit score of jobs whose term the
-    candidate doesn't take, e.g. 6 months (status is left alone). No AI; safe to run every start.
+    candidate doesn't take, e.g. 10 months (status is left alone). No AI; safe to run every start.
     """
     from app.services.gatekeeper import TERM_MISMATCH_MAX_SCORE, _compute_tier
     from app.services.term_detector import detect_term_months, is_wanted_term, term_label

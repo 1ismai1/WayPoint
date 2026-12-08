@@ -174,7 +174,7 @@ export function ScoutRulesView({
           <div className="space-y-1.5 text-sm">
             <div className="text-[var(--wp-ink)] font-medium">Always rejected</div>
             <ul className="space-y-1 text-[var(--wp-smoke)] list-disc pl-5">
-              <li>Terms other than 4 or 8 months (12 and 16-month roles are skipped)</li>
+              <li>12 and 16-month terms (3, 4, 6 and 8 months are fine)</li>
               <li>Defense and military contractors, before any scoring</li>
             </ul>
           </div>

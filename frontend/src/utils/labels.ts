@@ -40,11 +40,11 @@ export function statusName(status: JobStatus | string): string {
   return STATUS_NAMES[status as JobStatus] || String(status).toLowerCase().replace(/_/g, " ");
 }
 
-/** "6-month term (not 3/4/8)" / "8-month term" / null when the term is unknown. */
+/** "10-month term (not 3/4/6/8)" / "8-month term" / null when the term is unknown. */
 export function termText(term: string | number | null | undefined): string | null {
   const value = term === null || term === undefined ? "" : String(term).trim();
   if (!value || value === "unknown") return null;
   const months = (value.match(/\d+/g) || []).map(Number);
-  const wanted = months.some((m) => m === 3 || m === 4 || m === 8);
-  return `${value}-month term${months.length && !wanted ? " (not 3/4/8)" : ""}`;
+  const wanted = months.some((m) => m === 3 || m === 4 || m === 6 || m === 8);
+  return `${value}-month term${months.length && !wanted ? " (not 3/4/6/8)" : ""}`;
 }

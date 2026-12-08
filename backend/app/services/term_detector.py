@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-WANTED_TERMS = (3, 4, 8)
+WANTED_TERMS = (3, 4, 6, 8)
 
 _NUM_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
@@ -98,5 +98,5 @@ def term_label(months: list[int]) -> str | None:
 
 
 def is_wanted_term(months: list[int]) -> bool:
-    """The candidate takes 4- or 8-month co-op terms and 3-month (12-week) internships."""
+    """The candidate takes 4-, 6- or 8-month co-op terms and 3-month (12-week) internships."""
     return any(m in WANTED_TERMS for m in months)

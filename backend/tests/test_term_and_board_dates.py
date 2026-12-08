@@ -69,10 +69,17 @@ async def test_three_month_internship_shown_as_3_and_graded_normally():
 
 @pytest.mark.asyncio
 async def test_model_term_outside_old_values_is_kept():
-    gk = _gatekeeper({"term_months": 6, "fit_score": 80, "career_ops_tier": 1})
+    gk = _gatekeeper({"term_months": 10, "fit_score": 80, "career_ops_tier": 1})
     res = await gk.evaluate("Firmware Intern", "Acme", "Work on STM32 firmware.")
-    assert res.term_months == "6"
+    assert res.term_months == "10"
     assert res.fit_score == TERM_MISMATCH_MAX_SCORE
+
+
+@pytest.mark.asyncio
+async def test_six_month_coop_goes_through():
+    gk = _gatekeeper({"term_months": 6, "fit_score": 85, "career_ops_tier": 1})
+    res = await gk.evaluate("Firmware Co-op", "Acme", "A 6-month co-op on STM32 firmware.")
+    assert res.term_months == "6" and res.fit_score == 85 and res.decision == "READY_FOR_REVIEW"
 
 
 @pytest.mark.asyncio
@@ -172,18 +179,35 @@ def test_startup_recheck_fixes_shown_term_without_capping_3_months(tmp_path):
         assert job.status == JobStatus.READY_FOR_REVIEW.value  # status left alone
 
 
-def test_startup_recheck_caps_6_month_term(tmp_path):
+def test_startup_recheck_caps_10_month_term(tmp_path):
     from app.main import _recheck_stated_terms
 
     sf = init_db(tmp_path / "t.db")
     with sf() as session:
         session.add(Job(
             url="https://careers.example.com/job/1", title="Co-op", company="Acme",
-            description="6 month intern/co-op (01/05/2027 to 06/30/2027)", status=JobStatus.SCOUTED.value,
+            description="10 month intern/co-op (01/05/2027 to 10/30/2027)", status=JobStatus.SCOUTED.value,
             fit_score=80, career_ops_tier=1, fit_analysis_json=json.dumps({"term_months": "unknown"}),
         ))
         session.commit()
         _recheck_stated_terms(session)
         job = session.query(Job).one()
-        assert json.loads(job.fit_analysis_json)["term_months"] == "6"
+        assert json.loads(job.fit_analysis_json)["term_months"] == "10"
         assert job.fit_score == TERM_MISMATCH_MAX_SCORE
+
+
+def test_startup_keeps_job_capped_by_old_6_month_rule(tmp_path):
+    from app.main import _reject_stale_scored_jobs
+
+    sf = init_db(tmp_path / "t.db")
+    with sf() as session:
+        for n, term in ((1, "6"), (2, "10")):
+            session.add(Job(
+                url=f"https://careers.example.com/job/{n}", title="Firmware Co-op", company="Acme",
+                description="co-op", status=JobStatus.SCOUTED.value, fit_score=TERM_MISMATCH_MAX_SCORE,
+                fit_analysis_json=json.dumps({"term_months": term}),
+            ))
+        session.commit()
+        _reject_stale_scored_jobs(session)
+        statuses = {j.url[-1]: j.status for j in session.query(Job).all()}
+        assert statuses == {"1": JobStatus.SCOUTED.value, "2": JobStatus.REJECTED.value}
