@@ -29,6 +29,10 @@ backend/*.db*
 *.sqlite*
 *.log
 
+# Page dumps from scripts/dump_open_tabs.py (contain form data)
+debug_dumps/
+backend/failure_reports/
+
 # Downloaded job-database files (AIHawk feed state)
 backend/.cache/
 
@@ -44,3 +48,7 @@ career-ops/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Fine-tune training logs (your answers and grades; local only)
+backend/training_data/
+training_data/

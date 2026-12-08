@@ -177,6 +177,14 @@ async def test_tier1_greenhouse_fills_fields_and_uploads_pdf_under_3s(
             for f in result.remaining_fields
         )
 
+        # Every Tier 1 fill lands in the local training log, tagged tier 1.
+        from app.services import training_data
+
+        logged = [r for r in training_data.read_jsonl("fields.jsonl") if r["kind"] == "fill"]
+        assert len(logged) >= 5
+        assert {r["tier"] for r in logged} == {1}
+        assert any(r["answer"] == "Alex" and r["source"] == "profile" for r in logged)
+
         # CDP endpoint must remain alive after Tier1 disconnects its Playwright handle
         assert await _cdp_is_up(port)
 
@@ -195,7 +203,7 @@ async def test_tier1_greenhouse_fills_fields_and_uploads_pdf_under_3s(
                     await page.locator("#email").input_value()
                     == "candidate@example.com"
                 )
-                assert await page.locator("#phone").input_value() == "+1-555-010-9999"
+                assert await page.locator("#phone").input_value() == "5550109999"
                 assert (
                     await page.locator("#github_url").input_value()
                     == "https://github.com/alex-example"

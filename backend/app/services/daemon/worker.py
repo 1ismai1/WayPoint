@@ -12,13 +12,15 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.services import training_data
 from app.services.auto_apply.choice_answers import home_area, location_rank
 from app.db.models import VALID_TRANSITIONS, DaemonState, Job, JobStatus
 from app.services.auto_apply import AutoApplyOrchestrator
-from app.services.gatekeeper import Gatekeeper, GatekeeperResult
-from app.services.jd_fetcher import fetch_job_description
+from app.services.gatekeeper import LOW_FIT_REJECT_BELOW, Gatekeeper, GatekeeperResult
+from app.services.j1_hosts import j1_block_reason
+from app.services.jd_fetcher import fetch_job_description, is_job_board_url
+from app.services.posting_date_finder import board_dated, find_posted_date
 from app.services.posting_status import closed_reason
-from app.services.posting_date_finder import find_posted_date
 
 if TYPE_CHECKING:
     from app.services.daemon.scout import ScoutService
@@ -195,6 +197,15 @@ class AutopilotWorker:
                 (j.id, j.title, j.company, j.description or "") for j in pending_jobs
             ]
             urls_by_id = {j.id: j.url for j in pending_jobs}
+            locations_by_id = {j.id: j.location for j in pending_jobs}
+            # Jobs you promoted by hand or graded 70+ yourself are never auto-rejected
+            # for the J-1 rule.
+            your_pick = {
+                j.id
+                for j in pending_jobs
+                if j.status == JobStatus.READY_FOR_REVIEW.value
+                or (j.user_fit_score or 0) >= LOW_FIT_REJECT_BELOW
+            }
             # Closed postings are rejected without spending a grade (Gemini quota / GPU).
             closable_ids = {
                 j.id
@@ -246,8 +257,14 @@ class AutopilotWorker:
                             if job is not None and not (job.description or "").strip():
                                 job.description = fetched
                                 session.commit()
-                await self._fill_posted_date(job_id, jd_client)
-                scored = await self._score_one(job_id, title, company, description, counters)
+                blocked = None if job_id in your_pick else j1_block_reason(
+                    company, locations_by_id.get(job_id), urls_by_id.get(job_id), description
+                )
+                if blocked:
+                    scored = self._reject_up_front(job_id, blocked, counters)
+                else:
+                    await self._fill_posted_date(job_id, jd_client)
+                    scored = await self._score_one(job_id, title, company, description, counters)
                 if self.telemetry is not None:
                     self.telemetry.record_grade_tick(
                         n,
@@ -286,32 +303,50 @@ class AutopilotWorker:
         return True
 
     async def _fill_posted_date(self, job_id: int, client: httpx.AsyncClient) -> str | None:
-        """Look up when the job was posted if the scan source gave no date."""
+        """Look up when the job was posted.
+
+        Jobs with no date: try the employer posting, then the listing. Jobs dated by a
+        job board (LinkedIn/Indeed show the latest *repost* date): check the employer
+        posting and keep the earlier date, since that is when the job really went up.
+        """
         with self.db_session_factory() as session:
             job = session.get(Job, job_id)
-            if job is None or job.posted_at:
+            if job is None:
                 return None
-            urls = [job.url, job.listing_url]
+            current = job.posted_at
+            if not current:
+                urls = [job.url, job.listing_url]
+            elif board_dated(job.source, job.url, job.listing_url) and not is_job_board_url(job.url or ""):
+                urls = [job.url]
+            else:
+                return None
         try:
             found = await find_posted_date(urls, client)
         except Exception as exc:  # noqa: BLE001 - a date is a nice-to-have
             logger.info("Posted-date lookup failed for job %s: %s", job_id, exc)
             return None
-        if found:
-            with self.db_session_factory() as session:
-                job = session.get(Job, job_id)
-                if job is not None and not job.posted_at:
-                    job.posted_at = found
-                    session.commit()
+        if not found or (current and found >= current):
+            return None
+        with self.db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is not None and (not job.posted_at or found < job.posted_at):
+                job.posted_at = found
+                session.commit()
         return found
 
     async def backfill_posted_dates(self, limit: int | None = None) -> dict[str, int]:
-        """Find posting dates for open jobs that have none (no AI, network only)."""
+        """Find posting dates for open jobs that have none, and replace job-board
+        (repost) dates with the employer posting's date (no AI, network only)."""
         with self.db_session_factory() as session:
             query = (
                 select(Job.id)
-                .where(Job.posted_at.is_(None), Job.status != JobStatus.REJECTED.value)
-                .order_by(Job.id.desc())
+                .where(
+                    Job.status != JobStatus.REJECTED.value,
+                    Job.posted_at.is_(None)
+                    | Job.source.like("jobspy%")
+                    | Job.listing_url.is_not(None),
+                )
+                .order_by(Job.posted_at.is_not(None), Job.id.desc())
             )
             ids = list(session.scalars(query).all())
         if limit is not None:
@@ -351,6 +386,9 @@ class AutopilotWorker:
         result = await self._evaluate_with_lock(
             job_title=title, company=company, jd_text=description
         )
+        training_data.log_grade(
+            job_id, title, company, description, result, training_data.grader_name(self.gatekeeper)
+        )
         with self.db_session_factory() as session:
             job = session.get(Job, job_id)
             if job is None:
@@ -361,6 +399,24 @@ class AutopilotWorker:
             session.commit()
             logger.info("Re-graded job %s: %s/100 -> %s", job_id, job.fit_score, job.status)
             return {"job_id": job_id, "fit_score": job.fit_score, "status": job.status}
+
+    def _reject_up_front(
+        self, job_id: int, reason: str, counters: dict[str, int]
+    ) -> GatekeeperResult:
+        """Reject without asking the AI (e.g. US job at a non-J-1 host): saves grading quota."""
+        result = GatekeeperResult(
+            decision="REJECTED", fit_score=0, career_ops_tier=5, term_unknown=True,
+            reject_reason=reason,
+        )
+        with self.db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is not None and job.status in _SCORABLE_STATUSES and job.fit_score is None:
+                apply_gatekeeper_result(job, result)
+                session.commit()
+        logger.info("  job %s: rejected before grading (%s)", job_id, reason)
+        counters["evaluated"] += 1
+        counters["rejected"] += 1
+        return result
 
     async def _score_one(
         self, job_id: int, title: str, company: str, description: str, counters: dict[str, int]
@@ -379,6 +435,9 @@ class AutopilotWorker:
             counters["errors"] += 1
             return None
 
+        training_data.log_grade(
+            job_id, title, company, description, result, training_data.grader_name(self.gatekeeper)
+        )
         with self.db_session_factory() as session:
             job = session.get(Job, job_id)
             if job is None or job.status not in _SCORABLE_STATUSES or job.fit_score is not None:

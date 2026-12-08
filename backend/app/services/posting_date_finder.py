@@ -21,6 +21,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from app.services.jd_fetcher import is_job_board_url
+
 logger = logging.getLogger(__name__)
 
 _MAX_AGE_DAYS = 730
@@ -52,6 +54,43 @@ _RELATIVE_RE = re.compile(
     re.I,
 )
 _AGO_RE = re.compile(r"(\d+)(\+?)\s*(minute|hour|day|week|month)s?\s+ago", re.I)
+_MONTHS = {
+    m: i
+    for i, names in enumerate(
+        (("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"),
+         ("may",), ("jun", "june"), ("jul", "july"), ("aug", "august"),
+         ("sep", "sept", "september"), ("oct", "october"), ("nov", "november"),
+         ("dec", "december")),
+        start=1,
+    )
+    for m in names
+}
+_MON = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
+# "Nov 21, 2026" / "November 21 2026" / "Sat Nov 21 02:01:00 UTC 2026" (Java Date.toString,
+# SuccessFactors' datePosted meta) / "21 Nov 2026" / "21-Nov-2026"
+_MON_DAY_YEAR_RE = re.compile(
+    _MON + r"\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:\d{1,2}:\d{2}(?::\d{2})?\s+(?:[A-Z]{2,5}\s+)?)?(\d{4})\b", re.I
+)
+_DAY_MON_YEAR_RE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?[\s-]+" + _MON + r",?[\s-]+(\d{4})\b", re.I)
+# A labelled posting date in the page text: "Date: Nov 21, 2026", "Posted on 21 Nov 2026",
+# "Date Posted: 2026-11-21". Bare "Date:" counts (SuccessFactors/Radancy job headers);
+# "Start date" / "Closing date" / "Updated" never do.
+_LABELLED_DATE_RE = re.compile(
+    r"(?<![A-Za-z])(?<!start )(?<!end )(?<!closing )(?<!close )(?<!expiry )(?<!expiration )"
+    r"(?<!application )(?<!deadline )(?<!updated )(?<!effective )"
+    r"(?:date\s+posted|posting\s+date|posted\s+date|posted\s+on|date\s+published|published\s+on|posted|date)"
+    r"\s*:?\s*([^\n<]{6,40})",
+    re.I,
+)
+
+
+def board_dated(source: str | None, url: str | None, listing_url: str | None) -> bool:
+    """True when a job's date came from a job board, not from the employer's posting."""
+    return (
+        (source or "").lower().startswith("jobspy")
+        or is_job_board_url(listing_url or "")
+        or is_job_board_url(url or "")
+    )
 
 
 def _today() -> date:
@@ -83,8 +122,30 @@ def normalize_date(value: Any, today: date | None = None) -> str | None:
         m = _ISO_DATE_RE.search(text)
         if m:
             return _sane(date(int(m.group(1)), int(m.group(2)), int(m.group(3))), today)
+        written = _written_date(text)
+        if written is not None:
+            return _sane(written, today)
         return relative_to_date(text, today)
     except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _written_date(text: str) -> date | None:
+    """'Nov 21, 2026' / 'Sat Nov 21 02:01:00 UTC 2026' / '21 November 2026' → date."""
+    m = _MON_DAY_YEAR_RE.search(text)
+    if m:
+        mon, day, year = m.group(1), m.group(2), m.group(3)
+    else:
+        m = _DAY_MON_YEAR_RE.search(text)
+        if not m:
+            return None
+        day, mon, year = m.group(1), m.group(2), m.group(3)
+    month = _MONTHS.get(mon.lower().rstrip("."))
+    if month is None:
+        return None
+    try:
+        return date(int(year), month, int(day))
+    except ValueError:
         return None
 
 
@@ -151,9 +212,19 @@ def date_from_html(html_text: str, today: date | None = None) -> str | None:
         if found:
             return found
     text = re.sub(r"<[^>]+>", " ", page)
+    text = re.sub(r"&nbsp;|&#160;", " ", text)
+    text = re.sub(r"[ \t\r\f\v]+", " ", text)
     m = _RELATIVE_RE.search(text)
     if m:
-        return relative_to_date(m.group(1), today)
+        found = relative_to_date(m.group(1), today)
+        if found:
+            return found
+    for m in _LABELLED_DATE_RE.finditer(text):
+        value = m.group(1)
+        if _ISO_DATE_RE.match(value.strip()) or _written_date(value[:30]) is not None:
+            found = normalize_date(value[:30], today)
+            if found:
+                return found
     return None
 
 

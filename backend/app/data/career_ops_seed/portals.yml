@@ -18,6 +18,11 @@ title_filter:
     - "RTOS"
     - "Board Design"
     - "Bring-up"
+    - "Electrical"
+    - "Electronics"
+    - "Mechatronics"
+    - "Computer Engineering"
+    - "Controls"
   negative:
     - "Senior"
     - "Sr."
@@ -54,6 +59,26 @@ location_filter:
     - "Ontario"
     - "British Columbia"
     - "Canada"
+    - "Quebec"
+    - "Québec"
+    - "Montreal"
+    - "Montréal"
+    - "Alberta"
+    - "Calgary"
+    - "Edmonton"
+    - "Kitchener"
+    - "Cambridge, ON"
+    - "Guelph"
+    - "Surrey"
+    - "Manitoba"
+    - "Winnipeg"
+    - "Nova Scotia"
+    - "Halifax"
+    - "Saskatchewan"
+    - "New Brunswick"
+    - "Burlington"
+    - "London, ON"
+    - "Victoria, BC"
   allow:
     - "Waterloo"
     - "Hamilton"
@@ -91,6 +116,26 @@ location_filter:
     - "Dallas"
     - "New York"
     - "Remote"
+    - "Quebec"
+    - "Québec"
+    - "Montreal"
+    - "Montréal"
+    - "Alberta"
+    - "Calgary"
+    - "Edmonton"
+    - "Kitchener"
+    - "Cambridge, ON"
+    - "Guelph"
+    - "Surrey"
+    - "Manitoba"
+    - "Winnipeg"
+    - "Nova Scotia"
+    - "Halifax"
+    - "Saskatchewan"
+    - "New Brunswick"
+    - "Burlington"
+    - "London, ON"
+    - "Victoria, BC"
   block_hard:
     - "India"
     - "China"
@@ -335,4 +380,61 @@ tracked_companies:
   - name: Western Digital
     careers_url: https://careers.smartrecruiters.com/westerndigital
     keywords: ["Firmware", "Embedded", "Hardware", "Silicon", "Validation", "FPGA", "ASIC", "PCB", "Electrical", "Intern", "Co-op"]
+    enabled: true
+
+  # --- Added 2026-12-08: more Canadian employers (Canada-first).
+
+  - name: Tenstorrent University Jobs
+    careers_url: https://job-boards.greenhouse.io/tenstorrentuniversity
+    keywords: ["Firmware", "Embedded", "Hardware", "Silicon", "Validation", "FPGA", "PCB", "Electrical", "Electronics", "Intern", "Co-op"]
+    enabled: true
+
+  - name: Moment Energy
+    careers_url: https://job-boards.greenhouse.io/momentenergy
+    keywords: ["Firmware", "Embedded", "Hardware", "Silicon", "Validation", "FPGA", "PCB", "Electrical", "Electronics", "Intern", "Co-op"]
+    enabled: true
+
+  - name: Telesat
+    careers_url: https://jobs.lever.co/telesat
+    keywords: ["Firmware", "Embedded", "Hardware", "Silicon", "Validation", "FPGA", "PCB", "Electrical", "Electronics", "Intern", "Co-op"]
+    enabled: true
+
+  - name: Waabi
+    careers_url: https://jobs.lever.co/waabi
+    keywords: ["Firmware", "Embedded", "Hardware", "Silicon", "Validation", "FPGA", "PCB", "Electrical", "Electronics", "Intern", "Co-op"]
+    enabled: true
+
+  - name: Miovision
+    careers_url: https://jobs.ashbyhq.com/miovision
+    keywords: ["Firmware", "Embedded", "Hardware", "Silicon", "Validation", "FPGA", "PCB", "Electrical", "Electronics", "Intern", "Co-op"]
+    enabled: true
+
+  - name: EXFO
+    careers_url: https://exfo.wd10.myworkdayjobs.com/EXFO_Careers
+    keywords: ["Firmware", "Embedded", "Hardware", "Silicon", "Validation", "FPGA", "PCB", "Electrical", "Electronics", "Intern", "Co-op"]
+    enabled: true
+
+  - name: Mitel
+    careers_url: https://mitel.wd3.myworkdayjobs.com/mitelcareers
+    keywords: ["Firmware", "Embedded", "Hardware", "Silicon", "Validation", "FPGA", "PCB", "Electrical", "Electronics", "Intern", "Co-op"]
+    enabled: true
+
+  - name: GE Vernova
+    careers_url: https://gevernova.wd5.myworkdayjobs.com/Vernova_ExternalSite
+    keywords: ["Firmware", "Embedded", "Hardware", "Silicon", "Validation", "FPGA", "PCB", "Electrical", "Electronics", "Intern", "Co-op"]
+    enabled: true
+
+  - name: Rockwell Automation
+    careers_url: https://rockwellautomation.wd1.myworkdayjobs.com/External_Rockwell_Automation
+    keywords: ["Firmware", "Embedded", "Hardware", "Silicon", "Validation", "FPGA", "PCB", "Electrical", "Electronics", "Intern", "Co-op"]
+    enabled: true
+
+  - name: Honda Canada
+    careers_url: https://ch.wd3.myworkdayjobs.com/Honda_Canada
+    keywords: ["Firmware", "Embedded", "Hardware", "Silicon", "Validation", "FPGA", "PCB", "Electrical", "Electronics", "Intern", "Co-op"]
+    enabled: true
+
+  - name: Hydro Ottawa
+    careers_url: https://hydroottawa.wd3.myworkdayjobs.com/hydro_ottawa_careersite
+    keywords: ["Firmware", "Embedded", "Hardware", "Silicon", "Validation", "FPGA", "PCB", "Electrical", "Electronics", "Intern", "Co-op"]
     enabled: true

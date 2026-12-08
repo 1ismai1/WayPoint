@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from app.config import Settings
 from app.services.auto_apply.guardrails import is_entry_apply_control, is_submit_control
+from app.services.auto_apply.page_picker import page_target_id, pick_work_page_sync
 
 logger = logging.getLogger(__name__)
 
@@ -565,6 +566,54 @@ class _LoopWatch(logging.Handler):
             self.task.cancel()
 
 
+async def _start_on_job_tab(browser: Any, pw_browser: Any, page_url: str | None) -> bool:
+    """browser-use attaches a new blank tab of its own when several tabs are
+    open, so the agent saw about:blank (or picked the wrong tab) and every run
+    left one more blank tab. Start it now and attach it to the job's tab."""
+    try:
+        pages = [pg for ctx in pw_browser.contexts for pg in ctx.pages]
+    except Exception:  # noqa: BLE001
+        return False
+    page = pick_work_page_sync(pages, page_url)
+    if page is None or not hasattr(browser, "_attach_agent_tab"):
+        return False
+    target_id = await page_target_id(page)
+    if not target_id:
+        return False
+    try:
+        await browser.start()
+        browser._agent_tab = target_id
+        await asyncio.to_thread(browser._attach_agent_tab)
+    except Exception as exc:  # noqa: BLE001 - the agent can still switch tabs itself
+        logger.debug("Could not attach the agent to the job tab: %r", exc)
+        return False
+    return True
+
+
+async def _close_blank_tabs(pw_browser: Any) -> int:
+    """Close about:blank tabs the agent left behind (never the last tab)."""
+    closed = 0
+    try:
+        contexts = list(pw_browser.contexts)
+    except Exception:  # noqa: BLE001
+        return 0
+    for ctx in contexts:
+        try:
+            pages = [pg for pg in ctx.pages if not pg.is_closed()]
+            blanks = [pg for pg in pages if getattr(pg, "url", None) in ("", "about:blank")]
+        except Exception:  # noqa: BLE001 - a context closing under us
+            continue
+        if len(blanks) == len(pages):
+            blanks = blanks[1:]  # keep one so the window stays open
+        for pg in blanks:
+            try:
+                await pg.close()
+                closed += 1
+            except Exception:  # noqa: BLE001
+                continue
+    return closed
+
+
 async def _run_guarded(agent: Any, max_steps: int, timeout_s: float) -> Any:
     """agent.run with a time limit and loop detection. Returns the history, or a
     failed Tier2Result when stopped."""
@@ -710,7 +759,8 @@ class Tier2BrowserUseRunner:
             page_url=page_url,
         )
         result = await self._run_agent(
-            cdp_url, task_prompt, max_steps=15 if tier < 3 else 25, tier=tier
+            cdp_url, task_prompt, max_steps=15 if tier < 3 else 25, tier=tier,
+            page_url=page_url,
         )
         if result.completed and result.actions_taken <= 1:
             # Answered in text without touching the page: try once more, firmly.
@@ -721,6 +771,7 @@ class Tier2BrowserUseRunner:
                 "Text answers are ignored: run js(...) / click on the page now.",
                 max_steps=15 if tier < 3 else 25,
                 tier=tier,
+                page_url=page_url,
             )
             if result.actions_taken <= 1:
                 result.completed = False
@@ -764,6 +815,7 @@ class Tier2BrowserUseRunner:
             max_steps=max_steps if tier < 3 else max_steps + 6,
             allow_entry_apply=True,
             tier=tier,
+            page_url=page_url,
         )
 
     async def _run_agent(
@@ -773,6 +825,7 @@ class Tier2BrowserUseRunner:
         max_steps: int,
         allow_entry_apply: bool = False,
         tier: int = 2,
+        page_url: str | None = None,
     ) -> Tier2Result:
         big = tier >= 3
         cloud = tier >= 4 and bool(getattr(self, "gemini_api_key", None))
@@ -843,6 +896,7 @@ class Tier2BrowserUseRunner:
                                             await remove_dom_submit_guard(pg)
                                         except (PlaywrightError, OSError):
                                             pass
+                            await _close_blank_tabs(target_browser)
                             try:
                                 await target_browser.close()
                             except (PlaywrightError, OSError):
@@ -914,6 +968,9 @@ class Tier2BrowserUseRunner:
                     raise RuntimeError(
                         f"Refusing to run autonomous browser agent without DOM submit guard: {exc}"
                     ) from exc
+
+            if pw_browser is not None:
+                await _start_on_job_tab(browser, pw_browser, page_url)
 
             history = await _run_guarded(agent, max_steps, timeout_s=420 if big else 240)
             if isinstance(history, Tier2Result):

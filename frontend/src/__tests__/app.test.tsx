@@ -141,28 +141,28 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText(/PORTFOLIO DEMO/i)).toBeInTheDocument();
+      expect(screen.getByText("Demo data")).toBeInTheDocument();
     });
 
     // [01] Review Queue
     expect(screen.getByPlaceholderText(/Paste a Workday, iCIMS, Greenhouse/i)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /NVIDIA — Firmware Engineering Intern/i })).toBeInTheDocument();
-    expect(screen.getByText(/LIVE CDP STAGE/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Auto-fill" })).toBeInTheDocument();
 
     // Switch to [02] Pipeline Kanban
-    fireEvent.click(screen.getByRole("button", { name: /\[02\].*Pipeline Kanban/i }));
-    expect(screen.getByText(/APPLICATION PIPELINE/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Pipeline/i }));
+    expect(screen.getByText(/Click a card to open it/i)).toBeInTheDocument();
     expect(screen.getByText("Scouted")).toBeInTheDocument();
-    expect(screen.getByText("Ready for Review")).toBeInTheDocument();
-    expect(screen.getByText("Needs You")).toBeInTheDocument();
+    expect(screen.getByText("Ready for review")).toBeInTheDocument();
+    expect(screen.getByText("Needs you")).toBeInTheDocument();
     expect(screen.getByText("Submitted")).toBeInTheDocument();
     expect(screen.getByText("Interview")).toBeInTheDocument();
 
     // Switch to [03] Scout & Rules
-    fireEvent.click(screen.getByRole("button", { name: /\[03\].*Scout & Rules/i }));
-    expect(screen.getByText(/SUPPORTED PORTALS/i)).toBeInTheDocument();
-    expect(screen.getByText(/PURE OLLAMA & DEALBREAKERS/i)).toBeInTheDocument();
-    expect(screen.getByText(/HARD GATEKEEPER RULES/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Scout & rules/i }));
+    expect(screen.getByRole("heading", { name: /Where it looks/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Models and rules/i })).toBeInTheDocument();
+    expect(screen.getByText(/Always rejected/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /SCAN NOW/i })).toBeInTheDocument();
   });
 
@@ -171,14 +171,14 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText(/PORTFOLIO DEMO/i)).toBeInTheDocument();
+      expect(screen.getByText("Demo data")).toBeInTheDocument();
     });
 
     const urlInput = screen.getByPlaceholderText(/Paste a Workday, iCIMS, Greenhouse/i);
     fireEvent.change(urlInput, {
       target: { value: "https://intel.wd1.myworkdayjobs.com/External/job/Firmware-Coop-2027" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /ANALYZE & STAGE/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Score & add/i }));
 
     const stagedHeading = await screen.findByRole("heading", { name: /Intel — /i });
     expect(stagedHeading).toBeInTheDocument();
@@ -195,11 +195,11 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     await act(async () => {
       vi.advanceTimersByTime(1100);
     });
-    expect(screen.getByText(/HARD GUARDRAIL: SUBMIT BLOCKED/i)).toBeInTheDocument();
+    expect(screen.getByText(/Submit is yours to press/i)).toBeInTheDocument();
 
     // Mark submitted and verify Kanban Submitted column contains Intel
     fireEvent.click(screen.getByRole("button", { name: /MARK SUBMITTED/i }));
-    fireEvent.click(screen.getByRole("button", { name: /\[02\].*Pipeline Kanban/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Pipeline/i }));
 
     const submittedColumn = screen.getByTestId("kanban-col-SUBMITTED");
     expect(within(submittedColumn).getByText("Intel")).toBeInTheDocument();
@@ -209,7 +209,7 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText(/PORTFOLIO DEMO/i)).toBeInTheDocument();
+      expect(screen.getByText("Demo data")).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("button", { name: /Profile & Memory/i }));
@@ -268,7 +268,7 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText(/PORTFOLIO DEMO/i)).toBeInTheDocument();
+      expect(screen.getByText("Demo data")).toBeInTheDocument();
     });
 
     const heading = screen.getByRole("heading", { name: /NVIDIA — Firmware Engineering Intern/i });
@@ -285,7 +285,7 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText(/FASTAPI LIVE/i)).toBeInTheDocument();
+      expect(screen.getByText("Connected")).toBeInTheDocument();
     });
 
     const traceBtn = await screen.findByRole("button", { name: /Grading 10\/15/i });
@@ -318,14 +318,14 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText(/FASTAPI LIVE/i)).toBeInTheDocument();
+      expect(screen.getByText("Connected")).toBeInTheDocument();
     });
 
     // Finding 3: PREVIEW OTP PAUSE must not render in Live mode
-    expect(screen.queryByRole("button", { name: /PREVIEW OTP PAUSE/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Preview sign-in pause/i })).not.toBeInTheDocument();
 
     // Finding 1a: Failed resume selection rolls back and surfaces error
-    const resumeSelect = screen.getByLabelText(/PDF:/i) as HTMLSelectElement;
+    const resumeSelect = screen.getByLabelText(/^Resume$/i) as HTMLSelectElement;
     expect(resumeSelect.value).toBe("Firmware_SingleCol_v3.pdf");
     fireEvent.change(resumeSelect, { target: { value: "SiliconVal_SingleCol_v2.pdf" } });
     await waitFor(() => {
@@ -334,12 +334,12 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     expect(resumeSelect.value).toBe("Firmware_SingleCol_v3.pdf");
 
     // Finding 1b: Failed Autopilot toggle rolls back and surfaces error
-    const autopilotBtn = screen.getByRole("button", { name: /AUTOPILOT: ON/i });
+    const autopilotBtn = screen.getByRole("switch", { name: /Autopilot/i, checked: true });
     fireEvent.click(autopilotBtn);
     await waitFor(() => {
       expect(screen.getByText(/Daemon lock busy/i)).toBeInTheDocument();
     });
-    expect(screen.getByRole("button", { name: /AUTOPILOT: ON/i })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: /Autopilot/i, checked: true })).toBeInTheDocument();
 
     // Finding 1c: Failed profile save does not show success banner and displays alert
     fireEvent.click(screen.getByRole("button", { name: /Profile & Memory/i }));
@@ -350,9 +350,9 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: /CLOSE/i }));
 
     // Finding 1d: Failed Kanban status transition keeps card in Scouted and shows error alert
-    fireEvent.click(screen.getByRole("button", { name: /\[02\].*Pipeline Kanban/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Pipeline/i }));
     const scoutedCol = screen.getByTestId("kanban-col-SCOUTED");
-    fireEvent.click(within(scoutedCol).getByRole("button", { name: /Promote -> Review/i }));
+    fireEvent.click(within(scoutedCol).getByRole("button", { name: /Move to review/i }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/Invalid status transition/i);
     expect(within(scoutedCol).getByText("Apple")).toBeInTheDocument();
   });
@@ -372,7 +372,7 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText(/FASTAPI LIVE/i)).toBeInTheDocument();
+      expect(screen.getByText("Connected")).toBeInTheDocument();
     });
 
     const textarea = screen.getByLabelText(/low-level firmware debugging challenge/i) as HTMLTextAreaElement;
@@ -413,7 +413,7 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText(/FASTAPI LIVE/i)).toBeInTheDocument();
+      expect(screen.getByText("Connected")).toBeInTheDocument();
     });
 
     expect(activeSource).not.toBeNull();
@@ -438,10 +438,10 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
 
     // Selected job 101 must keep its own state (not hijacked by job 102)
     expect(screen.getByText(/NOT STARTED/i)).toBeInTheDocument();
-    expect(screen.queryByText(/NEEDS_HUMAN_AUTH · EMAIL OTP GATE/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Your turn in Chrome/i)).not.toBeInTheDocument();
 
     // Background job 102 status badge in queue list should still reflect NEEDS_HUMAN_AUTH (OTP)
     const amdRow = screen.getByRole("button", { name: /AMD.*Embedded Systems Co-op/i });
-    expect(within(amdRow).getByText("OTP")).toBeInTheDocument();
+    expect(within(amdRow).getByText("Sign-in needed")).toBeInTheDocument();
   });
 });

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import logging
 from pathlib import Path
 from collections.abc import AsyncIterator
@@ -16,7 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.api import auto_apply_router, daemon_router, jobs_router, profile_router
+from app.api import auto_apply_router, daemon_router, jobs_router, profile_router, training_router
 from app.config import Settings
 from app.config import settings as default_settings
 from app.db.models import DaemonState, Job, JobStatus
@@ -43,6 +44,7 @@ from app.services.gatekeeper import (
     rubric_fit_score,
 )
 from app.services.gemini_client import GeminiClient, GeminiGrader
+from app.services.j1_hosts import J1_REJECT_REASON, j1_block_reason
 from app.services.job_database import JobDatabaseSource
 from app.services.llm_client import OllamaClient
 from app.services.memory_store import MemoryStore
@@ -107,6 +109,21 @@ def _recover_interrupted_fills(session: Session, state: DaemonState) -> None:
     session.commit()
 
 
+def _capped_by_old_term_rule(job: Job) -> bool:
+    """Scored 69 only because 6-month terms used to be capped (they're wanted now)."""
+    from app.services.gatekeeper import TERM_MISMATCH_MAX_SCORE
+    from app.services.term_detector import is_wanted_term
+
+    if job.fit_score != TERM_MISMATCH_MAX_SCORE:
+        return False
+    try:
+        term = str(json.loads(job.fit_analysis_json or "{}").get("term_months") or "")
+    except (json.JSONDecodeError, AttributeError):
+        return False
+    months = [int(n) for n in re.findall(r"\d+", term)]
+    return bool(months) and is_wanted_term(months)
+
+
 def _reject_stale_scored_jobs(session: Session) -> None:
     """Re-check jobs scored by older rules against the current filters.
 
@@ -121,8 +138,14 @@ def _reject_stale_scored_jobs(session: Session) -> None:
         )
     ).all()
     for job in stale:
+        if job.user_fit_score is not None and job.user_fit_score >= LOW_FIT_REJECT_BELOW:
+            continue  # your own grade beats the AI's
         if not is_student_role(job.title or "", job.description or ""):
             reason = "Not an intern/co-op/student role."
+        elif j1_block_reason(job.company, job.location, job.url, job.description):
+            reason = J1_REJECT_REASON
+        elif _capped_by_old_term_rule(job):
+            continue  # 69 came from the old 6-month cap: leave it for a re-grade
         elif job.fit_score < LOW_FIT_REJECT_BELOW:
             reason = f"Low fit score ({job.fit_score}/100)."
         else:
@@ -188,6 +211,39 @@ def _clear_stale_job_board_reasons(session: Session) -> None:
     for job in session.scalars(select(Job).where(Job.dealbreaker_reason.is_not(None))).all():
         if is_job_board_skip_reason(job.dealbreaker_reason) and not is_job_board_url(job.url):
             job.dealbreaker_reason = None
+    session.commit()
+
+
+def _recheck_stated_terms(session: Session) -> None:
+    """Re-read the term length from the posting text for jobs graded already.
+
+    The grader used to round any term to 4/8/12/16 (a "3 Month Internship" showed as
+    a 4-month co-op). Fix the shown term and cap the fit score of jobs whose term the
+    candidate doesn't take, e.g. 10 months (status is left alone). No AI; safe to run every start.
+    """
+    from app.services.gatekeeper import TERM_MISMATCH_MAX_SCORE, _compute_tier
+    from app.services.term_detector import detect_term_months, is_wanted_term, term_label
+
+    jobs = session.scalars(select(Job).where(Job.fit_analysis_json.is_not(None))).all()
+    for job in jobs:
+        stated = detect_term_months(job.title or "", job.description or "")
+        label = term_label(stated)
+        if not label:
+            continue
+        try:
+            analysis = json.loads(job.fit_analysis_json or "{}")
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(analysis, dict) or analysis.get("term_months") == label:
+            continue
+        analysis["term_months"] = label
+        analysis["term_unknown"] = False
+        job.fit_analysis_json = json.dumps(analysis)
+        mismatch = not is_wanted_term(stated) and not any(m in (12, 16) for m in stated)
+        if mismatch and job.fit_score is not None and job.fit_score > TERM_MISMATCH_MAX_SCORE:
+            job.fit_score = TERM_MISMATCH_MAX_SCORE
+            job.career_ops_tier = max(job.career_ops_tier or 0, _compute_tier(job.fit_score))
+        logger.info("Job %s term re-read from posting: %s months", job.id, label)
     session.commit()
 
 
@@ -372,6 +428,7 @@ def create_app(
             _reject_stale_scored_jobs(session)
             _reject_low_user_grades(session)
             _clear_stale_job_board_reasons(session)
+            _recheck_stated_terms(session)
 
         if start_scheduler and not scheduler.running:
             scheduler.start()
@@ -464,6 +521,7 @@ def create_app(
     app.include_router(auto_apply_router)
     app.include_router(profile_router)
     app.include_router(daemon_router)
+    app.include_router(training_router)
 
     return app
 

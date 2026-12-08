@@ -118,6 +118,14 @@ export const apiClient = {
     );
   },
 
+  reportFailure(jobId: number, note: string): Promise<{ ok: boolean; folder: string }> {
+    return requestJson<{ ok: boolean; folder: string }>(
+      `/api/auto-apply/${jobId}/failure-report`,
+      { method: "POST", body: JSON.stringify({ note }) },
+      90000
+    );
+  },
+
   markJobSubmitted(jobId: number): Promise<MarkSubmittedResponse> {
     return requestJson<MarkSubmittedResponse>(
       `/api/auto-apply/${jobId}/mark-submitted`,

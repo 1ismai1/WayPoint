@@ -109,6 +109,60 @@ def answer_choice(question: str, options: list[str], profile: Any, today: date |
     if "relocat" in q:
         return _yes_no(opts, bool(getattr(profile, "willing_to_relocate", True)))
 
+    # "Are you a former employee?" / "Have you previously worked for X?"
+    if re.search(r"former employee|previously (been )?(employed|worked)|ever (been )?(employed|worked) (by|for|at)"
+                 r"|worked (for|at) (us|our company|this company) before|current or former employee", q):
+        return _yes_no(opts, False)
+
+    if re.search(r"how did you (first )?(hear|learn|find out)|where did you (hear|find|learn)|source of (application|referral)"
+                 r"|how did you find (this|the|our)", q):
+        for want in ("company website", "career site", "careers site", "careers website", "corporate website",
+                     "company career", "website", "linkedin", "job board", "internet", "online", "other"):
+            hit = _pick_containing(opts, want)
+            if hit:
+                return hit
+        return None
+
+    # Degree menus ("Bachelor's Degree", "Bachelor of Engineering") never list
+    # "B.Eng. Computer Engineering" word for word.
+    if re.search(r"\bdegree\b", q) and not re.search(r"\b(do|are|have|will)\b", q):
+        deg = _norm(str(getattr(profile, "degree", "") or ""))
+        wants = []
+        if re.search(r"\bb\.?\s?eng|engineering", deg):
+            wants += ["bachelor of engineering", "b.eng", "beng", "bachelor of applied science", "basc"]
+        if re.search(r"\bb\.?\s?sc|science", deg):
+            wants += ["bachelor of science", "b.sc", "bsc"]
+        if re.search(r"\bb\.?|bachelor", deg):
+            wants += ["bachelor's degree", "bachelors degree", "bachelor's", "bachelor", "undergraduate"]
+        for want in wants:
+            hit = _pick_containing(opts, want)
+            if hit:
+                return hit
+
+    # Language proficiency menus: pick the highest level short of "native" unless offered.
+    if re.search(r"proficien|comprehension|\breading\b|\bspeaking\b|\bwriting\b|fluency", q):
+        for want in ("native", "fluent", "bilingual", "expert", "advanced", "proficient", "excellent"):
+            hit = _pick_containing(opts, want)
+            if hit:
+                return hit
+
+    # Voluntary self-ID questions answered "prefer not to say" in the profile:
+    # sites word the decline option differently ("Decline to state", "I don't wish to answer").
+    if re.search(r"gender|\bsex\b|race|ethnic|veteran|disabilit|sexual orientation|pronoun", q):
+        field = next(
+            (getattr(profile, a, "") for a, k in (
+                ("gender", r"gender|\bsex\b|pronoun|orientation"), ("ethnicity", r"race|ethnic"),
+                ("veteran_status", r"veteran"), ("disability_status", r"disabilit"),
+            ) if re.search(k, q)),
+            "",
+        )
+        if field and re.search(r"prefer not|decline|not (to )?(say|answer|disclose)|don'?t wish|do not wish", _norm(str(field))):
+            for opt in opts:
+                if re.search(r"prefer not|decline|not (to )?(say|answer|disclose|identify|specified)|don'?t wish|do not wish|choose not|rather not|undisclosed|not declared",
+                             _norm(opt)):
+                    return opt
+        return None
+
     if re.search(r"which program|indicate which|level of (education|degree)|highest (level|degree)|degree (are you )?(pursuing|type)|type of degree|^(education )?degree$", q):
         level = _degree_level(profile)
         word = {"bachelor": "bachelor", "master": "master", "doctor": "doctor", "associate": "associate"}[level]

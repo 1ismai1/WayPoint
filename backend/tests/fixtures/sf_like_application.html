@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html><head><title>Career Opportunities: Apply for Software Engineering Intern</title>
+<style>.displayNone{display:none}.sfoverlaycontainer{position:absolute;background:#fff;border:1px solid #888;z-index:10040}</style></head>
+<body>
+  <h1>Apply for Software Engineering Intern</h1>
+  <div class="rcmFormSection"><h2>My Documents</h2>
+    <div class="RCMFormField rcmFormElement attachmentField"><label id="38:" for="" class="rcmFormFieldLabel">Resume</label>
+      <div id="51:_attachWrapper">
+        <div id="51:_attachLabel" class="attachmentLabel"><span>Upload a Resume</span></div>
+        <div role="button" id="51:_attachDownloadLabel" class="attachmentLabel displayNone"><span id="dl">Upload a Resume</span></div>
+        <div class="attachActions"><span tabindex="0" role="button" id="51:_attachIcon" class="glyphicon glyphicon-plus-sign addAttachments" aria-label="Add">+</span></div>
+      </div>
+    </div>
+    <div class="RCMFormField rcmFormElement attachmentField"><label class="rcmFormFieldLabel">Cover Letter</label>
+      <div class="attachActions"><span tabindex="0" role="button" class="addAttachments" onclick="window.__cover = true">+</span></div>
+    </div>
+  </div>
+  <div class="rcmFormSection"><h2>Profile Information</h2>
+    <label for="60:_txtFld"><span class="requiredField">*</span>&nbsp;Legal First Name</label>
+    <input name="firstName" id="60:_txtFld" type="text" aria-required="true">
+    <label for="64:_txtFld">Preferred Name</label><input name="custPreferredName" id="64:_txtFld" type="text">
+    <label for="68:_txtFld"><span class="requiredField">*</span>&nbsp;Last Name</label>
+    <input name="lastName" id="68:_txtFld" type="text" aria-required="true">
+    <label for="81:_input"><span class="requiredField">*</span>&nbsp;Gender Identity</label>
+    <input aria-label="Gender Identity" autocomplete="off" type="text" placeholder="No Selection" role="combobox" aria-required="true" aria-controls="82:_listSelect" class="rcmpaginatedselectinput" id="81:_input" data-delay="900">
+    <label id="102:" for=""><span class="requiredField">*</span>&nbsp;Nationality</label>
+    <input role="combobox" aria-required="true" aria-autocomplete="list" aria-owns="98:_listSelect" id="95:_write" autocomplete="off" aria-label="Nationality" value="No Selection">
+    <label for="109:_input"><span class="requiredField">*</span>&nbsp;Country of Residence</label>
+    <input aria-label="Country of Residence" autocomplete="off" type="text" placeholder="No Selection" role="combobox" aria-required="true" aria-controls="110:_listSelect" class="rcmpaginatedselectinput" id="109:_input">
+    <label for="115:_txtFld"><span class="requiredField">*</span>&nbsp;City of Residence</label>
+    <input name="city" id="115:_txtFld" type="text" aria-required="true">
+  </div>
+  <div class="rcmFormSection"><h2>Applicant Information</h2>
+    <label for="142:_input"><span class="requiredField">*</span>&nbsp;How did you first hear about our employment opportunities?</label>
+    <input aria-label="How did you first hear about our employment opportunities?" type="text" placeholder="No Selection" role="combobox" aria-required="true" aria-controls="143:_listSelect" class="rcmpaginatedselectinput" id="142:_input">
+    <label for="149:_input"><span class="requiredField">*</span>&nbsp;Are you a former employee?</label>
+    <input aria-label="Are you a former employee?" type="text" placeholder="No Selection" role="combobox" aria-required="true" aria-controls="150:_listSelect" class="rcmpaginatedselectinput" id="149:_input">
+    <label for="155:_txtFld">If you were referred to this position by a CNH employee, please include their first and last name</label>
+    <input name="referral" id="155:_txtFld" type="text">
+    <label for="229:_txtFld"><span class="requiredField">*</span>&nbsp;First &amp; Last Name</label>
+    <input name="custSign" id="229:_txtFld" type="text" aria-required="true">
+  </div>
+  <button type="button" onclick="window.__submitted = true">Apply</button>
+  <script>
+    window.__submitted = false; window.__cover = false;
+    const LISTS = {
+      '81:_input': ['No Selection', 'Female', 'Male', 'Non-binary', 'I prefer not to disclose'],
+      '109:_input': ['No Selection', 'Afghanistan', 'Bolivia (Plurinational State Of)', 'Brazil', 'Cameroon', 'Canada', 'Chile', 'United States'],
+      '142:_input': ['No Selection', 'CNH Website', 'LinkedIn', 'Indeed', 'Employee Referral', 'Other'],
+      '149:_input': ['No Selection', 'Yes', 'No'],
+    };
+    const PAGE = 3;  // paginated: only the first items until you type
+    let seq = 250;
+    function close() { document.querySelectorAll('.sfoverlaycontainer').forEach((n) => n.remove()); }
+    function show(input, listId, items, onPick) {
+      close();
+      const box = document.createElement('div');
+      box.className = 'sfoverlaycontainer fd-popover__body'; box.id = (seq++) + ':container';
+      const r = input.getBoundingClientRect();
+      box.style.left = r.left + 'px'; box.style.top = (r.bottom + window.scrollY) + 'px';
+      const ul = document.createElement('ul'); ul.id = listId; ul.setAttribute('role', 'listbox');
+      ul.className = 'sf-list-select fd-list';
+      items.forEach((it, i) => {
+        const li = document.createElement('li'); li.setAttribute('role', 'option'); li.id = listId.split(':')[0] + ':item' + i;
+        li.innerHTML = '<a title="' + it + '" role="menuitem">' + it + '</a>';
+        li.onclick = () => { onPick(it); close(); };
+        ul.appendChild(li);
+      });
+      box.appendChild(ul); document.body.appendChild(box);
+    }
+    for (const id of Object.keys(LISTS)) {
+      const input = document.getElementById(id);
+      const listId = input.getAttribute('aria-controls');
+      const pick = (v) => { input.value = v === 'No Selection' ? '' : v; };
+      const open = () => {
+        const q = input.value.trim().toLowerCase();
+        const all = LISTS[id];
+        const items = q ? all.filter((x) => x.toLowerCase().includes(q)) : all.slice(0, id === '109:_input' ? PAGE : all.length);
+        setTimeout(() => show(input, listId, items, pick), Number(input.dataset.delay || 300));
+      };
+      input.addEventListener('click', open);
+      input.addEventListener('keyup', (e) => { if (e.key !== 'Escape') open(); });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+    }
+    // Nationality: search after 2 characters.
+    const nat = document.getElementById('95:_write');
+    nat.addEventListener('keyup', (e) => {
+      if (e.key === 'Escape') { close(); return; }
+      const q = nat.value.trim().toLowerCase();
+      if (q.length < 2) { close(); return; }
+      const items = ['Cameroonian', 'Canada', 'Chile', 'Chinese'].filter((x) => x.toLowerCase().startsWith(q.slice(0, 3)));
+      setTimeout(() => show(nat, '98:_listSelect', items, (v) => { nat.value = v; }), 400);
+    });
+    // Resume tile: + opens a small menu; "Upload from my Device" opens the file picker.
+    document.getElementById('51:_attachIcon').addEventListener('click', () => {
+      close();
+      const box = document.createElement('div'); box.className = 'sfoverlaycontainer fd-popover__body';
+      box.innerHTML = '<ul role="menu"><li role="menuitem" id="dev">Upload from my Device</li><li role="menuitem">Upload from Dropbox</li></ul>';
+      document.body.appendChild(box);
+      document.getElementById('dev').onclick = () => {
+        const f = document.createElement('input'); f.type = 'file'; f.style.display = 'none';
+        f.onchange = () => {
+          window.__resume = f.files[0] && f.files[0].name;
+          document.getElementById('51:_attachLabel').classList.add('displayNone');
+          const dl = document.getElementById('51:_attachDownloadLabel'); dl.classList.remove('displayNone');
+          document.getElementById('dl').textContent = window.__resume;
+          close();
+        };
+        document.body.appendChild(f); f.click();
+      };
+    });
+  </script>
+</body></html>

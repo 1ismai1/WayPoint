@@ -174,7 +174,7 @@ async def test_clicks_apply_into_new_tab_then_next_and_stops_before_submit(
         p, browser, page = await _page_with(port, "generic_apply_step2.html")
         try:
             assert "first_name=Alex" in page.url  # step 1 really went through Next
-            assert await page.locator("#tel").input_value() == "+1-555-010-9999"
+            assert await page.locator("#tel").input_value() == "5550109999"
             assert await page.evaluate("() => window.__submitted") is False
         finally:
             await browser.close()
@@ -366,7 +366,7 @@ async def test_eightfold_one_time_code_fields_are_not_an_otp_gate(
         p, browser, page = await _page_with(port, "eightfold_like_apply.html")
         try:
             assert await page.locator("#Contact_Information_firstname").input_value() == "Alex"
-            assert await page.locator("#Contact_Information_phone").input_value() == "+1-555-010-9999"
+            assert await page.locator("#Contact_Information_phone").input_value() == "5550109999"
             assert await page.locator("#Position_Specific_Questions_QUESTION_SETUP_6_NCGSchoolName").input_value() == "University of Waterloo"
             # Styled (covered) radio still gets picked.
             assert await page.locator("#rel-yes").is_checked()

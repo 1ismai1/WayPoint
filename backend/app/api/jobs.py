@@ -14,11 +14,12 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.services.auto_apply.choice_answers import home_area, location_rank
+from app.services import training_data
 from app.db.models import Job, JobStatus
 from app.services.ats_detector import detect_ats
 from app.services.career_ops_bridge import CareerOpsBridge
 from app.services.daemon.worker import apply_gatekeeper_result
-from app.services.gatekeeper import Gatekeeper
+from app.services.gatekeeper import LOW_FIT_REJECT_BELOW, Gatekeeper
 from app.services.profile_store import ProfileStore
 from app.services.url_utils import _canonicalize_url, unwrap_and_canonicalize
 
@@ -63,7 +64,7 @@ _USER_REJECTABLE = {
     JobStatus.SKIPPED.value,
 }
 # Saving your own grade below this rejects the job for you.
-USER_GRADE_REJECT_BELOW = 50
+USER_GRADE_REJECT_BELOW = LOW_FIT_REJECT_BELOW
 
 
 def reject_by_user(job: Job, reason: str) -> bool:
@@ -255,9 +256,8 @@ async def stage_url(request: Request, payload: StageUrlRequest) -> dict[str, Any
     if not jd_text:
         jd_text = await _best_effort_fetch_jd(canonical_url)
 
-    parsed_host = (urlparse(canonical_url).hostname or "company").split(".")[0]
-    company = (payload.company or parsed_host.title()).strip() or "Unknown"
-    title = (payload.title or "Engineering Intern / Co-op").strip()
+    company = (payload.company or _company_from_url(canonical_url)).strip() or "Unknown"
+    title = (payload.title or _title_from_url(canonical_url) or "Engineering Intern / Co-op").strip()
 
     result = await gatekeeper.evaluate(
         job_title=title,
@@ -296,6 +296,9 @@ async def stage_url(request: Request, payload: StageUrlRequest) -> dict[str, Any
                 raise
             return serialize_job(existing, deduplicated=True)
         session.refresh(job)
+        training_data.log_grade(
+            job.id, title, company, jd_text, result, training_data.grader_name(gatekeeper)
+        )
         return serialize_job(job, deduplicated=False)
 
 
@@ -444,3 +447,25 @@ async def generate_tailored_pdf(request: Request, job_id: int) -> dict[str, Any]
         "fact_check_passed": result.fact_check_passed,
         "diff_report": result.diff_report,
     }
+
+
+_HOST_PREFIXES = {"www", "careers", "career", "jobs", "job", "apply", "en", "boards", "join"}
+
+
+def _company_from_url(url: str) -> str:
+    """www.asml.com -> Asml (not "Www"); careers.example.com -> Example."""
+    labels = [x for x in (urlparse(url).hostname or "").split(".") if x]
+    while len(labels) > 2 and labels[0] in _HOST_PREFIXES:
+        labels = labels[1:]
+    return labels[0].title() if labels else "Company"
+
+
+def _title_from_url(url: str) -> str:
+    """.../internship-electrical-engineer-j00358224 -> Internship Electrical Engineer."""
+    parts = [p for p in urlparse(url).path.split("/") if p]
+    if not parts:
+        return ""
+    words = [w for w in re.split(r"[-_]+", parts[-1]) if w and not re.search(r"\d", w)]
+    if len(words) < 2 or len(" ".join(words)) > 90:
+        return ""
+    return " ".join(w if w.isupper() else w.capitalize() for w in words)

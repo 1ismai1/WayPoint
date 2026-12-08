@@ -360,13 +360,13 @@ async def test_gatekeeper_parses_fenced_json_and_defaults_unknown_term(
     assert res_ready.term_unknown is False
     assert res_ready.fit_score == 74
 
-    # 3. fit_score=65 + term_months="4" -> SCOUTED
+    # 3. fit_score=65 + term_months="4" -> REJECTED (anything under 70 is rejected)
     res_below = await gatekeeper.evaluate(
         job_title="Validation Intern (4-Month)",
         company="AMD",
         jd_text="4-month co-op in post-silicon validation.",
     )
-    assert res_below.decision == "SCOUTED"
+    assert res_below.decision == "REJECTED"
     assert res_below.term_months == "4"
     assert res_below.term_unknown is False
     assert res_below.fit_score == 65
@@ -517,13 +517,14 @@ async def test_gatekeeper_regression_rtx_title_graduation_boilerplate_compound_r
     assert res_compound_title.decision == "READY_FOR_REVIEW"
     assert res_compound_title.term_months == "8"
 
-    # 4. Compound list in JD ("4, 8, or 12 months") reaches Stage 2; "16-month" in Stage 2 -> REJECTED
+    # 4. Compound list in JD ("4, 8, or 12 months") reaches Stage 2. The model says
+    # "16", but the posting itself offers 4/8 months: what the posting states wins.
     res_compound_jd = await gatekeeper.evaluate(
         job_title="Embedded Intern",
         company="Rivian",
         jd_text="Open to 4, 8, or 12 months co-op durations.",
     )
-    assert res_compound_jd.decision == "REJECTED"
-    assert res_compound_jd.term_months == "16"
+    assert res_compound_jd.decision == "READY_FOR_REVIEW"
+    assert res_compound_jd.term_months == "4"
     assert res_compound_jd.term_unknown is False
     assert len(queued_responses) == 0

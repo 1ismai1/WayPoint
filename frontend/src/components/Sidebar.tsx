@@ -21,10 +21,10 @@ export function Sidebar({
   onToggleDemoMode,
   onOpenProfileModal,
 }: SidebarProps) {
-  const navItems: Array<{ id: WorkspaceView; code: string; label: string; badge: string }> = [
-    { id: "queue", code: "01", label: "Review Queue", badge: String(stagedCount) },
-    { id: "kanban", code: "02", label: "Pipeline Kanban", badge: String(totalJobsCount) },
-    { id: "scout", code: "03", label: "Scout & Rules", badge: "LIVE" },
+  const navItems: Array<{ id: WorkspaceView; label: string; badge: string }> = [
+    { id: "queue", label: "Review queue", badge: stagedCount > 0 ? String(stagedCount) : "" },
+    { id: "kanban", label: "Pipeline", badge: totalJobsCount > 0 ? String(totalJobsCount) : "" },
+    { id: "scout", label: "Scout & rules", badge: "" },
   ];
 
   const loadedModel =
@@ -35,128 +35,88 @@ export function Sidebar({
       : "Idle";
 
   const geminiFree = telemetry?.gemini.free;
-  const geminiKey = geminiFree?.configured ? (telemetry?.gemini.active_key === "free" ? "FREE" : "PAID") : "";
+  const geminiKey = geminiFree?.configured ? (telemetry?.gemini.active_key === "free" ? "free" : "paid") : "";
   const geminiUsed = telemetry?.gemini.daily_requests ?? 0;
   const geminiCap = telemetry?.gemini.daily_limit ?? 500;
-  const phaseLabel = (telemetry?.phase || "idle").toUpperCase();
 
   return (
-    <aside className="wp-rail md:w-[248px] shrink-0 md:sticky md:top-3 md:h-[calc(100vh-1.5rem)] m-3 md:m-0 text-[var(--wp-ink)] p-4 flex flex-col justify-between gap-5">
-      <div className="space-y-6">
-        <div className="flex items-center justify-between gap-2 px-1">
-          <div className="flex items-center gap-2.5">
-            <span className="wp-eclipse shrink-0 mx-1" aria-hidden="true" />
-            <div>
-              <div className="wp-display text-lg text-[var(--wp-ink)] leading-none">
-                WayPoint
-              </div>
-              <div className="text-[11px] wp-mono text-[var(--wp-muted)] mt-1 whitespace-nowrap">LOCAL · CDP :9222</div>
-            </div>
-          </div>
-          <span className="px-2 py-0.5 rounded-full bg-[var(--wp-done-mist)] text-[var(--wp-done)] text-[11px] wp-mono font-semibold tracking-wider">
-            {demoMode ? "DEMO" : "LIVE"}
-          </span>
+    <aside className="wp-rail md:w-[232px] shrink-0 md:sticky md:top-3 md:h-[calc(100vh-1.5rem)] m-3 md:m-0 text-[var(--wp-ink)] p-4 flex flex-col justify-between gap-5">
+      <div className="space-y-7">
+        <div className="flex items-center gap-2.5 px-1 pt-1">
+          <span className="wp-eclipse shrink-0 mx-1" aria-hidden="true" />
+          <div className="wp-display text-lg text-[var(--wp-ink)] leading-none">WayPoint</div>
         </div>
 
-        <div className="space-y-2">
-          <div className="px-2 text-[11px] mono-eyebrow text-[var(--wp-muted)]">WORKSPACE</div>
-          <nav className="space-y-1" aria-label="Primary Workspace Navigation">
-            {navItems.map((item) => {
-              const active = activeView === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onSelectView(item.id)}
-                  className={`tactile-btn w-full flex items-center justify-between gap-2 px-3.5 py-3 rounded-full text-[13px] font-medium cursor-pointer ${
-                    active
-                      ? "wp-pill-active"
-                      : "bg-transparent text-[var(--wp-smoke)] hover:text-[var(--wp-ink)] hover:bg-[var(--wp-stone)]"
-                  }`}
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <span
-                      className={`wp-mono text-xs ${
-                        active ? "text-white/70" : "text-[var(--wp-muted)]"
-                      }`}
-                    >
-                      [{item.code}]
-                    </span>
-                    <span className="truncate">{item.label}</span>
-                  </span>
+        <nav className="space-y-1" aria-label="Primary Workspace Navigation">
+          {navItems.map((item) => {
+            const active = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectView(item.id)}
+                aria-current={active ? "page" : undefined}
+                className={`tactile-btn w-full flex items-center justify-between gap-2 px-4 py-2.5 rounded-full text-[13.5px] font-medium cursor-pointer ${
+                  active
+                    ? "wp-pill-active"
+                    : "bg-transparent text-[var(--wp-smoke)] hover:text-[var(--wp-ink)] hover:bg-[var(--wp-stone)]"
+                }`}
+              >
+                <span className="truncate">{item.label}</span>
+                {item.badge && (
                   <span
-                    className={`px-1.5 py-0.5 rounded-full text-xs wp-mono shrink-0 ${
-                      active
-                        ? "bg-white/20 text-white font-semibold"
-                        : "bg-[var(--wp-stone)] text-[var(--wp-muted)]"
+                    className={`text-xs tabular-nums shrink-0 ${
+                      active ? "text-white/80" : "text-[var(--wp-muted)]"
                     }`}
                   >
                     {item.badge}
                   </span>
-                </button>
-              );
-            })}
-          </nav>
-        </div>
+                )}
+              </button>
+            );
+          })}
 
-        <div className="space-y-2">
-          <div className="px-2 text-[11px] mono-eyebrow text-[var(--wp-muted)]">
-            IDENTITY &amp; MEMORY
-          </div>
           <button
             type="button"
             onClick={onOpenProfileModal}
-            className="tactile-btn w-full flex items-center justify-between gap-2 px-3.5 py-3 rounded-full border border-[var(--wp-border)] bg-[var(--wp-stone)] hover:border-[var(--wp-brand)] text-[13px] font-medium text-[var(--wp-ink)] cursor-pointer"
+            className="tactile-btn w-full flex items-center px-4 py-2.5 rounded-full text-[13.5px] font-medium cursor-pointer bg-transparent text-[var(--wp-smoke)] hover:text-[var(--wp-ink)] hover:bg-[var(--wp-stone)]"
           >
-            <span>Profile &amp; Memory</span>
-            <span className="text-[11px] wp-mono tracking-wider text-[var(--wp-brand)] font-semibold">VAULT</span>
+            Profile &amp; Memory
           </button>
-        </div>
+        </nav>
       </div>
 
-      <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-stone)] p-4 space-y-2.5">
-        <div className="flex items-center justify-between text-xs wp-mono">
-          <span className="text-[11px] mono-eyebrow text-[var(--wp-muted)]">Engine Health</span>
-          <span className="text-[var(--wp-done)] font-semibold">{phaseLabel}</span>
+      <div className="px-2 space-y-2 text-xs">
+        <div className="flex items-center justify-between gap-2 text-[var(--wp-muted)]">
+          <span>Local model</span>
+          <span className="text-[var(--wp-smoke)] truncate">{loadedModel}</span>
         </div>
-
-        <div className="space-y-1.5 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--wp-smoke)]">Ollama</span>
-            <span className="wp-mono font-medium text-[var(--wp-ink)] truncate">
-              {loadedModel}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--wp-smoke)]">Gemini{geminiKey ? ` · ${geminiKey}` : " Tier 4"}</span>
-            <span className="wp-mono font-medium text-[var(--wp-ink)]">
-              {geminiKey === "FREE" && geminiFree
-                ? `${geminiFree.requests} / ${geminiFree.limit}`
-                : `${geminiUsed} / ${geminiCap}`}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--wp-smoke)]">Submit Gate</span>
-            <span className="wp-mono font-semibold text-[var(--wp-done)]">ARMED</span>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={onToggleDemoMode}
-          className="tactile-btn w-full py-2 px-3 rounded-full border border-[var(--wp-border)] bg-[var(--wp-surface)] hover:border-[var(--wp-brand)] text-xs wp-mono flex items-center justify-between cursor-pointer"
-        >
-          <span className="text-[var(--wp-ink)]">Demo Mode</span>
-          <span
-            className={
-              demoMode
-                ? "text-[var(--wp-brand)] font-semibold"
-                : "text-[var(--wp-muted)] font-medium"
-            }
-          >
-            {demoMode ? "ON" : "OFF"}
+        <div className="flex items-center justify-between gap-2 text-[var(--wp-muted)]">
+          <span>Gemini{geminiKey ? ` (${geminiKey})` : ""}</span>
+          <span className="text-[var(--wp-smoke)] tabular-nums">
+            {geminiKey === "free" && geminiFree
+              ? `${geminiFree.requests} / ${geminiFree.limit}`
+              : `${geminiUsed} / ${geminiCap}`}
           </span>
-        </button>
+        </div>
+        <div className="flex items-center justify-between gap-2 text-[var(--wp-muted)]">
+          <span>Submit</span>
+          <span className="text-[var(--wp-smoke)]" title="WayPoint never presses Submit. You always do.">
+            Always you
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-2 pt-2 mt-1 border-t border-[var(--wp-border)] text-[var(--wp-muted)]">
+          <span>Show demo data</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={demoMode}
+            aria-label="Show demo data"
+            onClick={onToggleDemoMode}
+            className="wp-switch cursor-pointer"
+            data-on={demoMode ? "true" : "false"}
+          />
+        </div>
       </div>
     </aside>
   );
