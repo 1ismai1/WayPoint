@@ -60,6 +60,20 @@ class Settings(BaseSettings):
     # "chromium" = always Playwright's bundled Chrome for Testing.
     browser: str = "chrome"
     chrome_path: str = ""  # optional: full path to chrome.exe
+    # AIHawk's public job database (Hugging Face feder-cr/jobs) as an extra scan
+    # source: CA/US intern + co-op roles matching the keywords, direct employer links.
+    # Reads only the title/date/location columns over HTTP ranges (no descriptions):
+    # a few MB per scan. First scan covers the last N days, later scans only new rows.
+    job_database_enabled: bool = True
+    job_database_manifest_url: str = (
+        "https://huggingface.co/datasets/feder-cr/jobs/resolve/main/library/manifest.json"
+    )
+    job_database_days: int = 7
+    job_database_max_jobs: int = 200  # per scan, so grading isn't flooded
+    job_database_max_download_mb: int = 400
+    # Comma-separated title keywords (empty = firmware/embedded/hardware/silicon defaults).
+    job_database_keywords: str = ""
+    job_database_cache_dir: Path = BACKEND_DIR / ".cache" / "job_database"
     sqlite_path: Path = BACKEND_DIR / "auto_applier.db"
     resumes_dir: Path = REPO_ROOT / "resumes"
     career_ops_dir: Path = REPO_ROOT / "career-ops"
