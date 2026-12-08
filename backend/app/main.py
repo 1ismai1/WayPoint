@@ -190,6 +190,39 @@ def _clear_stale_job_board_reasons(session: Session) -> None:
     session.commit()
 
 
+def _recheck_stated_terms(session: Session) -> None:
+    """Re-read the term length from the posting text for jobs graded already.
+
+    The grader used to round any term to 4/8/12/16 (a "3 Month Internship" showed as
+    a 4-month co-op). Fix the shown term and cap the fit score of jobs whose term is
+    not 4 or 8 months (status is left alone). No AI; safe to run every start.
+    """
+    from app.services.gatekeeper import TERM_MISMATCH_MAX_SCORE, _compute_tier
+    from app.services.term_detector import detect_term_months, is_wanted_term, term_label
+
+    jobs = session.scalars(select(Job).where(Job.fit_analysis_json.is_not(None))).all()
+    for job in jobs:
+        stated = detect_term_months(job.title or "", job.description or "")
+        label = term_label(stated)
+        if not label:
+            continue
+        try:
+            analysis = json.loads(job.fit_analysis_json or "{}")
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(analysis, dict) or analysis.get("term_months") == label:
+            continue
+        analysis["term_months"] = label
+        analysis["term_unknown"] = False
+        job.fit_analysis_json = json.dumps(analysis)
+        mismatch = not is_wanted_term(stated) and not any(m in (12, 16) for m in stated)
+        if mismatch and job.fit_score is not None and job.fit_score > TERM_MISMATCH_MAX_SCORE:
+            job.fit_score = TERM_MISMATCH_MAX_SCORE
+            job.career_ops_tier = max(job.career_ops_tier or 0, _compute_tier(job.fit_score))
+        logger.info("Job %s term re-read from posting: %s months", job.id, label)
+    session.commit()
+
+
 def create_app(
     *,
     settings: Settings | None = None,
@@ -358,6 +391,7 @@ def create_app(
             _reject_stale_scored_jobs(session)
             _reject_low_user_grades(session)
             _clear_stale_job_board_reasons(session)
+            _recheck_stated_terms(session)
 
         if start_scheduler and not scheduler.running:
             scheduler.start()

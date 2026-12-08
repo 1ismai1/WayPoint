@@ -39,3 +39,12 @@ const STATUS_NAMES: Record<JobStatus, string> = {
 export function statusName(status: JobStatus | string): string {
   return STATUS_NAMES[status as JobStatus] || String(status).toLowerCase().replace(/_/g, " ");
 }
+
+/** "3-month term (not 4/8)" / "8-month term" / null when the term is unknown. */
+export function termText(term: string | number | null | undefined): string | null {
+  const value = term === null || term === undefined ? "" : String(term).trim();
+  if (!value || value === "unknown") return null;
+  const months = (value.match(/\d+/g) || []).map(Number);
+  const wanted = months.some((m) => m === 4 || m === 8);
+  return `${value}-month term${months.length && !wanted ? " (not 4/8)" : ""}`;
+}

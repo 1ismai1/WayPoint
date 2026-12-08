@@ -1,5 +1,5 @@
 import type { Job, JobStatus } from "../types";
-import { atsName } from "../utils/labels";
+import { atsName, termText } from "../utils/labels";
 import { safeExternalUrl } from "../utils/url";
 
 interface KanbanViewProps {
@@ -83,10 +83,7 @@ export function KanbanView({
                     <div className="text-xs text-[var(--wp-muted)] py-8 text-center">Nothing here</div>
                   ) : (
                     items.map((j) => {
-                      const termText =
-                        j.term_months && j.term_months !== "unknown"
-                          ? `${j.term_months}-month`
-                          : "Term ?";
+                      const termLabel = termText(j.term_months) || "Term ?";
                       return (
                         <div
                           key={j.id}
@@ -118,7 +115,7 @@ export function KanbanView({
 
                           <div className="px-3 pb-2.5 -mt-1.5 flex items-center justify-between gap-2 text-xs text-[var(--wp-muted)]">
                             <span className="truncate">
-                              {atsName(j.ats_type)} · {termText}
+                              {atsName(j.ats_type)} · {termLabel}
                             </span>
                             <a
                               href={safeExternalUrl(j.url)}

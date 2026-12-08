@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { DEMO_RESUMES } from "../data/demoData";
 import type { AutoApplyEvent, DraftedAnswer, Job } from "../types";
-import { atsName, statusName } from "../utils/labels";
+import { atsName, statusName, termText } from "../utils/labels";
 import { safeExternalUrl } from "../utils/url";
 import { LiveCdpStage } from "./LiveCdpStage";
 import { QuickLinkComposer } from "./QuickLinkComposer";
@@ -200,10 +200,7 @@ export function ReviewQueueView({
             ) : (
               queueJobs.map((j) => {
                 const active = displayJob?.id === j.id;
-                const termLabel =
-                  j.term_months && j.term_months !== "unknown"
-                    ? `${j.term_months}-month`
-                    : j.notes || "Term ?";
+                const termLabel = termText(j.term_months) || j.notes || "Term ?";
                 const canReject = Boolean(onRejectJob) && j.status !== "REJECTED";
                 return (
                   <div
@@ -317,8 +314,7 @@ export function ReviewQueueView({
                     <p className="text-xs text-white/75 pt-1">
                       {displayJob.location || "Remote / Flexible"} ·{" "}
                       {displayJob.posted_at ? `Posted ${displayJob.posted_at} · ` : ""}
-                      {displayJob.notes ||
-                        (displayJob.term_months ? `${displayJob.term_months}-Mo Co-op` : "Co-op")}
+                      {displayJob.notes || termText(displayJob.term_months) || "Term not stated"}
                     </p>
                   </div>
 

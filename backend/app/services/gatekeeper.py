@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.services.llm_client import OllamaClient
 from app.services.profile_store import CandidateProfile, ProfileStore, strip_secret_keys
+from app.services.term_detector import detect_term_months, is_wanted_term, term_label
 
 _DEFENSE_CONTRACTOR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("L3Harris", re.compile(r"\bl3\s*harris\b", re.IGNORECASE)),
@@ -81,7 +82,8 @@ _GATEKEEPER_SYSTEM_PROMPT = """You are the Career-Ops Gatekeeper for an Embedded
 Evaluate the job posting strictly against the candidate profile using the Career-Ops A-H rubric:
 A: Core Firmware & Embedded Systems Fit (bare-metal C/C++, STM32, RTOS, drivers)
 B: Hardware / PCB / Bring-Up & Silicon Validation Alignment (Altium, KiCad, FPGA/Verilog, lab equipment)
-C: Co-op / Intern Level & Term Eligibility (4-month or 8-month ONLY; 12/16-month is disqualified)
+C: Co-op / Intern Level & Term Eligibility (4-month or 8-month ONLY; 12/16-month is disqualified;
+   other lengths such as a 3-month / 12-week or 6-month internship are a term mismatch: C = 1-2)
 D: Work Authorization & J-1 / Canadian Eligibility (flag security clearance or US-citizenship-only locks)
 E: Domain & Non-Defense Compliance (reject defense contractors)
 F: Flagship Proof-Point Overlap (OTA bootloader, DMA/FatFS telemetry logger, custom PCB)
@@ -136,7 +138,7 @@ career_ops_tier is 1 (best) to 5 (worst).
 Always return strict JSON with no extra commentary."""
 
 _GATEKEEPER_SCHEMA_HINT = """{
-  "term_months": "4 | 8 | 12 | 16 | unknown",
+  "term_months": "term length in months exactly as the posting states it (e.g. 3, 4, 6, 8, 12, 16) or unknown; never round a 3-month internship up to 4",
   "clearance_or_citizenship_required": false,
   "defense_contractor": false,
   "reject_reason": null,
@@ -159,7 +161,8 @@ class GatekeeperResult(BaseModel):
     """Structured Stage 1 + Stage 2 Gatekeeper decision and Career-Ops A-H evaluation."""
 
     decision: Literal["REJECTED", "READY_FOR_REVIEW", "SCOUTED"]
-    term_months: Literal["4", "8", "12", "16", "unknown"] = "unknown"
+    # Months as the posting states them ("3", "4", "8", "12", "3-6") or "unknown".
+    term_months: str = "unknown"
     term_unknown: bool = False
     fit_score: int = 0
     career_ops_tier: int = 0
@@ -231,22 +234,29 @@ def _compute_tier(fit_score: int) -> int:
 
 
 _TERM_VALUE_RE = re.compile(
-    r"^\s*(4|8|12|16)(?:\.0+)?(?:\s*[-–—]?\s*(?:months?|mos?))?\s*$",
+    r"^\s*(\d{1,2})(?:\.0+)?(?:\s*[-–—]?\s*(?:months?|mos?))?\s*$",
     re.IGNORECASE,
 )
+# A known term that is not 4 or 8 months (e.g. a 3-month summer internship) is never
+# auto-queued: it stays a "maybe" (Scouted) at most.
+TERM_MISMATCH_MAX_SCORE = 69
 
 
-def _normalize_term(raw_term: Any) -> tuple[Literal["4", "8", "12", "16", "unknown"], bool]:
+def _normalize_term(raw_term: Any) -> tuple[str, bool]:
     if raw_term is None or isinstance(raw_term, bool):
         return "unknown", True
     if isinstance(raw_term, (int, float)):
-        if float(raw_term).is_integer() and int(raw_term) in {4, 8, 12, 16}:
-            return str(int(raw_term)), False  # type: ignore[return-value]
+        if float(raw_term).is_integer() and 1 <= int(raw_term) <= 24:
+            return str(int(raw_term)), False
         return "unknown", True
     match = _TERM_VALUE_RE.match(str(raw_term))
-    if match:
-        return match.group(1), False  # type: ignore[return-value]
+    if match and 1 <= int(match.group(1)) <= 24:
+        return str(int(match.group(1))), False
     return "unknown", True
+
+
+def _term_numbers(term: str) -> list[int]:
+    return [int(n) for n in re.findall(r"\d+", term or "")]
 
 
 def _coerce_bool(value: Any, default: bool = False) -> bool:
@@ -472,6 +482,18 @@ class Gatekeeper:
         )
 
         term_months, term_unknown = _normalize_term(raw.get("term_months"))
+        # What the posting itself says beats the model's reading (it used to round a
+        # "3 Month Internship" to 4).
+        stated = detect_term_months(job_title, jd_text)
+        if stated:
+            term_months, term_unknown = term_label(stated) or term_months, False
+        term_set = stated or _term_numbers(term_months)
+        term_mismatch = (
+            not term_unknown
+            and bool(term_set)
+            and not is_wanted_term(term_set)
+            and not any(m in (12, 16) for m in term_set)
+        )
 
         try:
             raw_score = raw.get("fit_score", 0)
@@ -485,6 +507,8 @@ class Gatekeeper:
             from_rubric = rubric_fit_score(raw.get("rubric"))
             if from_rubric is not None:
                 fit_score = from_rubric
+        if term_mismatch:
+            fit_score = min(fit_score, TERM_MISMATCH_MAX_SCORE)
 
         try:
             raw_tier = raw.get("career_ops_tier")
@@ -495,6 +519,8 @@ class Gatekeeper:
                 career_ops_tier = _compute_tier(fit_score)
         except (TypeError, ValueError, OverflowError):
             career_ops_tier = _compute_tier(fit_score)
+        if term_mismatch:
+            career_ops_tier = max(career_ops_tier, _compute_tier(fit_score))
 
         clearance_locked = _coerce_bool(raw.get("clearance_or_citizenship_required"), default=False)
         defense_flag = _coerce_bool(raw.get("defense_contractor"), default=False)
@@ -514,7 +540,9 @@ class Gatekeeper:
                 reject_reason_str
                 or "Security clearance or restricted citizenship required."
             )
-        elif term_months in {"12", "16"}:
+        elif term_months in {"12", "16"} or (
+            term_set and all(m in (12, 16) for m in term_set)
+        ):
             decision = "REJECTED"
             reject_reason = (
                 reject_reason_str

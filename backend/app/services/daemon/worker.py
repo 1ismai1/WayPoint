@@ -16,8 +16,8 @@ from app.services.auto_apply.choice_answers import home_area, location_rank
 from app.db.models import VALID_TRANSITIONS, DaemonState, Job, JobStatus
 from app.services.auto_apply import AutoApplyOrchestrator
 from app.services.gatekeeper import Gatekeeper, GatekeeperResult
-from app.services.jd_fetcher import fetch_job_description
-from app.services.posting_date_finder import find_posted_date
+from app.services.jd_fetcher import fetch_job_description, is_job_board_url
+from app.services.posting_date_finder import board_dated, find_posted_date
 
 if TYPE_CHECKING:
     from app.services.daemon.scout import ScoutService
@@ -244,32 +244,50 @@ class AutopilotWorker:
         return counters
 
     async def _fill_posted_date(self, job_id: int, client: httpx.AsyncClient) -> str | None:
-        """Look up when the job was posted if the scan source gave no date."""
+        """Look up when the job was posted.
+
+        Jobs with no date: try the employer posting, then the listing. Jobs dated by a
+        job board (LinkedIn/Indeed show the latest *repost* date): check the employer
+        posting and keep the earlier date, since that is when the job really went up.
+        """
         with self.db_session_factory() as session:
             job = session.get(Job, job_id)
-            if job is None or job.posted_at:
+            if job is None:
                 return None
-            urls = [job.url, job.listing_url]
+            current = job.posted_at
+            if not current:
+                urls = [job.url, job.listing_url]
+            elif board_dated(job.source, job.url, job.listing_url) and not is_job_board_url(job.url or ""):
+                urls = [job.url]
+            else:
+                return None
         try:
             found = await find_posted_date(urls, client)
         except Exception as exc:  # noqa: BLE001 - a date is a nice-to-have
             logger.info("Posted-date lookup failed for job %s: %s", job_id, exc)
             return None
-        if found:
-            with self.db_session_factory() as session:
-                job = session.get(Job, job_id)
-                if job is not None and not job.posted_at:
-                    job.posted_at = found
-                    session.commit()
+        if not found or (current and found >= current):
+            return None
+        with self.db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is not None and (not job.posted_at or found < job.posted_at):
+                job.posted_at = found
+                session.commit()
         return found
 
     async def backfill_posted_dates(self, limit: int | None = None) -> dict[str, int]:
-        """Find posting dates for open jobs that have none (no AI, network only)."""
+        """Find posting dates for open jobs that have none, and replace job-board
+        (repost) dates with the employer posting's date (no AI, network only)."""
         with self.db_session_factory() as session:
             query = (
                 select(Job.id)
-                .where(Job.posted_at.is_(None), Job.status != JobStatus.REJECTED.value)
-                .order_by(Job.id.desc())
+                .where(
+                    Job.status != JobStatus.REJECTED.value,
+                    Job.posted_at.is_(None)
+                    | Job.source.like("jobspy%")
+                    | Job.listing_url.is_not(None),
+                )
+                .order_by(Job.posted_at.is_not(None), Job.id.desc())
             )
             ids = list(session.scalars(query).all())
         if limit is not None:
