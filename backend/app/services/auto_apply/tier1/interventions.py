@@ -32,10 +32,13 @@ def answered_field(field: dict[str, Any]) -> dict[str, Any] | None:
         if not raw_val:
             return None
         answer = (field.get("selected_text") or raw_val).strip()
-    elif field_type in ("checkbox", "radio"):
+    elif field_type == "radio":
         if not field.get("checked"):
             return None
-        answer = (field.get("value") or "Yes").strip() if field_type == "radio" else "Yes"
+        answer = (field.get("value") or "Yes").strip()
+    elif field_type == "checkbox":
+        # "No" too, so un-ticking a box WayPoint ticked counts as a correction.
+        answer = "Yes" if field.get("checked") else "No"
     else:
         answer = (field.get("value") or "").strip()
     if not answer:
@@ -112,6 +115,8 @@ async def capture_user_interventions(
                         field_type = field.get("field_type", "")
                         if on_field is not None:
                             on_field({k: seen[k] for k in ("label", "field_type", "answer")})
+                        if field_type == "checkbox" and answer == "No":
+                            continue  # answer memory only learns ticked boxes
 
                         existing = memory_store.lookup_best(label, ats_scope=ats_scope)
                         if existing == answer:

@@ -83,3 +83,47 @@ def test_export_writes_drop_in_chat_rows(tmp_path):
     assert json.loads(grade["messages"][2]["content"])["fit_score"] == 75
     assert "Write C." in grade["messages"][1]["content"]
 
+
+
+def test_unticked_checkbox_is_a_correction_only_if_waypoint_ticked_it():
+    from app.services.auto_apply.tier1.interventions import answered_field
+
+    box = {"label": "Send me job alerts", "field_type": "checkbox", "checked": False}
+    assert answered_field(box)["answer"] == "No"
+    td.set_current_job(11, "workday", "x.myworkdayjobs.com")
+    td.log_field({"label": "I agree to the terms", "field_type": "checkbox"}, "Yes", tier=1, source="profile")
+    counts = td.log_final_answers(11, [
+        {"label": "I agree to the terms", "field_type": "checkbox", "answer": "No"},
+        {"label": "Send me job alerts", "field_type": "checkbox", "answer": "No"},
+    ])
+    assert counts == {"confirmed": 0, "corrected": 1, "human_only": 0}
+
+
+def test_workday_chip_box_reads_the_picked_chips():
+    import asyncio
+
+    from playwright.async_api import async_playwright
+
+    from app.services.auto_apply.edit_watcher import read_snapshot
+
+    html = """
+    <label for="src">How Did You Hear About Us?</label>
+    <div data-automation-id="multiSelectContainer">
+      <div data-automation-id="selectedItem">Job Board</div>
+      <input id="src" data-automation-id="searchBox" value="">
+    </div>
+    <label for="t"><input id="t" type="checkbox"> I agree</label>"""
+
+    async def run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page()
+            await page.set_content(html)
+            snap = await read_snapshot(page)
+            await browser.close()
+            return snap
+
+    snap = asyncio.run(run())
+    answers = {v["label"]: v["answer"] for v in snap.values()}
+    assert answers.get("How Did You Hear About Us?") == "Job Board"
+    assert answers.get("I agree") == "No"

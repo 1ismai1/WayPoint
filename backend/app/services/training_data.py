@@ -164,6 +164,8 @@ def log_final_answers(job_id: int, finals: Iterable[dict[str, Any]], how: str = 
         if not label or not answer or str(f.get("field_type") or "") in _SKIP_TYPES:
             continue
         ours = filled.get(_key(label))
+        if ours is None and str(f.get("field_type")) == "checkbox" and answer.lower() == "no":
+            continue  # a box nobody ticked says nothing
         if ours is None:
             status = "human_only"
         elif _key(ours.get("answer", "")) == _key(answer):
