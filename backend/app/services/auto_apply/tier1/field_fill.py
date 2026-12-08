@@ -1,0 +1,384 @@
+"""Fill form fields: text, selects, custom dropdowns, radios, checkboxes and resume uploads."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from pathlib import Path
+from typing import Any
+
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Frame, Page, async_playwright
+
+from app.services.ats_detector import ATSType
+from app.services.auto_apply.choice_answers import answer_choice, match_option
+from app.services.auto_apply.tier1.page_inspect import _INSPECT_CONTROLS_JS
+from app.services.auto_apply.tier1.profile_values import (
+    _is_current_job_end,
+    _is_non_resume_file_slot,
+    _match_select_option,
+    _norm,
+    _resolve_profile_value,
+)
+from app.services.profile_store import CandidateProfile
+
+logger = logging.getLogger(__name__)
+
+
+class FieldFillMixin:
+    """Put profile / memory / model answers into the visible form fields."""
+
+    async def apply_answers(
+        self, cdp_url: str, page_url: str | None, answers: list[tuple[dict[str, Any], str]]
+    ) -> list[int]:
+        """Put model-picked answers into the open form. Returns the indexes applied.
+
+        Clicks only options/fields named by the answers: never a button, so the
+        Submit guardrail isn't in play.
+        """
+        from app.services.auto_apply.screening import _pick_page
+
+        done: list[int] = []
+        if not answers:
+            return done
+        async with async_playwright() as p:
+            browser = await p.chromium.connect_over_cdp(cdp_url)
+            try:
+                pages = [pg for ctx in browser.contexts for pg in ctx.pages]
+                page = _pick_page(pages, page_url)
+                if page is None:
+                    return done
+                for idx, (field, value) in enumerate(answers):
+                    for frame in page.frames:
+                        try:
+                            if await self._apply_one(frame, page, field, value):
+                                done.append(idx)
+                                break
+                        except PlaywrightError as exc:
+                            logger.debug("apply %r failed: %r", field.get("label"), exc)
+            finally:
+                await browser.close()  # disconnect only
+        return done
+
+    async def _apply_one(self, frame: Any, page: Page, field: dict[str, Any], value: str) -> bool:
+        kind = field.get("field_type", "text")
+        fid, name = field.get("id") or "", field.get("name") or ""
+        if kind == "radio":
+            return bool(await frame.evaluate(
+                """([name, want]) => {
+                  const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                  const radios = Array.from(document.querySelectorAll(`input[type="radio"][name="${CSS.escape(name)}"]`));
+                  for (const r of radios) {
+                    const lab = r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`);
+                    const text = lab ? lab.textContent : (r.closest('label')?.textContent || r.getAttribute('aria-label') || r.value);
+                    if (norm(text) === norm(want) || norm(r.getAttribute('aria-label')).startsWith(norm(want) + ',')) {
+                      (lab || r).click();
+                      if (!r.checked) r.click();
+                      return r.checked;
+                    }
+                  }
+                  return false;
+                }""",
+                [name, value],
+            ))
+        sel = f'[id="{fid}"]' if fid else (f'[name="{name}"]' if name else "")
+        if not sel:
+            return False
+        loc = frame.locator(sel).first
+        if await loc.count() == 0:
+            return False
+        if field.get("tag") == "select" or kind == "select":
+            await loc.select_option(label=value, timeout=3000)
+            return True
+        if kind == "checkbox":
+            if _norm(value) in {"yes", "true", "1", "checked", "i agree", "agree"}:
+                await loc.evaluate("(el) => { if (!el.checked) el.click(); return el.checked; }")
+                return True
+            return False
+        if kind == "dropdown":
+            return await self._choose_dropdown(frame, loc, value)
+        await loc.fill(value, timeout=3000)
+        return True
+
+    async def _visible_options(self, root: Any) -> tuple[Any, list[str]]:
+        options = root.locator('[role="option"]:visible')
+        n = min(await options.count(), 80)
+        texts = [re.sub(r"\s+", " ", (await options.nth(k).inner_text()) or "").strip() for k in range(n)]
+        return options, texts
+
+    async def _dropdown_options(self, root: Any, locator: Any) -> list[str]:
+        """Open a custom dropdown, read its options, close it. [] for search-as-you-type lists."""
+        try:
+            await locator.click(timeout=2000)
+            await locator.page.wait_for_timeout(400)
+            _, texts = await self._visible_options(root)
+            await locator.press("Escape")
+        except PlaywrightError:
+            return []
+        return [t for t in texts if t and not re.match(r"^(no options|loading)", t, re.I)]
+
+    async def _shown_choice(self, locator: Any) -> str:
+        return str(await locator.evaluate(
+            """(el) => {
+              const ctl = el.closest('[class*="__control"], [class*="-control"], .v-field, .v-select, .select2-container');
+              if (!ctl) return el.value || '';
+              const sv = ctl.querySelector('[class*="single-value"], [class*="singleValue"], .v-select__selection, .select2-selection__rendered');
+              return ((sv ? sv.textContent : ctl.innerText) || el.value || '').replace(/\\s+/g, ' ').trim();
+            }"""
+        ) or "")
+
+    async def _choose_dropdown(self, root: Any, locator: Any, value: str) -> bool:
+        """Open, pick the matching option (typing to search if needed), and check it stuck."""
+        try:
+            await locator.click(timeout=3000)
+            await locator.page.wait_for_timeout(400)
+            options, texts = await self._visible_options(root)
+            hit = match_option(texts, value)
+            if hit is None:
+                # Long or async lists (schools): type to filter, then match again.
+                await locator.fill("")
+                await locator.type(value[:30], delay=25)
+                await locator.page.wait_for_timeout(1000)
+                options, texts = await self._visible_options(root)
+                hit = match_option(texts, value)
+            if hit is None:
+                await locator.fill("")
+                await locator.press("Escape")
+                return False
+            await options.nth(texts.index(hit)).click(timeout=3000)
+            await locator.page.wait_for_timeout(250)
+            shown = _norm(await self._shown_choice(locator))
+            ok = bool(shown) and (_norm(hit) in shown or shown in _norm(hit))
+            if not ok:
+                logger.info("Dropdown %r: picked %r but it shows %r", value, hit, shown)
+            return ok
+        except PlaywrightError as exc:
+            logger.debug("Dropdown pick %r failed: %r", value, exc)
+            return False
+
+    async def _click_radio(self, locator: Any) -> bool:
+        """Pick a radio; styled widgets (Eightfold) cover the input, so fall back
+        to its label, then a DOM click. True once the input reads checked."""
+        try:
+            await locator.check(timeout=1500)
+            return True
+        except PlaywrightError:
+            pass
+        try:
+            return bool(await locator.evaluate(
+                """(el) => {
+                  const lab = el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+                  (lab || el).click();
+                  if (!el.checked) el.click();
+                  return el.checked;
+                }"""
+            ))
+        except PlaywrightError:
+            return False
+
+    async def _fill_visible_fields(
+        self,
+        root: Page | Frame,
+        ats_type: ATSType,
+        resume_path: Path,
+        profile: CandidateProfile,
+        tenant_host: str,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """Fill, then look again: answers can reveal new fields (Eightfold shows
+        Legal Name / Address only after earlier questions are answered)."""
+        total = 0
+        remaining: list[dict[str, Any]] = []
+        for _ in range(3):
+            filled, remaining = await self._fill_visible_fields_once(
+                root, ats_type, resume_path, profile, tenant_host
+            )
+            total += filled
+            if filled == 0:
+                break
+            await asyncio.sleep(0.4)  # let the page render what the answers revealed
+        return total, remaining
+
+    async def _fill_visible_fields_once(
+        self,
+        root: Page | Frame,
+        ats_type: ATSType,
+        resume_path: Path,
+        profile: CandidateProfile,
+        tenant_host: str,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        fields: list[dict[str, Any]] = await root.evaluate(_INSPECT_CONTROLS_JS)
+        filled_count = 0
+        remaining: list[dict[str, Any]] = []
+        radio_groups: dict[str, dict[str, Any]] = {}
+        answered_groups: set[str] = set()
+
+        # Radio questions: pick the option from the profile first (no LLM).
+        by_group: dict[str, list[dict[str, Any]]] = {}
+        for f in fields:
+            if f.get("field_type") == "radio":
+                key = f.get("name") or f.get("question") or f.get("id", "")
+                by_group.setdefault(key, []).append(f)
+        radio_pick: dict[str, str | None] = {}
+        for key, group in by_group.items():
+            question = group[0].get("question") or ""
+            labels = [g.get("label", "") for g in group]
+            pick = answer_choice(question, labels, profile) if question else None
+            if pick is None and question:
+                hint = _resolve_profile_value({**group[0], "label": question}, profile) or (
+                    self.memory_store.lookup_best(question, ats_scope=tenant_host)
+                    or self.memory_store.lookup_best(question, ats_scope=ats_type)
+                )
+                if hint:
+                    pick = match_option(labels, str(hint))
+            radio_pick[key] = pick
+
+        for field in fields:
+            field_type = field.get("field_type", "")
+            token = field["token"]
+            if _is_current_job_end(field, profile):
+                continue  # still working there: no end date
+            locator = root.locator(f'[data-wp-field-id="{token}"]')
+
+            if field_type == "password":
+                continue
+
+            if field_type == "dropdown":
+                if not field.get("value", "").strip():
+                    hint = _resolve_profile_value(field, profile)
+                    question = " ".join(
+                        x for x in (field.get("section", ""), field.get("label", "")) if x
+                    )
+                    options = await self._dropdown_options(root, locator)
+                    pick = answer_choice(question, options, profile) if options else None
+                    if pick is None and hint:
+                        pick = match_option(options, str(hint)) if options else str(hint)
+                    if pick and await self._choose_dropdown(root, locator, pick):
+                        filled_count += 1
+                        continue
+                    if field.get("required") or hint:
+                        remaining.append(
+                            {
+                                "label": field.get("label", ""),
+                                "question": question,
+                                "field_type": "dropdown",
+                                "name": field.get("name", ""),
+                                "id": field.get("id", ""),
+                                "required": bool(field.get("required")),
+                                "suggested_answer": hint or "",
+                                "options": options[:60],
+                            }
+                        )
+                continue
+
+            if field_type == "file":
+                file_meta = " ".join(
+                    [
+                        str(field.get("label") or ""),
+                        str(field.get("question") or ""),
+                        str(field.get("name") or ""),
+                        str(field.get("id") or ""),
+                    ]
+                ).lower()
+                is_non_resume_upload = _is_non_resume_file_slot(file_meta)
+                if not is_non_resume_upload and not field.get("has_file") and resume_path.is_file():
+                    await locator.set_input_files(str(resume_path))
+                    filled_count += 1
+                elif field.get("required") and not field.get("has_file"):
+                    remaining.append(
+                        {
+                            "label": field.get("label", ""),
+                            "field_type": "file",
+                            "name": field.get("name", ""),
+                            "id": field.get("id", ""),
+                            "required": True,
+                        }
+                    )
+                continue
+
+            already_filled = (
+                bool(field.get("checked") or field.get("group_checked"))
+                if field_type in ("checkbox", "radio")
+                else bool(field.get("value", "").strip())
+            )
+            if already_filled:
+                continue
+
+            group_key = field.get("name") or field.get("question") or field.get("id", "")
+            if field_type == "radio" and group_key in answered_groups:
+                continue
+            # A Yes/No radio is answered from its question, not its "Yes" label.
+            ask = field
+            if field_type == "radio" and field.get("question"):
+                ask = {**field, "label": field["question"]}
+            if field_type == "radio":
+                resolved = radio_pick.get(group_key)
+            else:
+                resolved = _resolve_profile_value(ask, profile)
+            if not resolved and field_type != "radio" and ask.get("label"):
+                resolved = self.memory_store.lookup_best(
+                    ask["label"], ats_scope=tenant_host
+                ) or self.memory_store.lookup_best(ask["label"], ats_scope=ats_type)
+            if not resolved and field.get("tag") == "select" and ask.get("label"):
+                resolved = answer_choice(
+                    ask["label"],
+                    [o.get("text", "") for o in field.get("options", []) if o.get("value")],
+                    profile,
+                )
+
+            did_fill = False
+            if resolved:
+                if field.get("tag") == "select":
+                    option_val = _match_select_option(
+                        field.get("options", []), resolved
+                    )
+                    if option_val is None:
+                        texts = [o.get("text", "") for o in field.get("options", [])]
+                        hit = match_option(texts, str(resolved))
+                        if hit is not None:
+                            option_val = next(
+                                o["value"] for o in field["options"] if o.get("text") == hit
+                            )
+                    if option_val is not None:
+                        await locator.select_option(value=option_val)
+                        did_fill = True
+                elif field_type == "checkbox":
+                    if _norm(resolved) in {"yes", "true", "1", "checked"}:
+                        await locator.check()
+                        did_fill = True
+                elif field_type == "radio":
+                    if field.get("label", "") == resolved:
+                        if await self._click_radio(locator):
+                            did_fill = True
+                            answered_groups.add(group_key)
+                else:
+                    await locator.fill(str(resolved))
+                    did_fill = True
+
+            if did_fill:
+                filled_count += 1
+            elif field_type == "radio":
+                # One entry per unanswered question, with its options, for Tier 2.
+                if field.get("required") or resolved:
+                    radio_groups.setdefault(group_key, {
+                        "label": ask.get("label", ""),
+                        "field_type": "radio",
+                        "name": field.get("name", ""),
+                        "id": field.get("id", ""),
+                        "required": bool(field.get("required")),
+                        "suggested_answer": resolved or "",
+                        "options": [],
+                    })["options"].append(field.get("label", ""))
+            elif field.get("required"):
+                remaining.append(
+                    {
+                        "label": ask.get("label", ""),
+                        "field_type": field_type,
+                        "name": field.get("name", ""),
+                        "id": field.get("id", ""),
+                        "required": True,
+                    }
+                )
+
+        remaining.extend(g for k, g in radio_groups.items() if k not in answered_groups)
+        return filled_count, remaining

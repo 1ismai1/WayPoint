@@ -1,0 +1,229 @@
+"""Map form fields to profile answers (pure functions, no browser)."""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+from app.services.profile_store import CandidateProfile
+
+logger = logging.getLogger(__name__)
+
+_NON_RESUME_FILE_TOKENS = (
+    "cover letter",
+    "cover_letter",
+    "coverletter",
+    "transcript",
+    "portfolio",
+    "writing sample",
+    "reference",
+    "photo",
+    "headshot",
+    "diploma",
+    "certificate",
+    "other document",
+)
+
+
+def _is_non_resume_file_slot(meta: str) -> bool:
+    """Return True if a file upload input is for a non-resume document (e.g. cover letter)."""
+    low = (meta or "").lower()
+    if any(tok in low for tok in _NON_RESUME_FILE_TOKENS):
+        return not ("resume" in low or "cv" in low)
+    return False
+
+
+def _norm(value: str) -> str:
+    return re.sub(r"\s+", " ", (value or "").strip().lower())
+
+
+def _resolve_last_name(profile: CandidateProfile) -> str:
+    if profile.last_name.strip():
+        return profile.last_name.strip()
+    parts = profile.full_name.strip().split()
+    return parts[-1] if len(parts) > 1 else ""
+
+
+def _split_identifier(value: str) -> str:
+    """Turn addressSection_city / first-name / legalName.lastName into spaced words."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", value or "")
+    return _norm(re.sub(r"[_\-.:\[\]]+", " ", spaced))
+
+
+_US_MENTION_RE = re.compile(
+    r"united states|\busa\b|\bu\.s\.?(?:a\.?)?(?=\W|$)|\bus\s+(?:citizen|work|employ|based|person)"
+    r"|\b(?:in|within|the)\s+(?:the\s+)?us\b|\(us\)"
+)
+
+
+def _mentions_us(meta: str) -> bool:
+    """True when a question is about the United States (not the pronoun "us")."""
+    return bool(_US_MENTION_RE.search(meta))
+
+
+_NOT_JOB = object()
+_MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June", "July",
+    "August", "September", "October", "November", "December",
+]
+
+
+def _is_employment_field(field: dict[str, Any], meta: str) -> bool:
+    section = _norm(field.get("section", ""))
+    return bool(
+        re.search(r"employ|experience|work history|current job|professional", section)
+        or re.search(r"\b(employer|company name|job title|current (role|job|employer))\b", meta)
+    )
+
+
+def _is_current_job_end(field: dict[str, Any], profile: CandidateProfile) -> bool:
+    """An Employment "End date" while you still work there: leave it empty."""
+    if not (profile.currently_employed and profile.current_employer):
+        return False
+    meta = _norm(" ".join(str(field.get(k, "")) for k in ("label", "name", "id")))
+    return bool(re.search(r"\bend\b", meta)) and _is_employment_field(field, meta)
+
+
+def _employment_value(field: dict[str, Any], meta: str, profile: CandidateProfile) -> Any:
+    """Answer from the current job, or _NOT_JOB when the field isn't about employment."""
+    if not profile.current_employer or not _is_employment_field(field, meta):
+        return _NOT_JOB
+    if field.get("field_type") == "checkbox" and re.search(r"current|present|still work", meta):
+        return "Yes" if profile.currently_employed else None
+    if re.search(r"describ|responsibilit|duties|summary|what did you do|accomplish", meta):
+        return profile.current_job_description or None
+    if re.search(r"company|employer|organi[sz]ation", meta):
+        return profile.current_employer
+    if re.search(r"\btitle\b|\brole\b|position", meta):
+        return profile.current_job_title or None
+    m = re.match(r"(\d{4})-(\d{1,2})", profile.current_job_start or "")
+    if m and re.search(r"\b(start|from)\b", meta):
+        year, month = m.group(1), int(m.group(2))
+        if "month" in meta:
+            return _MONTH_NAMES[month - 1]
+        if "year" in meta:
+            return year
+        return f"{month:02d}/{year}"
+    if re.search(r"\b(end|to)\b", meta) and profile.currently_employed:
+        return None
+    return _NOT_JOB
+
+
+def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> str | None:
+    label = _norm(field.get("label", ""))
+    raw_attrs = [field.get("name", ""), field.get("id", ""), field.get("automation_id", "")]
+    meta = " ".join(
+        [label]
+        + [_norm(v) for v in raw_attrs]
+        + [_split_identifier(v) for v in raw_attrs]
+        + [_norm(field.get("placeholder", ""))]
+    )
+
+    # School/company "name" questions are not your name (ids like ...SchoolName
+    # used to match "lname").
+    if any(tok in meta for tok in ("school", "university", "college", "institution")):
+        return profile.university or None
+    job = _employment_value(field, meta, profile)
+    if job is not _NOT_JOB:
+        return job
+    if re.search(r"\b(first[ _]?name|fname|given[ _-]?name)\b", meta):
+        return profile.first_name or None
+    if re.search(r"\b(last[ _]?name|lname|surname|family[ _-]?name)\b", meta):
+        return _resolve_last_name(profile) or None
+    if "full name" in meta or (
+        re.search(r"\bname\b", meta)
+        and not any(
+            ex in meta
+            for ex in ("first", "last", "company", "school", "university", "user", "file")
+        )
+    ):
+        return profile.full_name or None
+    if "email" in meta or "e-mail" in meta:
+        return profile.email or None
+    if any(tok in meta for tok in ("phone", "telephone", "mobile")):
+        return profile.phone or None
+    if "linkedin" in meta:
+        return profile.linkedin_url or None
+    if "github" in meta:
+        return profile.github_url or profile.portfolio_url or None
+    if any(tok in meta for tok in ("portfolio", "website", "personal site")):
+        return profile.portfolio_url or None
+    if any(tok in meta for tok in ("authorized", "work auth", "eligible to work", "legally")):
+        if "canada" in meta:
+            return "Yes" if profile.work_authorization_canada else "No"
+        if _mentions_us(meta):
+            return "Yes" if profile.work_authorization_us else "No"
+        country = getattr(profile, "job_country", None)
+        if country == "US":
+            return "Yes" if profile.work_authorization_us else "No"
+        if country == "Canada":
+            return "Yes" if profile.work_authorization_canada else "No"
+        if profile.work_authorization_canada == profile.work_authorization_us:
+            return "Yes" if profile.work_authorization_canada else "No"
+        return None
+
+    if "sponsorship" in meta or "sponsor" in meta:
+        if "canada" in meta:
+            return "Yes" if profile.requires_sponsorship_canada else "No"
+        if _mentions_us(meta):
+            return "Yes" if profile.requires_sponsorship_us else "No"
+        country = getattr(profile, "job_country", None)
+        if country == "US":
+            return "Yes" if profile.requires_sponsorship_us else "No"
+        if country == "Canada":
+            return "Yes" if profile.requires_sponsorship_canada else "No"
+        return "Yes" if profile.requires_sponsorship else "No"
+
+    if any(tok in meta for tok in ("co-op", "coop", "internship program")):
+        return "Yes" if profile.enrolled_in_coop else "No"
+
+    if "gender" in meta:
+        return profile.gender or None
+    if "ethnicity" in meta or re.search(r"\brace\b", meta):
+        return profile.ethnicity or None
+    if "veteran" in meta:
+        return profile.veteran_status or None
+    if "disability" in meta:
+        return profile.disability_status or None
+
+    # Specific address parts first: Workday ids look like addressSection_city.
+    if re.search(r"\bcity\b", meta):
+        return profile.city or None
+    if re.search(r"\b(province|state|region)\b", meta) and "united states" not in meta:
+        return profile.province_state or None
+    if re.search(r"\b(postal|zip)\b", meta):
+        return profile.postal_code or None
+    if re.search(r"\bcountry\b", meta):
+        return profile.country or None
+    if re.search(r"\b(street|address)\b", meta):
+        return profile.address or None
+    if re.search(r"\blocation\b", meta):
+        return profile.location or None
+    if any(tok in meta for tok in ("university", "school", "college")):
+        return profile.university or None
+    if re.search(r"\bdegree\b", meta):
+        return profile.degree or None
+    if any(tok in meta for tok in ("major", "field of study", "discipline")):
+        return profile.major or None
+    if "graduation" in meta or "grad date" in meta:
+        return profile.graduation_date or None
+    if re.search(r"\bgpa\b", meta):
+        return profile.gpa or None
+
+    return None
+
+
+def _match_select_option(options: list[dict[str, str]], target: str) -> str | None:
+    target_norm = _norm(target)
+    if not target_norm:
+        return None
+    for opt in options:
+        if _norm(opt.get("value", "")) == target_norm or _norm(opt.get("text", "")) == target_norm:
+            return opt["value"]
+    for opt in options:
+        opt_text = _norm(opt.get("text", ""))
+        opt_val = _norm(opt.get("value", ""))
+        if target_norm in opt_text or (opt_val and target_norm in opt_val):
+            return opt["value"]
+    return None
