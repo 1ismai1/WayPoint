@@ -20,6 +20,7 @@ from app.services.gatekeeper import LOW_FIT_REJECT_BELOW, Gatekeeper, Gatekeeper
 from app.services.j1_hosts import j1_block_reason
 from app.services.jd_fetcher import fetch_job_description, is_job_board_url
 from app.services.posting_date_finder import board_dated, find_posted_date
+from app.services.posting_status import closed_reason
 
 if TYPE_CHECKING:
     from app.services.daemon.scout import ScoutService
@@ -205,6 +206,12 @@ class AutopilotWorker:
                 if j.status == JobStatus.READY_FOR_REVIEW.value
                 or (j.user_fit_score or 0) >= LOW_FIT_REJECT_BELOW
             }
+            # Closed postings are rejected without spending a grade (Gemini quota / GPU).
+            closable_ids = {
+                j.id
+                for j in pending_jobs
+                if j.status in (JobStatus.SCOUTED.value, JobStatus.READY_FOR_REVIEW.value)
+            }
 
         counters = {
             "evaluated": 0,
@@ -212,6 +219,7 @@ class AutopilotWorker:
             "rejected": 0,
             "kept_scouted": 0,
             "errors": 0,
+            "closed": 0,
         }
 
         logger.info("Grading %s job(s) with the AI...", len(batch_items))
@@ -225,6 +233,21 @@ class AutopilotWorker:
                 if self.telemetry is not None:
                     self.telemetry.record_grade_start(n, len(batch_items), job_id, company, title)
                 item_started = time.monotonic()
+                if job_id in closable_ids and await self._reject_if_closed(
+                    job_id, urls_by_id[job_id], jd_client
+                ):
+                    counters["closed"] += 1
+                    if self.telemetry is not None:
+                        self.telemetry.record_grade_tick(
+                            n,
+                            len(batch_items),
+                            0.0,  # a status check, not a grade: keep the s/job average honest
+                            job_id=job_id,
+                            company=company,
+                            score=None,
+                            decision="CLOSED",
+                        )
+                    continue
                 if not description.strip():
                     fetched = await fetch_job_description(urls_by_id[job_id], jd_client)
                     if fetched:
@@ -259,6 +282,25 @@ class AutopilotWorker:
         logger.info("Grading done: %s", counters)
 
         return counters
+
+    async def _reject_if_closed(self, job_id: int, url: str, client: httpx.AsyncClient) -> bool:
+        """Move a closed posting to Rejected (reason shown in the UI). True if it was closed."""
+        if not url.startswith(("http://", "https://")):
+            return False
+        reason = await closed_reason(url, client)
+        if not reason:
+            return False
+        with self.db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None or job.fit_score is not None:
+                return False
+            if JobStatus.REJECTED not in VALID_TRANSITIONS.get(JobStatus(job.status), set()):
+                return False
+            job.dealbreaker_reason = f"Posting closed: {reason}."
+            job.transition_to(JobStatus.REJECTED)
+            session.commit()
+        logger.info("  job %s: posting closed (%s), not graded", job_id, reason)
+        return True
 
     async def _fill_posted_date(self, job_id: int, client: httpx.AsyncClient) -> str | None:
         """Look up when the job was posted.

@@ -45,6 +45,7 @@ from app.services.gatekeeper import (
 )
 from app.services.gemini_client import GeminiClient, GeminiGrader
 from app.services.j1_hosts import J1_REJECT_REASON, j1_block_reason
+from app.services.job_database import JobDatabaseSource
 from app.services.llm_client import OllamaClient
 from app.services.memory_store import MemoryStore
 from app.services.profile_store import ProfileStore
@@ -357,10 +358,23 @@ def create_app(
         if getattr(resolved_orchestrator, "ollama_lock", None) is None:
             resolved_orchestrator.ollama_lock = ollama_lock
 
+    job_database = (
+        JobDatabaseSource(
+            resolved_settings.job_database_cache_dir,
+            manifest_url=resolved_settings.job_database_manifest_url,
+            days=resolved_settings.job_database_days,
+            max_jobs=resolved_settings.job_database_max_jobs,
+            max_download_mb=resolved_settings.job_database_max_download_mb,
+            role_keywords=resolved_settings.job_database_keywords.split(","),
+        )
+        if resolved_settings.job_database_enabled
+        else None
+    )
     resolved_scout = scout_service or ScoutService(
         db_session_factory=resolved_session_factory,  # type: ignore[arg-type]
         career_ops_bridge=resolved_bridge,
         telemetry=telemetry,
+        job_database=job_database,
     )
     resolved_worker = worker or AutopilotWorker(
         db_session_factory=resolved_session_factory,  # type: ignore[arg-type]

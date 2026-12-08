@@ -33,6 +33,9 @@ backend/*.db*
 debug_dumps/
 backend/failure_reports/
 
+# Downloaded job-database files (AIHawk feed state)
+backend/.cache/
+
 # Browser profiles (cookies, saved logins)
 browser_profile/
 chrome_profile/

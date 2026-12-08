@@ -41,6 +41,7 @@ from app.services.direct_link_finder import (
 )
 from app.services.jd_fetcher import is_job_board_url
 from app.services.memory_store import MemoryStore
+from app.services.posting_status import closed_reason
 from app.services.profile_store import ProfileStore
 
 logger = logging.getLogger(__name__)
@@ -154,6 +155,7 @@ class AutoApplyOrchestrator:
         )
         self.notifier = notifier or notify_windows
         self._resolve_apply_url = _find_direct_link
+        self._closed_reason: Any = None  # tests inject a fake; None = posting_status.closed_reason
         self._read_screening_answers = read_screening_answers
         self._list_empty_required = list_empty_required
         self._page_wants_login = page_wants_login
@@ -440,6 +442,8 @@ class AutoApplyOrchestrator:
     async def _run_job_inner(self, job_id: int, db_session_factory: sessionmaker) -> JobStatus:
         if not await self._swap_job_board_for_apply_url(job_id, db_session_factory):
             return JobStatus.SKIPPED
+        if await self._reject_if_closed(job_id, db_session_factory):
+            return JobStatus.REJECTED
         self._transition_job(
             db_session_factory, job_id, JobStatus.FILLING, JobStatus.READY_FOR_REVIEW
         )
@@ -495,6 +499,38 @@ class AutoApplyOrchestrator:
     def is_running(self, job_id: int) -> bool:
         """True while a fill for this job is actually in progress in this process."""
         return job_id in self._active_job_ids
+
+    async def _reject_if_closed(self, job_id: int, db_session_factory: sessionmaker) -> bool:
+        """Closed postings go to Rejected before the browser opens (no wasted fill)."""
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                return False
+            url = self._apply_url_override.get(job_id, job.url)
+            company, title = job.company, job.title
+        host = (urlparse(url).hostname or "").lower()
+        if not url.startswith(("http://", "https://")) or host in ("localhost", "127.0.0.1"):
+            return False
+        async with httpx.AsyncClient(timeout=10.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
+            reason = await (self._closed_reason or closed_reason)(url, client)
+        if not reason:
+            return False
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None or job.status != JobStatus.READY_FOR_REVIEW.value:
+                return False
+            job.dealbreaker_reason = f"Posting closed: {reason}."
+            job.transition_to(JobStatus.REJECTED)
+            session.commit()
+        await self._emit_event(
+            job_id=job_id,
+            stage="error",
+            status=JobStatus.REJECTED.value,
+            message=f"Skipped {company} — {title}: the posting has closed ({reason}).",
+            secrets=[],
+            data={"reason": "posting_closed", "url": url},
+        )
+        return True
 
     async def _swap_job_board_for_apply_url(
         self, job_id: int, db_session_factory: sessionmaker
