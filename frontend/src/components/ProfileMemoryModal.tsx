@@ -144,19 +144,17 @@ export function ProfileMemoryModal({
       <div className="w-full max-w-3xl rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-surface)] shadow-focal overflow-hidden max-h-[90vh] flex flex-col">
         <div className="px-5 py-3.5 hero-wash text-white flex items-center justify-between gap-3">
           <div>
-            <div className="text-xs wp-mono mono-eyebrow text-white/85">
-              IDENTITY · KEYRING · LEARNED MEMORY
+            <h2 className="wp-display text-lg font-semibold text-white">Profile &amp; memory</h2>
+            <div className="text-xs text-white/70 mt-0.5">
+              Your details, saved logins and answers WayPoint has learned
             </div>
-            <h2 className="wp-display text-lg font-semibold text-white mt-0.5">
-              Profile, Compliance &amp; Memory Vault
-            </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="tactile-btn px-3 py-1 rounded-[var(--wp-r-sm)] border border-white/30 bg-white/15 hover:bg-white/25 text-xs wp-mono text-white cursor-pointer"
+            className="tactile-btn px-3 py-1.5 rounded-[var(--wp-r-sm)] bg-white/15 hover:bg-white/25 text-xs text-white cursor-pointer"
           >
-            CLOSE
+            Close
           </button>
         </div>
 

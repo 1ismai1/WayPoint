@@ -15,7 +15,6 @@ interface TopBarProps {
   onToggleTelemetryDrawer: () => void;
   onToggleDarkTheme: () => void;
   onToggleAutopilot: () => void;
-  onSetLiveMode: (live: boolean) => void;
   onStopAll: () => Promise<{ stopped: string[] } | void> | void;
 }
 
@@ -32,15 +31,10 @@ export function TopBar({
   onToggleTelemetryDrawer,
   onToggleDarkTheme,
   onToggleAutopilot,
-  onSetLiveMode,
   onStopAll,
 }: TopBarProps) {
-  const [viewCode, viewTitle] =
-    activeView === "queue"
-      ? ["01", "Review Queue"]
-      : activeView === "kanban"
-      ? ["02", "Pipeline Kanban"]
-      : ["03", "Scout & Rules"];
+  const viewTitle =
+    activeView === "queue" ? "Review queue" : activeView === "kanban" ? "Pipeline" : "Scout & rules";
 
   const [stopMsg, setStopMsg] = useState<string | null>(null);
   const stopTimerRef = useRef<number | null>(null);
@@ -57,12 +51,12 @@ export function TopBar({
     try {
       const res = await onStopAll();
       if (res && "stopped" in res) {
-        setStopMsg(res.stopped.length ? "STOPPED" : "NOTHING RUNNING");
+        setStopMsg(res.stopped.length ? "Stopped" : "Nothing running");
       } else {
-        setStopMsg("STOPPED");
+        setStopMsg("Stopped");
       }
     } catch {
-      setStopMsg("STOP FAILED");
+      setStopMsg("Stop failed");
     }
     if (stopTimerRef.current !== null) {
       window.clearTimeout(stopTimerRef.current);
@@ -70,7 +64,7 @@ export function TopBar({
     stopTimerRef.current = window.setTimeout(() => setStopMsg(null), 3000);
   };
 
-  let pillLabel = "Idle · Live Trace";
+  let pillLabel = "Idle";
   let pillBusy = false;
   if (telemetry?.fill.running) {
     pillBusy = true;
@@ -84,46 +78,34 @@ export function TopBar({
     pillLabel = `Scanning · ${telemetry.scout.total_found} found`;
   }
 
-  return (
-    <header className="px-4 sm:px-6 pt-5 pb-2 flex flex-wrap items-end justify-between gap-4 text-[var(--wp-ink)]">
-      <div className="flex flex-col gap-2.5 min-w-0">
-        <div className="flex items-center gap-2 text-[11px] mono-eyebrow text-[var(--wp-muted)]">
-          <span className="text-[var(--wp-brand)]">WayPoint</span>
-          <span>·</span>
-          <span>{viewCode}</span>
-        </div>
-      <div className="flex flex-wrap items-center gap-2 text-xs wp-mono">
-        <h1 className="wp-page-title text-[var(--wp-ink)] mr-2">{viewTitle}</h1>
-        {demoMode ? (
-          <span className="ml-1 px-3 py-1 rounded-full bg-[var(--wp-brand-mist)] text-[var(--wp-brand)] text-[11px] wp-mono font-semibold tracking-wider">
-            PORTFOLIO DEMO
-          </span>
-        ) : (
-          <span
-            className={`ml-1 px-3 py-1 rounded-full border text-[11px] wp-mono font-semibold tracking-wider ${
-              backendReachable && sseConnected
-                ? "bg-[var(--wp-done-mist)] border-[var(--wp-border-strong)] text-[var(--wp-done)]"
-                : backendReachable
-                ? "bg-[var(--wp-warn-mist)] border-[var(--wp-border-strong)] text-[var(--wp-warn)]"
-                : "bg-[var(--wp-stone)] border-[var(--wp-border)] text-[var(--wp-muted)]"
-            }`}
-          >
-            {backendReachable
-              ? sseConnected
-                ? "FASTAPI LIVE"
-                : "RECONNECTING"
-              : "CONNECTING"}
-          </span>
-        )}
+  const connection = demoMode
+    ? { label: "Demo data", color: "var(--wp-brand)" }
+    : backendReachable && sseConnected
+    ? { label: "Connected", color: "var(--wp-done)" }
+    : backendReachable
+    ? { label: "Reconnecting", color: "var(--wp-warn)" }
+    : { label: "Connecting", color: "var(--wp-muted)" };
 
+  return (
+    <header className="px-4 sm:px-6 pt-6 pb-2 flex flex-wrap items-center justify-between gap-4 text-[var(--wp-ink)]">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-w-0">
+        <h1 className="wp-page-title text-[var(--wp-ink)]">{viewTitle}</h1>
+        <span className="flex items-center gap-1.5 text-xs text-[var(--wp-muted)]">
+          <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: connection.color }} />
+          {connection.label}
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           onClick={onToggleTelemetryDrawer}
           aria-expanded={telemetryDrawerOpen}
-          className={`tactile-btn ml-1 px-3 py-1 rounded-full border text-xs wp-mono flex items-center gap-2 cursor-pointer ${
+          title="Live trace: what the AI is doing right now, its progress and speed"
+          className={`tactile-btn px-3.5 py-2 rounded-full text-xs flex items-center gap-2 cursor-pointer border ${
             pillBusy
-              ? "bg-[var(--wp-brand-mist)] border-[var(--wp-brand)]/40 text-[var(--wp-brand)] font-semibold"
-              : "bg-[var(--wp-surface)] border-[var(--wp-border)] text-[var(--wp-smoke)] hover:border-[var(--wp-brand)]"
+              ? "bg-[var(--wp-brand-mist)] border-transparent text-[var(--wp-brand)] font-semibold"
+              : "bg-transparent border-[var(--wp-border)] text-[var(--wp-smoke)] hover:text-[var(--wp-ink)]"
           }`}
         >
           <span
@@ -131,71 +113,46 @@ export function TopBar({
             style={{ backgroundColor: pillBusy ? "var(--wp-brand)" : "var(--wp-done)" }}
           />
           <span>{pillLabel}</span>
-          <span className="text-[var(--wp-brand)] font-semibold">{telemetryDrawerOpen ? "Hide" : "Trace"}</span>
+          <span className="text-[var(--wp-muted)]">·</span>
+          <span className={pillBusy ? "" : "text-[var(--wp-ink)]"}>
+            {telemetryDrawerOpen ? "Hide trace" : "Live trace"}
+          </span>
         </button>
-      </div>
-      </div>
 
-      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          onClick={onToggleDarkTheme}
-          title="Switch between Dawn (light) and Eclipse (dark)"
-          className="tactile-btn px-3.5 py-2 rounded-full border border-[var(--wp-border)] bg-[var(--wp-surface)] hover:border-[var(--wp-brand)] text-xs wp-mono text-[var(--wp-smoke)] cursor-pointer flex items-center gap-2"
+          onClick={onToggleAutopilot}
+          role="switch"
+          aria-checked={autopilotEnabled}
+          title={
+            autopilotEnabled
+              ? `Autopilot is on: scans every ~45 min${liveMode ? " and fills forms" : ", scoring only"}`
+              : "Autopilot is off"
+          }
+          className="tactile-btn px-3.5 py-2 rounded-full border border-[var(--wp-border)] bg-transparent hover:text-[var(--wp-ink)] text-xs text-[var(--wp-smoke)] flex items-center gap-2 cursor-pointer"
         >
-          <span className="wp-eclipse" style={{ width: 12, height: 12 }} aria-hidden="true" />
-          {darkTheme ? "Dawn" : "Eclipse"}
+          <span>Autopilot</span>
+          <span className="wp-switch" data-on={autopilotEnabled ? "true" : "false"} aria-hidden="true" />
         </button>
 
         <button
           type="button"
           onClick={onStop}
           title="Stop whatever is running: auto-fill, scan or grading"
-          className="tactile-btn px-3.5 py-2 rounded-full border border-[var(--wp-danger)]/40 bg-[var(--wp-danger-mist)] text-[var(--wp-danger)] text-xs wp-mono font-semibold cursor-pointer hover:bg-[var(--wp-danger)] hover:text-white"
+          className="tactile-btn px-3.5 py-2 rounded-full border border-[var(--wp-border)] bg-transparent text-[var(--wp-smoke)] text-xs font-medium cursor-pointer hover:bg-[var(--wp-danger)] hover:border-[var(--wp-danger)] hover:text-white"
         >
-          {stopMsg ?? "■ STOP"}
+          {stopMsg ?? "Stop"}
         </button>
 
         <button
           type="button"
-          onClick={onToggleAutopilot}
-          className={`tactile-btn px-3.5 py-2 rounded-full border text-xs wp-mono flex items-center gap-2 cursor-pointer ${
-            autopilotEnabled
-              ? "bg-[var(--wp-done-mist)] text-[var(--wp-done)] border-[var(--wp-done)]/40 font-semibold"
-              : "bg-[var(--wp-stone)] text-[var(--wp-smoke)] border-[var(--wp-border)]"
-          }`}
+          onClick={onToggleDarkTheme}
+          title={darkTheme ? "Switch to the light theme (Dawn)" : "Switch to the dark theme (Eclipse)"}
+          aria-label={darkTheme ? "Switch to light theme" : "Switch to dark theme"}
+          className="tactile-btn w-9 h-9 rounded-full border border-[var(--wp-border)] bg-transparent hover:border-[var(--wp-brand)] cursor-pointer flex items-center justify-center"
         >
-          <span
-            className="w-2 h-2 rounded-full"
-            style={{ backgroundColor: autopilotEnabled ? "var(--wp-done)" : "var(--wp-muted)" }}
-          />
-          <span>AUTOPILOT: {autopilotEnabled ? "ON" : "OFF"}</span>
+          <span className="wp-eclipse" style={{ width: 14, height: 14 }} aria-hidden="true" />
         </button>
-
-        <div className="inline-flex rounded-full border border-[var(--wp-border)] bg-[var(--wp-surface)] p-1">
-          <button
-            type="button"
-            onClick={() => onSetLiveMode(true)}
-            className={`px-3 py-1 rounded-full text-xs wp-mono cursor-pointer transition ${
-              liveMode
-                ? "wp-pill-active font-semibold"
-                : "text-[var(--wp-muted)]"
-            }`}
-          >
-            LIVE
-          </button>
-          <button
-            type="button"
-            onClick={() => onSetLiveMode(false)}
-            className={`px-3 py-1 rounded-full text-xs wp-mono cursor-pointer transition ${
-              !liveMode
-                ? "wp-pill-active font-semibold"
-                : "text-[var(--wp-muted)]"
-            }`}
-          >
-            AFK
-          </button>
-        </div>
       </div>
     </header>
   );

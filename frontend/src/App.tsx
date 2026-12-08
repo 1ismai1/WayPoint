@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { apiClient } from "./api/client";
+import { statusName } from "./utils/labels";
 import { KanbanView } from "./components/KanbanView";
 import { ProfileMemoryModal } from "./components/ProfileMemoryModal";
 import { ReviewQueueView } from "./components/ReviewQueueView";
@@ -416,7 +417,7 @@ export function App() {
       setJobs(cloneDemoJobs());
       setSelectedJobId(INITIAL_DEMO_JOBS[0].id);
       setTelemetry(null);
-      setComposerNotice("Portfolio Demo Mode active (sanitized local dataset)");
+      setComposerNotice("Showing demo data");
     }
   }
 
@@ -450,7 +451,7 @@ export function App() {
         const staged = buildDemoStagedJob(rawUrl, nextId);
         setJobs((prev) => [staged, ...prev]);
         setSelectedJobId(staged.id);
-        setComposerNotice(`Staged ${staged.company} -> Fit ${staged.fit_score}/100 via Qwen4`);
+        setComposerNotice(`Added ${staged.company} · fit ${staged.fit_score}/100`);
         setStageStep(1);
         setAuthPreview(false);
         return;
@@ -465,8 +466,8 @@ export function App() {
       setSelectedJobId(created.id);
       setComposerNotice(
         created.deduplicated
-          ? `Already tracked: ${created.company} (${created.status})`
-          : `Staged ${created.company} -> Fit ${created.fit_score ?? 0}/100`
+          ? `Already in your list: ${created.company} (${statusName(created.status).toLowerCase()})`
+          : `Added ${created.company} · fit ${created.fit_score ?? 0}/100`
       );
       setStageStep(1);
       setAuthPreview(false);
@@ -927,7 +928,7 @@ export function App() {
     const epoch = pollEpochRef.current;
     try {
       if (demoMode) {
-        setScanNotice("Demo Scan complete: 0 new duplicates · 6 portals verified");
+        setScanNotice("Demo scan done: no new jobs");
         return;
       }
       const start = await apiClient.scanNow();
@@ -964,7 +965,7 @@ export function App() {
       }
     } catch (err) {
       if (pollEpochRef.current === epoch) {
-        setScanNotice(getErrorMessage(err, "Scout & Worker scan failed"));
+        setScanNotice(getErrorMessage(err, "Scan failed"));
       }
     } finally {
       if (pollEpochRef.current === epoch) {
@@ -1150,7 +1151,6 @@ export function App() {
             onToggleTelemetryDrawer={() => setTelemetryDrawerOpen((v) => !v)}
             onToggleDarkTheme={handleToggleDarkTheme}
             onToggleAutopilot={handleToggleAutopilot}
-            onSetLiveMode={handleSetLiveMode}
             onStopAll={handleStopAll}
           />
 
@@ -1160,10 +1160,9 @@ export function App() {
                 jobs={jobs}
                 selectedJob={selectedJob}
                 demoMode={demoMode}
-                stagedCount={stagedCount}
                 composerNotice={composerNotice}
                 stagingBusy={stagingBusy}
-                defaultResumeName={profile.default_resume_filename || "Ismail_Ahmed_Resume.pdf"}
+                defaultResumeName={profile.default_resume_filename || "Resume.pdf"}
                 availableResumes={availableResumes}
                 pdfGeneratedMap={pdfGeneratedMap}
                 stageStep={stageStep}

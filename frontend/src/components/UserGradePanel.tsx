@@ -23,19 +23,19 @@ export function UserGradePanel({
 
   async function handleRegrade() {
     if (demoMode) {
-      setRegrade("DEMO MODE");
+      setRegrade("Not in demo");
       return;
     }
     if (!onRegrade) return;
     try {
       const res = await onRegrade(job.id);
       if (res && "started" in res) {
-        setRegrade(res.started ? "RE-GRADING..." : "BUSY, TRY LATER");
+        setRegrade(res.started ? "Re-grading…" : "Busy, try later");
       } else {
-        setRegrade("RE-GRADING...");
+        setRegrade("Re-grading…");
       }
     } catch {
-      setRegrade("FAILED");
+      setRegrade("Failed");
     }
   }
 
@@ -65,21 +65,21 @@ export function UserGradePanel({
   }
 
   return (
-    <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3 space-y-2">
+    <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label htmlFor="user-grade" className="text-xs wp-mono font-semibold text-[var(--wp-ink)]">
-          YOUR GRADE (0-100)
+        <label htmlFor="user-grade" className="text-sm font-medium text-[var(--wp-ink)]">
+          Your grade
         </label>
-        <span className="text-xs wp-mono text-[var(--wp-smoke)]">
-          AI: <strong className="text-[var(--wp-brand)]">{job.fit_score ?? "-"}</strong>
+        <span className="text-xs text-[var(--wp-muted)]">
+          AI gave <strong className="text-[var(--wp-ink)] tabular-nums">{job.fit_score ?? "-"}</strong>
           {gap !== null && ` · you are ${gap >= 0 ? "+" : ""}${gap}`}
           <button
             type="button"
             onClick={handleRegrade}
-            className="ml-2 underline cursor-pointer text-[var(--wp-brand)] hover:text-[var(--wp-brand-deep)]"
+            className="ml-3 cursor-pointer text-[var(--wp-brand)] hover:text-[var(--wp-brand-deep)]"
             title="Ask the AI to grade this job again"
           >
-            {regrade ?? "RE-GRADE"}
+            {regrade ?? "Re-grade"}
           </button>
         </span>
       </div>
@@ -95,7 +95,7 @@ export function UserGradePanel({
             setSaved(false);
           }}
           placeholder="e.g. 85"
-          className="w-24 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 text-sm wp-mono text-[var(--wp-ink)] focus:border-[var(--wp-brand)] focus:outline-none"
+          className="w-24 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-2.5 py-1.5 text-sm tabular-nums text-[var(--wp-ink)] focus:border-[var(--wp-brand)] focus:outline-none"
         />
         <input
           aria-label="Why this grade"
@@ -106,15 +106,15 @@ export function UserGradePanel({
             setSaved(false);
           }}
           placeholder="Why? e.g. great STM32 match but needs US citizenship"
-          className="flex-1 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 text-sm text-[var(--wp-ink)] focus:border-[var(--wp-brand)] focus:outline-none"
+          className="flex-1 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-2.5 py-1.5 text-sm text-[var(--wp-ink)] focus:border-[var(--wp-brand)] focus:outline-none"
         />
         <button
           type="button"
           onClick={handleSave}
           disabled={!valid || saving}
-          className="tactile-btn px-3.5 py-1.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white text-xs wp-mono font-semibold disabled:opacity-50 cursor-pointer"
+          className="tactile-btn px-3.5 py-1.5 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-transparent hover:border-[var(--wp-brand)] text-[var(--wp-ink)] text-sm font-medium disabled:opacity-50 cursor-pointer"
         >
-          {saving ? "SAVING..." : saved ? "SAVED" : "SAVE GRADE"}
+          {saving ? "Saving…" : saved ? "Saved ✓" : "Save grade"}
         </button>
       </div>
       <p className="text-xs text-[var(--wp-muted)]">
