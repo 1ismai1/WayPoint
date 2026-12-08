@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     # Optional free-tier key, used first (own daily limit + spacing); the billed key
     # (Profile -> Credentials / GEMINI_API_KEY) takes over when it runs out.
     gemini_free_api_key: str = ""
+    # Auto-fill Tier 3 = local 35B. Set AUTOFILL_USE_35B=false when it can't load
+    # (not enough RAM): fills go 8B -> Gemini instead of hanging on the load.
+    autofill_use_35b: bool = False
     gemini_free_daily_limit: int = 500
     gemini_free_min_interval_s: float = 4.5
     gemini_api_key: str = ""

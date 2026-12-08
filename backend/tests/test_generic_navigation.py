@@ -425,6 +425,42 @@ async def test_signin_chooser_takes_email_route_and_declines_cookies(
 
 
 @pytest.mark.asyncio
+async def test_slow_signin_chooser_after_apply_manually_is_waited_for(
+    tmp_path, base_url, stores, resume, profile
+):
+    """ASML/Workday: 'Apply Manually' opens a page that draws the Apple/Google/email
+    chooser a few seconds later. Tier 1 waits for it and takes the email route
+    instead of handing a blank page to the browser agents."""
+    _, creds = stores
+    creds.set_credentials("everything", "candidate@example.com", "pw-not-printed")
+    manager, port, result = await _run_fill(
+        tmp_path, stores, resume, profile, f"{base_url}/workday_like_apply_manually.html"
+    )
+    try:
+        assert result.auth_pause_reason is None
+        assert any("apply manually" in n.lower() for n in result.notes)
+        assert any("sign in with email" in n.lower() for n in result.notes)
+        assert result.page_url and "generic_apply_step" in result.page_url
+    finally:
+        await manager.close()
+
+
+def test_tiers_skip_35b_when_disabled():
+    from app.services.auto_apply import AutoApplyOrchestrator
+
+    orch = AutoApplyOrchestrator.__new__(AutoApplyOrchestrator)
+    orch.tier2_runner = object()
+    orch.local_busy = lambda: False
+    orch._gemini_key = lambda: "k"
+    orch.skip_tier3 = False
+    assert orch._tiers() == (2, 3, 4)
+    orch.skip_tier3 = True
+    assert orch._tiers() == (2, 4)
+    orch._gemini_key = lambda: None
+    assert orch._tiers() == (2,)
+
+
+@pytest.mark.asyncio
 async def test_navigation_escalates_to_tier3_after_tier2_gets_nowhere(tmp_path, monkeypatch):
     """Tier 2 (8B) can't find the form; Tier 3 (35B) does, after the 8B is unloaded."""
     from app.config import Settings

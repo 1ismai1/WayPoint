@@ -1262,14 +1262,24 @@ class Tier1PlaywrightFiller:
             state = await root.evaluate(_PAGE_STATE_JS)
             # Single-page apps (UKG, Workday...) draw the page after load: give
             # them a few seconds before deciding there is no form / no Apply.
-            for _ in range(8):
+            # A blank page (no buttons at all yet) gets longer, and a sign-in
+            # chooser that appears meanwhile is handled at the top of the loop.
+            chooser_appeared = False
+            for waited in range(15):
                 if state.get("fieldCount") or state.get("hasFile") or any(
                     c["kind"] in ("entry", "forward") for c in state.get("controls", [])
                 ):
                     break
+                if waited >= 8 and state.get("controls"):
+                    break
+                if not email_signin_clicked and await root.evaluate(_FIND_EMAIL_SIGNIN_OPTION_JS):
+                    chooser_appeared = True
+                    break
                 await page.wait_for_timeout(1000)
                 root = await self._resolve_target_root(page, ats_type)
                 state = await root.evaluate(_PAGE_STATE_JS)
+            if chooser_appeared:
+                continue
             controls: list[dict[str, Any]] = state.get("controls", [])
             self._note(
                 f"{page.url[:120]} fields={state.get('fieldCount', 0)} "

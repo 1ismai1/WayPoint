@@ -408,6 +408,7 @@ def create_app(
     app.state.worker = resolved_worker
     # While the local model is busy grading, auto-fill goes straight to Gemini.
     if hasattr(resolved_orchestrator, "local_busy"):
+        resolved_orchestrator.skip_tier3 = not resolved_settings.autofill_use_35b
         resolved_orchestrator.local_busy = lambda: (
             not grade_with_gemini and bool(getattr(resolved_worker, "grading", False))
         )
