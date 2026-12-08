@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -53,6 +54,26 @@ class _RawPosting:
     source: str = "scout"
     description: str | None = None
     posted_at: str | None = None
+
+
+_COMPANY_SUFFIX_RE = re.compile(
+    r"\b(?:inc|incorporated|ltd|limited|llc|llp|corp|corporation|co|company|plc|gmbh|ulc)\b\.?",
+    re.IGNORECASE,
+)
+
+
+def posting_key(title: str | None, company: str | None, location: str | None) -> tuple[str, str, str]:
+    """Same job from two sources ("Kepler Communications" on Lever vs "...Inc." on LinkedIn).
+
+    Title + company without legal suffixes + city (first part of the location), so the
+    same title in two cities stays two jobs.
+    """
+
+    def norm(text: str | None) -> str:
+        return " ".join(re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).split())
+
+    city = (location or "").split(",")[0]
+    return norm(title), norm(_COMPANY_SUFFIX_RE.sub(" ", company or "")), norm(city)
 
 
 def _load_boards_config(career_ops_dir: Path) -> dict[str, list[Any]]:
@@ -510,14 +531,22 @@ class ScoutService:
             existing_urls |= {
                 u for u in session.scalars(select(Job.listing_url)).all() if u
             }
+            existing_keys = {
+                posting_key(t, c, loc)
+                for t, c, loc in session.execute(select(Job.title, Job.company, Job.location)).all()
+            }
 
             for canon_url, item in canonicalized:
-                if canon_url in seen_in_batch or canon_url in existing_urls:
+                key = posting_key(item.title, item.company, item.location)
+                if canon_url in seen_in_batch or canon_url in existing_urls or (
+                    key[0] and key[1] not in ("", "unknown") and key in existing_keys
+                ):
                     summary.duplicates += 1
                     continue
 
                 seen_in_batch.add(canon_url)
                 existing_urls.add(canon_url)
+                existing_keys.add(key)
                 # Savepoint per row: a URL staged concurrently from the UI raises
                 # IntegrityError here and must not roll back the whole scout batch.
                 try:

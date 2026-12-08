@@ -81,10 +81,12 @@ _BOILERPLATE_12_16_RE = re.compile(
 _GATEKEEPER_SYSTEM_PROMPT = """You are the Career-Ops Gatekeeper for an Embedded Systems & Firmware Engineering Co-op candidate.
 Evaluate the job posting strictly against the candidate profile using the Career-Ops A-H rubric:
 A: Core Firmware & Embedded Systems Fit (bare-metal C/C++, STM32, RTOS, drivers)
-B: Hardware / PCB / Bring-Up & Silicon Validation Alignment (Altium, KiCad, FPGA/Verilog, lab equipment)
+B: Hardware / PCB / Bring-Up & Silicon Validation Alignment (Altium, KiCad, FPGA/Verilog, lab equipment).
+   B is about designing, bringing up or testing electronics. Reading schematics, electrical
+   basics or using a multimeter on their own are B 2 at most. If A is 0-2, B is at most 3.
 C: Co-op / Intern Level & Term Eligibility (4-month or 8-month co-ops and 3-month / 10-12-week
-   summer internships are all fine; 12/16-month is disqualified; other lengths such as 6 months
-   are a term mismatch: C = 1-2)
+   summer internships are all fine (C 4-5, never deduct for a 3-month term); 12/16-month is
+   disqualified; other lengths such as 6 months are a term mismatch: C = 1-2)
 D: Work Authorization & J-1 / Canadian Eligibility (flag security clearance or US-citizenship-only locks)
 E: Domain & Non-Defense Compliance (reject defense contractors)
 F: Flagship Proof-Point Overlap (OTA bootloader, DMA/FatFS telemetry logger, custom PCB)
@@ -108,12 +110,19 @@ How to read the posting:
   for is a good fit (70+) even when it uses different tools (PLC, SCADA, HMI, power systems):
   interns are trained on the job. Score low only for real blockers (wrong field, term, level,
   location/authorization, defense).
+- That 70+ rule is for engineering design, test, controls or firmware work. Electrical-adjacent
+  roles in another function are 40-50: technical sales / quoting, construction or project
+  coordination, building / civil electrical (lighting, AutoCAD/Revit, ITS), and mechanical CAD
+  prototyping (SolidWorks, Fusion 360).
 - A software / firmware role should not lose points on B (hardware/PCB) just because it is
   not a hardware role: score B 3 when hardware is irrelevant to the posting.
 - Light flags (small deduction, never a rejection on their own): a preferred year of study the
   candidate is not in (see current_year_of_study), vague "must meet eligibility requirements
   for security-sensitive projects" wording. Only set clearance_or_citizenship_required for an
   explicit clearance or citizenship lock the candidate cannot meet.
+- Canada's Controlled Goods Program (CGP) registration / "must be eligible for controlled
+  goods" is NOT a security clearance. The candidate is a Canadian citizen and meets it: never
+  set clearance_or_citizenship_required for CGP, and never deduct for it.
 - A company that serves many markets (one of them aerospace & defense) is not a defense
   contractor.
 - If the candidate meets every hard requirement, fit_score should be 85+.
@@ -128,7 +137,9 @@ Rules learned from the candidate's own grades (apply them strictly):
   internships: fit_score at most 35 and score C 0-1.
 - A strong embedded/firmware match located in the USA: still 80-90. US location is a small
   deduction, not a blocker.
-- Roles centred on ASIC / FPGA / RTL / silicon power validation: about 40.
+- Full-time or experienced roles centred on ASIC / FPGA / RTL / silicon power validation:
+  about 40. An FPGA / digital-design INTERN role the candidate qualifies for (Verilog basics):
+  about 60-70.
 - Missing CAN, embedded Linux, networking protocols, MATLAB circuit simulation or preferred
   CAD tools on an otherwise matching co-op: small deduction only (70-85).
 
@@ -220,6 +231,50 @@ def rubric_fit_score(rubric: Any) -> int | None:
     scale = 10.0 if max(scores) > 5 else 5.0
     total = sum(min(max(v, 0.0), scale) for v in scores)
     return int(round(100 * total / (scale * len(scores))))
+
+
+_CGP_RE = re.compile(r"controlled\s+goods|\bCGP\b", re.IGNORECASE)
+# Locks the candidate (a Canadian citizen) can't meet; CGP alone isn't one of them.
+_HARD_LOCK_RE = re.compile(
+    r"security\s+clearance|\bsecret\b|\bITAR\b|u\.?s\.?\s+(?:citizen|person)"
+    r"|clearance\s+(?:is\s+)?required|reliability\s+status|enhanced\s+reliability",
+    re.IGNORECASE,
+)
+
+
+def _only_controlled_goods_lock(jd_text: str) -> bool:
+    """True when the posting's only lock is Canada's Controlled Goods Program."""
+    return bool(_CGP_RE.search(jd_text or "")) and not _HARD_LOCK_RE.search(jd_text or "")
+
+
+def reject_reason_matches_clearance(reason: Any) -> bool:
+    text = str(reason or "").lower()
+    return any(w in text for w in ("clearance", "citizenship", "controlled goods", "cgp"))
+
+
+def _section_score(item: dict[str, Any]) -> float | None:
+    try:
+        return float(item.get("score"))
+    except (TypeError, ValueError):
+        return None
+
+
+def cap_hardware_score(rubric: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], float]:
+    """B (hardware) is at most 3 when A (firmware/embedded) is 0-2.
+
+    The model gave sales, lighting-design and mechanical-CAD roles B 4-5 for
+    "schematics" or "bench testing". Returns the rubric and how many points B lost.
+    """
+    by_section = {str(item.get("section", "")).strip().upper(): item for item in rubric}
+    a, b = by_section.get("A"), by_section.get("B")
+    if a is None or b is None:
+        return rubric, 0.0
+    a_score, b_score = _section_score(a), _section_score(b)
+    if a_score is None or b_score is None or a_score > 2 or b_score <= 3:
+        return rubric, 0.0
+    b["score"] = 3
+    b["notes"] = (str(b.get("notes") or "") + " (capped at 3: weak firmware fit)").strip()
+    return rubric, b_score - 3
 
 
 def _compute_tier(fit_score: int) -> int:
@@ -511,6 +566,11 @@ class Gatekeeper:
         if term_mismatch:
             fit_score = min(fit_score, TERM_MISMATCH_MAX_SCORE)
 
+        rubric, clamped_points = cap_hardware_score(_coerce_dict_list(raw.get("rubric")))
+        if clamped_points:
+            # Keep the total in step with the lowered section score.
+            fit_score = max(0, fit_score - round(clamped_points * 100 / (5 * max(len(rubric), 8))))
+
         try:
             raw_tier = raw.get("career_ops_tier")
             career_ops_tier = (
@@ -524,6 +584,12 @@ class Gatekeeper:
             career_ops_tier = max(career_ops_tier, _compute_tier(fit_score))
 
         clearance_locked = _coerce_bool(raw.get("clearance_or_citizenship_required"), default=False)
+        if clearance_locked and _only_controlled_goods_lock(jd_text):
+            # Canada's Controlled Goods Program is registration, not a clearance: a
+            # Canadian citizen meets it (the model rejected an 88/100 avionics intern).
+            clearance_locked = False
+            if reject_reason_matches_clearance(raw.get("reject_reason")):
+                raw["reject_reason"] = None
         defense_flag = _coerce_bool(raw.get("defense_contractor"), default=False)
         raw_reject_reason = raw.get("reject_reason")
         reject_reason_str = (
@@ -569,7 +635,7 @@ class Gatekeeper:
             fit_score=fit_score,
             career_ops_tier=career_ops_tier,
             reject_reason=reject_reason,
-            rubric=_coerce_dict_list(raw.get("rubric")),
+            rubric=rubric,
             matched_keywords=_coerce_str_list(raw.get("matched_keywords")),
             missing_keywords=real_gaps(
                 _coerce_str_list(raw.get("missing_keywords")),
