@@ -217,10 +217,10 @@ export function ReviewQueueView({
                 return (
                   <div
                     key={j.id}
-                    className={`flex items-stretch border-l-[4px] transition ${
+                    className={`relative flex items-stretch pl-2 transition ${
                       active
-                        ? "bg-[var(--wp-brand-mist)] border-l-[var(--wp-brand)]"
-                        : "bg-[var(--wp-surface)] hover:bg-[var(--wp-canvas)] border-l-transparent"
+                        ? "bg-[var(--wp-brand-mist)] wp-accent-bar"
+                        : "bg-[var(--wp-surface)] hover:bg-[var(--wp-canvas)]"
                     }`}
                   >
                     <button
