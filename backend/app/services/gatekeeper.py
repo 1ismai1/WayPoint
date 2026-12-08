@@ -43,9 +43,21 @@ _STUDENT_ROLE_RE = re.compile(
 LOW_FIT_REJECT_BELOW = 50
 
 
+# French (Quebec) and common typos: only trusted in the title, since "stage" is an
+# ordinary English word in descriptions.
+_STUDENT_TITLE_EXTRA_RE = re.compile(
+    r"\bstagiaire?s?\b|\bstages?\b|\bintership\b|\binterships\b|\balternance\b",
+    re.IGNORECASE,
+)
+
+
 def is_student_role(job_title: str, jd_text: str) -> bool:
     """True when the title or the top of the JD names an intern/co-op/student role."""
-    return bool(_STUDENT_ROLE_RE.search(job_title) or _STUDENT_ROLE_RE.search(jd_text[:2000]))
+    return bool(
+        _STUDENT_ROLE_RE.search(job_title)
+        or _STUDENT_TITLE_EXTRA_RE.search(job_title)
+        or _STUDENT_ROLE_RE.search(jd_text[:2000])
+    )
 
 
 _TITLE_TERM_12_16_RE = re.compile(
@@ -108,6 +120,9 @@ Rules learned from the candidate's own grades (apply them strictly):
   an undergrad.
 - Not an intern / co-op / student role, or it requires 2+ years of professional experience:
   fit_score 0-40, however good the skills match.
+- Full-time entry-level / new-grad jobs ("Engineer I", "EIT", "Early Career", "0-2 years",
+  "co-op experience counts toward") are NOT student roles even when they mention co-ops or
+  internships: fit_score at most 35 and score C 0-1.
 - A strong embedded/firmware match located in the USA: still 80-90. US location is a small
   deduction, not a blocker.
 - Roles centred on ASIC / FPGA / RTL / silicon power validation: about 40.
