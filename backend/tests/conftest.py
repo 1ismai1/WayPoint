@@ -49,3 +49,11 @@ def _no_live_ollama_in_orchestrator(
 def _training_log_in_tmp(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests never write to the real backend/training_data/ logs."""
     monkeypatch.setenv("WAYPOINT_TRAINING_DIR", str(tmp_path / "training_data"))
+
+
+@pytest.fixture(autouse=True)
+def _failure_reports_in_tmp(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Automatic failure reports from orchestrator tests go to a temp folder, not the repo."""
+    from app.services.auto_apply import failure_report
+
+    monkeypatch.setattr(failure_report, "REPORTS_DIR", tmp_path_factory.mktemp("failure_reports"))

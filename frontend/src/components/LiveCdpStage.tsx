@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { apiClient } from "../api/client";
 import type { AutoApplyEvent, Job } from "../types";
 import { atsName } from "../utils/labels";
 import { safeExternalUrl } from "../utils/url";
@@ -54,6 +55,24 @@ export function LiveCdpStage({
   candidateName = "",
   githubUrl = "",
 }: LiveCdpStageProps) {
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportNote, setReportNote] = useState("");
+  const [reportMsg, setReportMsg] = useState("");
+  const [reporting, setReporting] = useState(false);
+  const sendReport = async () => {
+    setReporting(true);
+    setReportMsg("");
+    try {
+      const res = await apiClient.reportFailure(job.id, reportNote);
+      setReportMsg(`Saved to failure_reports/${res.folder}`);
+      setReportOpen(false);
+      setReportNote("");
+    } catch (err) {
+      setReportMsg(err instanceof Error ? err.message : "Couldn't save the report");
+    } finally {
+      setReporting(false);
+    }
+  };
   const isAuth = authPreview || job.status === "NEEDS_HUMAN_AUTH";
   const cleanDomain = job.url.replace(/^https?:\/\//, "").slice(0, 60);
   const resumeLabel = job.resume_path || "Resume.pdf";
@@ -155,8 +174,38 @@ export function LiveCdpStage({
             >
               {filledByWaypoint ? "Mark submitted" : "I applied myself"}
             </button>
+            <button
+              type="button"
+              onClick={() => setReportOpen((v) => !v)}
+              title="Something went wrong? Save a screenshot, the page and the trace for fixing"
+              className="tactile-btn px-2.5 py-2 rounded-[var(--wp-r-sm)] text-[var(--wp-muted)] hover:text-[var(--wp-danger)] text-xs font-medium cursor-pointer"
+            >
+              Report failure
+            </button>
           </div>
         </div>
+        {reportOpen && (
+          <div className="px-4 sm:px-5 pt-2 flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={reportNote}
+              onChange={(e) => setReportNote(e.target.value)}
+              placeholder="What went wrong? (optional)"
+              className="flex-1 min-w-[14rem] px-3 py-1.5 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-transparent text-sm text-[var(--wp-ink)]"
+            />
+            <button
+              type="button"
+              onClick={sendReport}
+              disabled={reporting}
+              className="tactile-btn px-3 py-1.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-danger)] disabled:opacity-60 text-white text-sm font-medium cursor-pointer"
+            >
+              {reporting ? "Saving…" : "Save report"}
+            </button>
+          </div>
+        )}
+        {reportMsg && (
+          <p className="px-4 sm:px-5 pt-1 text-xs text-[var(--wp-muted)]">{reportMsg}</p>
+        )}
 
         {runError && !simRunning && (
           <div className="m-3.5 mb-0 p-3 rounded-[var(--wp-r-md)] bg-[var(--wp-danger-mist)] text-[var(--wp-danger)] text-sm space-y-2">
