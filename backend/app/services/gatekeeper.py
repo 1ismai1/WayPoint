@@ -82,8 +82,9 @@ _GATEKEEPER_SYSTEM_PROMPT = """You are the Career-Ops Gatekeeper for an Embedded
 Evaluate the job posting strictly against the candidate profile using the Career-Ops A-H rubric:
 A: Core Firmware & Embedded Systems Fit (bare-metal C/C++, STM32, RTOS, drivers)
 B: Hardware / PCB / Bring-Up & Silicon Validation Alignment (Altium, KiCad, FPGA/Verilog, lab equipment)
-C: Co-op / Intern Level & Term Eligibility (4-month or 8-month ONLY; 12/16-month is disqualified;
-   other lengths such as a 3-month / 12-week or 6-month internship are a term mismatch: C = 1-2)
+C: Co-op / Intern Level & Term Eligibility (4-month or 8-month co-ops and 3-month / 10-12-week
+   summer internships are all fine; 12/16-month is disqualified; other lengths such as 6 months
+   are a term mismatch: C = 1-2)
 D: Work Authorization & J-1 / Canadian Eligibility (flag security clearance or US-citizenship-only locks)
 E: Domain & Non-Defense Compliance (reject defense contractors)
 F: Flagship Proof-Point Overlap (OTA bootloader, DMA/FatFS telemetry logger, custom PCB)
@@ -237,8 +238,8 @@ _TERM_VALUE_RE = re.compile(
     r"^\s*(\d{1,2})(?:\.0+)?(?:\s*[-–—]?\s*(?:months?|mos?))?\s*$",
     re.IGNORECASE,
 )
-# A known term that is not 4 or 8 months (e.g. a 3-month summer internship) is never
-# auto-queued: it stays a "maybe" (Scouted) at most.
+# A known term the candidate doesn't take (e.g. 6 months; 3, 4 and 8 are fine) is
+# never auto-queued: it stays a "maybe" (Scouted) at most.
 TERM_MISMATCH_MAX_SCORE = 69
 
 

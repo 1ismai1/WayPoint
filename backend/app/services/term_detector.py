@@ -3,11 +3,13 @@
 The AI grader used to pick from 4 | 8 | 12 | 16 only, so a "3 Month Internship" came
 back as "4". This finds explicit lengths ("3 Month Internship", "12-week internship",
 "Duration: 4 or 8 months", "8-month co-op") so the job shows what the posting says,
-and the grader can tell when a term is not one the candidate takes (4 or 8 months).
+and the grader can tell when a term is not one the candidate takes (3, 4 or 8 months).
 """
 from __future__ import annotations
 
 import re
+
+WANTED_TERMS = (3, 4, 8)
 
 _NUM_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
@@ -96,5 +98,5 @@ def term_label(months: list[int]) -> str | None:
 
 
 def is_wanted_term(months: list[int]) -> bool:
-    """The candidate takes 4- or 8-month terms only."""
-    return any(m in (4, 8) for m in months)
+    """The candidate takes 4- or 8-month co-op terms and 3-month (12-week) internships."""
+    return any(m in WANTED_TERMS for m in months)

@@ -57,14 +57,14 @@ def _gatekeeper(llm_reply: dict) -> Gatekeeper:
 
 
 @pytest.mark.asyncio
-async def test_three_month_internship_shown_as_3_and_capped():
+async def test_three_month_internship_shown_as_3_and_graded_normally():
     # The model rounded the 3-month internship to "4" (the old allowed values).
     gk = _gatekeeper({"term_months": "4", "fit_score": 85, "career_ops_tier": 1})
     res = await gk.evaluate("Student Intern, Software & Hardware Engineer", "Celestica", CELESTICA_JD)
     assert res.term_months == "3"
     assert res.term_unknown is False
-    assert res.fit_score == TERM_MISMATCH_MAX_SCORE
-    assert res.decision == "SCOUTED"  # a "maybe", never auto-queued
+    assert res.fit_score == 85  # 3-month internships are wanted: no cap
+    assert res.decision == "READY_FOR_REVIEW"
 
 
 @pytest.mark.asyncio
@@ -154,7 +154,7 @@ async def test_board_date_kept_when_employer_date_is_later(tmp_path):
         assert session.query(Job).one().posted_at == "2026-12-01"
 
 
-def test_startup_recheck_fixes_shown_term(tmp_path):
+def test_startup_recheck_fixes_shown_term_without_capping_3_months(tmp_path):
     from app.main import _recheck_stated_terms
 
     sf = init_db(tmp_path / "t.db")
@@ -168,5 +168,22 @@ def test_startup_recheck_fixes_shown_term(tmp_path):
         _recheck_stated_terms(session)
         job = session.query(Job).one()
         assert json.loads(job.fit_analysis_json)["term_months"] == "3"
-        assert job.fit_score == TERM_MISMATCH_MAX_SCORE
+        assert job.fit_score == 72
         assert job.status == JobStatus.READY_FOR_REVIEW.value  # status left alone
+
+
+def test_startup_recheck_caps_6_month_term(tmp_path):
+    from app.main import _recheck_stated_terms
+
+    sf = init_db(tmp_path / "t.db")
+    with sf() as session:
+        session.add(Job(
+            url="https://careers.example.com/job/1", title="Co-op", company="Acme",
+            description="6 month intern/co-op (01/05/2027 to 06/30/2027)", status=JobStatus.SCOUTED.value,
+            fit_score=80, career_ops_tier=1, fit_analysis_json=json.dumps({"term_months": "unknown"}),
+        ))
+        session.commit()
+        _recheck_stated_terms(session)
+        job = session.query(Job).one()
+        assert json.loads(job.fit_analysis_json)["term_months"] == "6"
+        assert job.fit_score == TERM_MISMATCH_MAX_SCORE

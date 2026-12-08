@@ -194,8 +194,8 @@ def _recheck_stated_terms(session: Session) -> None:
     """Re-read the term length from the posting text for jobs graded already.
 
     The grader used to round any term to 4/8/12/16 (a "3 Month Internship" showed as
-    a 4-month co-op). Fix the shown term and cap the fit score of jobs whose term is
-    not 4 or 8 months (status is left alone). No AI; safe to run every start.
+    a 4-month co-op). Fix the shown term and cap the fit score of jobs whose term the
+    candidate doesn't take, e.g. 6 months (status is left alone). No AI; safe to run every start.
     """
     from app.services.gatekeeper import TERM_MISMATCH_MAX_SCORE, _compute_tier
     from app.services.term_detector import detect_term_months, is_wanted_term, term_label
