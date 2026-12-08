@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html><head><title>Student Intern, Engineering</title>
+<style>.dropdown-menu{display:none}.open>.dropdown-menu{display:block}</style></head>
+<body>
+  <header><a href="/">Careers home</a></header>
+  <div class="searchwell">
+    <form class="form-inline jobAlertsSearchForm" name="keywordsearch" method="get" action="/search/">
+      <input type="text" class="keywordsearch-q" name="q" aria-label="Search by Keyword">
+      <input type="text" name="locationsearch" aria-label="Search by Location">
+      <input type="submit" value="Search Jobs">
+    </form>
+  </div>
+  <h1>Student Intern, Engineering</h1>
+  <div class="btn-group btn-social btn-social-apply" id="grp">
+    <button class="btn btn-primary dropdown-toggle" data-toggle="dropdown" aria-haspopup="true"
+      onclick="document.getElementById('grp').classList.toggle('open')">Apply now <span class="caret"></span></button>
+    <ul class="dropdown-menu socialbutton">
+      <li><a role="menuitem" href="#" id="applyOption-top-manual" class="applyOption"
+        onclick="location.href='generic_apply_step1.html'; return false;">Apply Now</a>
+        <a href="javascript:alert('Join our talent community.')" aria-label="Apply now Help"><img alt="" width="16" height="16"></a></li>
+      <li><a role="menuitem" href="#" class="applyOption" onclick="window.__linkedin = true; return false;">Start applying with LinkedIn</a></li>
+    </ul>
+  </div>
+  <p>3 Month Internship. C/C++, embedded systems.</p>
+  <div class="savesearch-wrapper" id="savesearch-wrapper"><div class="savesearch">
+    <label id="labelFrequencySpinBtn" for="freq">Select how often (in days) to receive an alert:</label>
+    <input id="freq" type="number" name="frequency" required min="1" max="99" value="7" aria-labelledby="labelFrequencySpinBtn">
+    <button class="btn savesearch-link" onclick="window.__alertCreated = true">Create Alert</button>
+  </div></div>
+  <script>window.__linkedin = false; window.__alertCreated = false;</script>
+</body></html>

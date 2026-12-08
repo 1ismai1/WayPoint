@@ -157,6 +157,8 @@ class AutoApplyOrchestrator:
         self._llm_client: Any = None  # tests inject a fake; None = local Ollama
         self._apply_screening_answers = apply_screening_answers
         self.last_form_url: dict[int, str] = {}
+        # job_id -> (Chrome tab id, URL) Tier 1 last worked in: Resume goes back there.
+        self.last_tab: dict[int, tuple[str | None, str | None]] = {}
         self._apply_url_override: dict[int, str] = {}
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
 
@@ -542,6 +544,30 @@ class AutoApplyOrchestrator:
         )
         return False
 
+    async def _tier1_fill(self, job_id: int, **kwargs: Any) -> Any:
+        """Tier 1 fill that remembers the tab it ended in, and on a reuse
+        (Resume / after the agent) goes back to that tab first."""
+        import inspect
+
+        fill = self.tier1_filler.fill
+        if kwargs.get("reuse_open_page"):
+            last_target, last_url = self.last_tab.get(job_id, (None, None))
+            try:
+                params = inspect.signature(fill).parameters
+            except (TypeError, ValueError):
+                params = {}
+            takes_any = any(p.kind is p.VAR_KEYWORD for p in params.values())
+            if takes_any or "last_url" in params:
+                kwargs["last_url"] = last_url
+            if takes_any or "last_target_id" in params:
+                kwargs["last_target_id"] = last_target
+        result = await fill(**kwargs)
+        target = getattr(result, "target_id", None)
+        url = getattr(result, "page_url", None)
+        if target or url:
+            self.last_tab[job_id] = (target, url)
+        return result
+
     async def resume_job(
         self, job_id: int, db_session_factory: sessionmaker
     ) -> JobStatus:
@@ -607,7 +633,8 @@ class AutoApplyOrchestrator:
             )
 
             async with self.browser_manager.acquire_session() as cdp_url:
-                tier1_result = await self.tier1_filler.fill(
+                tier1_result = await self._tier1_fill(
+                    job_id,
                     cdp_url=cdp_url,
                     job_url=job_url,
                     ats_type=ats_type,
@@ -707,7 +734,8 @@ class AutoApplyOrchestrator:
                             )
                         except Exception as nav_exc:  # noqa: BLE001
                             logger.warning("Tier %s navigation agent failed: %r", tier, nav_exc)
-                        tier1_result = await self.tier1_filler.fill(
+                        tier1_result = await self._tier1_fill(
+                            job_id,
                             cdp_url=cdp_url,
                             job_url=job_url,
                             ats_type=ats_type,

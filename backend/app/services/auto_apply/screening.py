@@ -14,6 +14,7 @@ from typing import Any
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
+from app.services.auto_apply.page_picker import pick_work_page_sync
 from app.services.auto_apply.tier1_playwright import _INSPECT_CONTROLS_JS
 
 logger = logging.getLogger(__name__)
@@ -86,12 +87,8 @@ def _is_screening_question(item: dict[str, Any], remaining_labels: set[str]) -> 
 
 
 def _pick_page(pages: list[Page], page_url: str | None) -> Page | None:
-    open_pages = [p for p in pages if not p.is_closed() and p.url not in ("", "about:blank")]
-    if page_url:
-        for p in open_pages:
-            if p.url.split("#")[0] == page_url.split("#")[0]:
-                return p
-    return open_pages[-1] if open_pages else None
+    # Skips blank, chrome:// (New Tab) and WayPoint's own tabs.
+    return pick_work_page_sync(pages, page_url)
 
 
 async def read_screening_answers(

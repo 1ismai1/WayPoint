@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html><head><title>Career Opportunities: Create an Account</title>
+<style>.hide{display:none}</style></head>
+<body>
+  <h1>Career Opportunities: Create an Account</h1>
+  <form onsubmit="event.preventDefault(); create();">
+    <table>
+      <tr><td><label for="fbclc_userName">Email Address: *</label></td><td><input id="fbclc_userName" name="fbclc_userName" type="text" aria-required="true"></td></tr>
+      <tr><td><label for="fbclc_emailConf">Retype Email Address: *</label></td><td><input id="fbclc_emailConf" name="fbclc_emailConf" type="text" aria-required="true"></td></tr>
+      <tr><td><label for="fbclc_pwd">Choose Password: *</label></td><td><input id="fbclc_pwd" name="fbclc_pwd" type="password"></td></tr>
+      <tr><td><label for="fbclc_pwdConf">Retype Password: *</label></td><td><input id="fbclc_pwdConf" name="fbclc_pwdConf" type="password"></td></tr>
+      <tr><td><label for="fbclc_fName">First Name: *</label></td><td><input id="fbclc_fName" name="fbclc_fName" type="text" aria-required="true"></td></tr>
+      <tr><td><label for="fbclc_lName">Last Name: *</label></td><td><input id="fbclc_lName" name="fbclc_lName" type="text" aria-required="true"></td></tr>
+      <tr><td>Notification:</td><td><input type="checkbox" id="fbclc_emailEnabled" name="fbclc_emailEnabled" checked> Receive new job posting notifications</td></tr>
+      <tr><td>Terms of Use: *</td><td class="dpcsHyperlink"><a id="dataPrivacyId" role="button" aria-haspopup="dialog" tabindex="0"
+        onclick="openDpcs(); return false;">Read and accept the data privacy statement.</a>
+        <input type="hidden" id="fbclc_dpcsId" name="fbclc_dpcsId" value=""></td></tr>
+    </table>
+    <div id="err" role="alert"></div>
+    <button type="submit" id="fbclc_createAccountButton">Create Account</button>
+  </form>
+  <div id="dlg" role="dialog" class="hide">
+    <h2>Data Privacy Consent Statement</h2>
+    <p>We process the data you submit.</p>
+    <button type="button" onclick="accept()">Accept</button>
+    <button type="button" onclick="document.getElementById('dlg').classList.add('hide')">Decline</button>
+    <button type="button">Print</button>
+  </div>
+  <script>
+    function openDpcs() {
+      // Like SuccessFactors: the statement only opens once the required boxes are filled.
+      const need = ['fbclc_userName', 'fbclc_emailConf', 'fbclc_fName', 'fbclc_lName'];
+      if (need.some((id) => !document.getElementById(id).value)) return;
+      document.getElementById('dlg').classList.remove('hide');
+    }
+    function accept() {
+      document.getElementById('fbclc_dpcsId').value = 'accepted';
+      document.getElementById('dlg').classList.add('hide');
+    }
+    function create() {
+      const g = (id) => document.getElementById(id);
+      if (g('fbclc_dpcsId').value !== 'accepted') { g('err').textContent = 'Terms of Use is required.'; return; }
+      localStorage.setItem('sf_email', g('fbclc_userName').value);
+      localStorage.setItem('sf_email2', g('fbclc_emailConf').value);
+      localStorage.setItem('sf_pw_match', String(g('fbclc_pwd').value === g('fbclc_pwdConf').value));
+      localStorage.setItem('sf_notify', String(g('fbclc_emailEnabled').checked));
+      localStorage.setItem('sf_first', g('fbclc_fName').value);
+      window.location.href = 'generic_apply_step1.html';
+    }
+  </script>
+</body></html>

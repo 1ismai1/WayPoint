@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from app.db.models import LearnedAnswer
 from app.services.ats_detector import ATSType
+from app.services.auto_apply.page_picker import page_target_id, pick_work_page
 from app.services.auto_apply.guardrails import (
     FORWARD_WIZARD_LABELS,
     detect_otp_or_captcha,
@@ -66,6 +67,8 @@ class Tier1Result(BaseModel):
     auth_pause_reason: str | None = None
     elapsed_ms: int = 0
     page_url: str | None = None
+    # Chrome's id for the tab Tier 1 ended in, so a resume finds it again.
+    target_id: str | None = None
     # What Tier 1 saw and did on generic sites (shown in the trace when stuck).
     notes: list[str] = Field(default_factory=list)
 
@@ -126,6 +129,23 @@ _INSPECT_CONTROLS_JS = """
     }
     return '';
   };
+  // Job-alert / saved-search / site-search widgets that sit on a job posting
+  // (SuccessFactors "Create Alert", Radancy search bar) are not the application.
+  const sideWidgetRe = /(save-?search|job-?alerts?|jobalert|search-?form|searchwell|keywordsearch|newsletter|subscribe-frequency)/i;
+  const inSideWidget = (el) => {
+    const lab = ((el.labels && el.labels[0] && el.labels[0].textContent) || el.getAttribute('aria-label') || '').toLowerCase();
+    if (/(receive (an |job )?alerts?|how often|alert frequency|job alerts?\\b)/.test(lab)) return true;
+    const form = el.closest('form');
+    if (form) {
+      const act = (form.getAttribute('action') || '').split('?')[0].split('/').filter(Boolean).pop() || '';
+      if (form.getAttribute('role') === 'search' || act === 'search') return true;
+    }
+    for (let n = el.parentElement, i = 0; n && n !== document.body && i < 10; n = n.parentElement, i++) {
+      const hint = (n.id || '') + ' ' + (typeof n.className === 'string' ? n.className : '');
+      if (sideWidgetRe.test(hint)) return true;
+    }
+    return false;
+  };
   const results = [];
   const controls = document.querySelectorAll('input, select, textarea');
   let idx = 0;
@@ -149,6 +169,7 @@ _INSPECT_CONTROLS_JS = """
     if (['hidden', 'submit', 'button', 'reset', 'image'].includes(inputType)) {
       continue;
     }
+    if (inSideWidget(el)) continue;
 
     const token = `wp-f-${idx++}`;
     el.setAttribute('data-wp-field-id', token);
@@ -559,6 +580,23 @@ _PAGE_STATE_JS = """
     return false;
   };
 
+  // Job-alert / saved-search / site-search widgets that sit on a job posting
+  // (SuccessFactors "Create Alert", Radancy search bar) are not the application.
+  const sideWidgetRe = /(save-?search|job-?alerts?|jobalert|search-?form|searchwell|keywordsearch|newsletter|subscribe-frequency)/i;
+  const inSideWidget = (el) => {
+    const lab = ((el.labels && el.labels[0] && el.labels[0].textContent) || el.getAttribute('aria-label') || '').toLowerCase();
+    if (/(receive (an |job )?alerts?|how often|alert frequency|job alerts?\\b)/.test(lab)) return true;
+    const form = el.closest('form');
+    if (form) {
+      const act = (form.getAttribute('action') || '').split('?')[0].split('/').filter(Boolean).pop() || '';
+      if (form.getAttribute('role') === 'search' || act === 'search') return true;
+    }
+    for (let n = el.parentElement, i = 0; n && n !== document.body && i < 10; n = n.parentElement, i++) {
+      const hint = (n.id || '') + ' ' + (typeof n.className === 'string' ? n.className : '');
+      if (sideWidgetRe.test(hint)) return true;
+    }
+    return false;
+  };
   document.querySelectorAll('[data-wp-cand]').forEach((n) => n.removeAttribute('data-wp-cand'));
 
   let fieldCount = 0;
@@ -577,6 +615,7 @@ _PAGE_STATE_JS = """
     if (el.closest(chrome) || inCookieBanner(el, false)) continue;
     const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label') || ''].join(' ').toLowerCase();
     if (/(search|keyword|query|filter|newsletter|subscribe)/.test(hint)) continue;
+    if (inSideWidget(el)) continue;
     if (tag === 'textarea') hasTextarea = true;
     fieldCount += 1;
   }
@@ -594,7 +633,7 @@ _PAGE_STATE_JS = """
     if (!label || label.length > 60) continue;
     const low = label.toLowerCase();
     const href = (el.getAttribute('href') || '').toLowerCase();
-    if (href.startsWith('mailto:') || href.startsWith('tel:')) continue;
+    if (href.startsWith('mailto:') || href.startsWith('tel:') || href.startsWith('javascript:alert')) continue;
     let kind = null;
     if (/(apply|application|interested)/.test(low)) kind = 'entry';
     else if (/^(next|continue|proceed|save (and|&) (continue|next)|next step|continue to next step)\\b/.test(low)) kind = 'forward';
@@ -608,7 +647,12 @@ _PAGE_STATE_JS = """
       label,
       control_type: (el.getAttribute('type') || el.tagName || '').toLowerCase(),
       automation_id: el.getAttribute('data-automation-id') || null,
-      external_oauth: /(linkedin|indeed|glassdoor|facebook|google)\\./.test(href),
+      external_oauth: /(linkedin|indeed|glassdoor|facebook|google)\\./.test(href)
+        || /(linkedin|indeed|glassdoor|facebook|google|seek|xing)/.test(low),
+      // "Apply now ▾": opens a menu (Apply Now / Apply with LinkedIn) instead of the form.
+      menu_toggle: ['true', 'menu'].includes((el.getAttribute('aria-haspopup') || '').toLowerCase())
+        || /dropdown/i.test(el.getAttribute('data-toggle') || el.getAttribute('data-bs-toggle') || ''),
+      in_menu: Boolean(el.closest('[role="menu"], .dropdown-menu')) || el.getAttribute('role') === 'menuitem',
     });
   }
   return { fieldCount, hasFile, hasTextarea, review, headingText: headingText.slice(0, 300), controls };
@@ -682,6 +726,80 @@ _DETECT_SIGNUP_FORM_JS = """
   return { found: true, passwordCount: pws.length, emailCount: emails, termsCount: terms, buttons };
 }
 """
+
+# Signup forms that take the privacy/terms consent in a popup instead of a
+# checkbox (SuccessFactors: "Read and accept the data privacy statement").
+_OPEN_TERMS_DIALOG_JS = """
+() => {
+  const isVisible = (el) => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const re = /(read and accept|accept the (data )?privacy|privacy (statement|policy|notice)|terms of use|terms (and|&) conditions)/;
+  for (const el of document.querySelectorAll('a, button, [role="button"]')) {
+    if (!isVisible(el)) continue;
+    const label = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+    if (!label || label.length > 120 || !re.test(label)) continue;
+    const href = (el.getAttribute('href') || '').trim();
+    const opensDialog = (el.getAttribute('aria-haspopup') || '').toLowerCase() === 'dialog'
+      || /accept/.test(label) && (!href || href === '#' || href.startsWith('javascript:'));
+    if (!opensDialog) continue;
+    el.click();
+    return label.slice(0, 80);
+  }
+  return null;
+}
+"""
+
+_ACCEPT_TERMS_DIALOG_JS = """
+() => {
+  const isVisible = (el) => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')).filter(isVisible);
+  for (const d of dialogs.reverse()) {
+    for (const b of d.querySelectorAll('button, input[type="button"], input[type="submit"], a, [role="button"]')) {
+      if (!isVisible(b)) continue;
+      const label = (b.innerText || b.value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+      if (/^(accept|i accept|agree|i agree|accept (and|&) continue|ok, i agree)$/.test(label)) {
+        b.click();
+        return label;
+      }
+    }
+  }
+  return null;
+}
+"""
+
+# Pre-ticked "send me job alerts / notifications" boxes on a signup form.
+_UNTICK_MARKETING_JS = """
+() => {
+  let n = 0;
+  for (const cb of document.querySelectorAll('input[type="checkbox"]')) {
+    if (!cb.checked || cb.disabled) continue;
+    // Its own label; else the small row around it (SuccessFactors uses a table row).
+    let text = (cb.labels && cb.labels[0] && cb.labels[0].textContent) || '';
+    if (!text) {
+      const box = cb.closest('tr, li, .form-group') || cb.parentElement;
+      const boxText = box ? (box.textContent || '') : '';
+      if (boxText.length < 200) text = boxText;
+    }
+    const label = text + ' ' + (cb.name || '') + ' ' + (cb.id || '');
+    if (/(notification|newsletter|marketing|job alert|promot|offers|sms|text message|emailenabled)/i.test(label)
+        && !/(terms|privacy|consent|agree)/i.test(label)) {
+      cb.click();
+      n += 1;
+    }
+  }
+  return n;
+}
+"""
+
 
 # Link/button from a sign-in page to the signup page.
 _FIND_CREATE_ACCOUNT_LINK_JS = """
@@ -1140,6 +1258,8 @@ class Tier1PlaywrightFiller:
             )
             return page, "sign_in"
 
+        await self._accept_signup_terms(page, root)
+
         btn = next(
             (
                 b for b in info.get("buttons", [])
@@ -1202,6 +1322,30 @@ class Tier1PlaywrightFiller:
         else:
             self._note("site didn't accept the signup (no change after clicking Create Account)")
         return page, "sign_in"
+
+    async def _accept_signup_terms(self, page: Page, root: Page | Frame) -> None:
+        """Untick pre-ticked job-alert boxes, and accept a privacy statement
+        that opens in a popup (the user approved accepting terms, not marketing)."""
+        try:
+            unticked = await root.evaluate(_UNTICK_MARKETING_JS)
+            if unticked:
+                self._note(f"unticked {unticked} job-alert / marketing box(es)")
+            opened = await root.evaluate(_OPEN_TERMS_DIALOG_JS)
+        except PlaywrightError:
+            return
+        if not opened:
+            return
+        for _ in range(15):  # ~3s for the popup
+            await page.wait_for_timeout(200)
+            try:
+                accepted = await root.evaluate(_ACCEPT_TERMS_DIALOG_JS)
+            except PlaywrightError:
+                continue
+            if accepted:
+                self._note(f"accepted the privacy statement ({opened!r})")
+                await page.wait_for_timeout(500)
+                return
+        self._note(f"opened {opened!r} but found no Accept button in it")
 
     async def _press_like_a_person(
         self,
@@ -1398,6 +1542,11 @@ class Tier1PlaywrightFiller:
                 )
                 if entry is None:
                     self._note("no button matched Apply / Apply now / Start application")
+                if entry is not None and entry.get("menu_toggle"):
+                    # "Apply now ▾" (SuccessFactors, Radancy): open the menu, then
+                    # take its plain Apply option, never Apply with LinkedIn.
+                    entry = await self._open_apply_menu(page, root, entry, step_name)
+                    root = await self._resolve_target_root(page, ats_type)
                 if entry is not None:
                     self._note(f"clicking {entry['label']!r}")
                     page = await self._click_and_settle(
@@ -1445,6 +1594,38 @@ class Tier1PlaywrightFiller:
             advanced = True
 
         return page, filled_total, remaining, reached_review, None
+
+    async def _open_apply_menu(
+        self, page: Page, root: Page | Frame, toggle: dict[str, Any], step_name: str
+    ) -> dict[str, Any] | None:
+        """Click an Apply button that opens a menu and return the menu's own
+        Apply option (a fresh control from the re-read page), or None."""
+        self._note(f"opening the {toggle['label']!r} menu")
+        locator = root.locator(f'[data-wp-cand="{toggle["token"]}"]').first
+        try:
+            await locator.click(timeout=5000)
+        except PlaywrightError:
+            try:
+                await locator.evaluate("(el) => el.click()")
+            except PlaywrightError:
+                return None
+        for _ in range(10):  # menus open at once; give slow ones ~2s
+            await page.wait_for_timeout(200)
+            state = await root.evaluate(_PAGE_STATE_JS)
+            options = [
+                c for c in state.get("controls", [])
+                if c["kind"] == "entry"
+                and not c.get("menu_toggle")
+                and not c.get("external_oauth")
+                and is_entry_apply_control(
+                    c["label"], page_has_form_fields=False, step_name=step_name
+                )
+            ]
+            if options:
+                options.sort(key=lambda c: not c.get("in_menu"))
+                return options[0]
+        self._note("the Apply menu had no plain Apply option")
+        return None
 
     async def apply_answers(
         self, cdp_url: str, page_url: str | None, answers: list[tuple[dict[str, Any], str]]
@@ -1809,6 +1990,8 @@ class Tier1PlaywrightFiller:
         profile: CandidateProfile,
         tenant_host: str,
         reuse_open_page: bool = False,
+        last_url: str | None = None,
+        last_target_id: str | None = None,
     ) -> Tier1Result:
         """Connect over CDP, fill deterministic fields, respect Submit guardrails, and disconnect.
 
@@ -1819,6 +2002,7 @@ class Tier1PlaywrightFiller:
         started = time.monotonic()
         self._notes = []
         final_page_url: str | None = None
+        final_target_id: str | None = None
         filled_total = 0
         remaining_fields: list[dict[str, Any]] = []
         reached_review_step = False
@@ -1832,17 +2016,23 @@ class Tier1PlaywrightFiller:
                     if browser.contexts
                     else await browser.new_context()
                 )
-                page = next(
-                    (pg for pg in context.pages if pg.url.startswith(job_url)),
-                    None,
-                )
-                if page is None and reuse_open_page:
-                    open_pages = [
-                        pg for pg in context.pages
-                        if not pg.is_closed() and pg.url not in ("", "about:blank")
-                    ]
-                    if open_pages:
-                        page = open_pages[-1]  # most recently opened tab
+                page = None
+                if reuse_open_page:
+                    # Resume / after the agent: the tab holding this job's form,
+                    # never Chrome's New Tab page or a blank agent tab.
+                    page = await pick_work_page(
+                        list(context.pages),
+                        job_url=job_url,
+                        last_url=last_url,
+                        last_target_id=last_target_id,
+                    )
+                    if page is not None:
+                        self._note(f"working in the tab at {page.url[:100]}")
+                if page is None:
+                    page = next(
+                        (pg for pg in context.pages if pg.url.startswith(job_url)),
+                        None,
+                    )
                 if page is None:
                     blank = next(
                         (pg for pg in context.pages if pg.url == "about:blank"), None
@@ -1937,6 +2127,7 @@ class Tier1PlaywrightFiller:
                         if auth_pause_reason is not None:
                             break
                 final_page_url = page.url
+                final_target_id = await page_target_id(page)
             finally:
                 # Disconnect CDP client only; keeps managed Chromium subprocess alive
                 await browser.close()
@@ -1949,6 +2140,7 @@ class Tier1PlaywrightFiller:
             auth_pause_reason=auth_pause_reason,
             elapsed_ms=elapsed_ms,
             page_url=final_page_url,
+            target_id=final_target_id,
             notes=list(self._notes),
         )
 
