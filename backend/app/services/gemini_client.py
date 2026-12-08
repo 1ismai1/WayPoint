@@ -8,11 +8,13 @@ Same chat_json() shape as OllamaClient, so llm_fill can use either.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
 import weakref
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -54,6 +56,10 @@ def _retry_delay(resp: httpx.Response, attempt: int) -> float:
     return min(5.0 * (2**attempt), 60.0)
 
 
+class GeminiDailyCapReached(RuntimeError):
+    """WayPoint's own daily Gemini request cap (GEMINI_DAILY_CAP) was hit."""
+
+
 class GeminiClient:
     """Minimal Gemini generateContent client with a request spacer and 429 backoff."""
 
@@ -63,19 +69,92 @@ class GeminiClient:
     )
     _daily_date: str = ""
     _daily_requests: int = 0
+    _daily_in_tokens: int = 0
+    _daily_out_tokens: int = 0
+    # Backstop cap on requests per UTC day (GEMINI_DAILY_CAP); 0 = no cap.
     DAILY_FREE_LIMIT: int = 500
+    MIN_INTERVAL_S: float = 4.5  # GEMINI_MIN_INTERVAL_S; free tier ~15 requests/min
+    _usage_path: Path | None = None
+
+    @classmethod
+    def configure(
+        cls, daily_cap: int, min_interval_s: float, usage_path: Path | None = None
+    ) -> None:
+        """Apply .env limits and load today's request count (survives restarts)."""
+        cls.DAILY_FREE_LIMIT = max(0, int(daily_cap))
+        cls.MIN_INTERVAL_S = max(0.0, float(min_interval_s))
+        cls._usage_path = usage_path
+        if usage_path is None:
+            return
+        try:
+            data = json.loads(usage_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if data.get("date") == datetime.now(timezone.utc).strftime("%Y-%m-%d"):
+            cls._daily_date = data["date"]
+            cls._daily_requests = int(data.get("requests") or 0)
+            cls._daily_in_tokens = int(data.get("input_tokens") or 0)
+            cls._daily_out_tokens = int(data.get("output_tokens") or 0)
+
+    @classmethod
+    def daily_usage(cls) -> dict[str, int]:
+        cls.daily_request_count()
+        return {
+            "requests": cls.daily_request_count(),
+            "input_tokens": cls._daily_in_tokens if cls._daily_date else 0,
+            "output_tokens": cls._daily_out_tokens if cls._daily_date else 0,
+            "cap": cls.DAILY_FREE_LIMIT,
+        }
+
+    @classmethod
+    def _save_usage(cls) -> None:
+        if cls._usage_path is None:
+            return
+        try:
+            cls._usage_path.write_text(
+                json.dumps(
+                    {
+                        "date": cls._daily_date,
+                        "requests": cls._daily_requests,
+                        "input_tokens": cls._daily_in_tokens,
+                        "output_tokens": cls._daily_out_tokens,
+                    }
+                ),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    @classmethod
+    def _check_cap(cls) -> None:
+        cap = cls.DAILY_FREE_LIMIT
+        if cap and cls.daily_request_count() >= cap:
+            raise GeminiDailyCapReached(
+                f"Daily Gemini cap reached ({cap} requests today). It resets at 7 PM Toronto "
+                "time (midnight UTC); raise GEMINI_DAILY_CAP in backend/.env to allow more."
+            )
+
+    @classmethod
+    def _add_tokens(cls, usage: dict[str, Any] | None) -> None:
+        if not usage:
+            return
+        cls._daily_in_tokens += int(usage.get("promptTokenCount") or 0)
+        cls._daily_out_tokens += int(usage.get("candidatesTokenCount") or 0) + int(
+            usage.get("thoughtsTokenCount") or 0
+        )
+        cls._save_usage()
 
     def __init__(
         self,
         api_key: str,
         model: str,
-        min_interval_s: float = 4.5,  # free tier ~15 requests/min
+        min_interval_s: float | None = None,  # None = GEMINI_MIN_INTERVAL_S
         max_attempts: int = 4,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.api_key = api_key
         self.model = model
-        self.min_interval_s = min_interval_s
+        self.min_interval_s = GeminiClient.MIN_INTERVAL_S if min_interval_s is None else min_interval_s
         self.max_attempts = max_attempts
         self._transport = transport
 
@@ -92,7 +171,10 @@ class GeminiClient:
         if cls._daily_date != today:
             cls._daily_date = today
             cls._daily_requests = 0
+            cls._daily_in_tokens = 0
+            cls._daily_out_tokens = 0
         cls._daily_requests += 1
+        cls._save_usage()
         return cls._daily_requests
 
     async def _space(self) -> None:
@@ -127,6 +209,7 @@ class GeminiClient:
         ) as client:
             for attempt in range(self.max_attempts):
                 await self._space()
+                self._check_cap()
                 try:
                     resp = await client.post(
                         f"{_BASE}/models/{name}:generateContent",
@@ -155,6 +238,7 @@ class GeminiClient:
                     # Never echo the request (it carries the key header); status only.
                     raise RuntimeError(f"Gemini API error {resp.status_code}")
                 data = resp.json()
+                self._add_tokens(data.get("usageMetadata"))
                 parts = (
                     ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
                 )
@@ -176,7 +260,11 @@ class GeminiGrader:
     def __init__(self, settings: Any, credential_store: Any) -> None:
         self._settings = settings  # not "settings": Gatekeeper reads an Ollama model name from that
         self._credential_store = credential_store
-        self.model = str(getattr(settings, "gemini_model", "") or _FALLBACK_MODEL)
+        self.model = str(
+            getattr(settings, "gemini_grading_model", "")
+            or getattr(settings, "gemini_model", "")
+            or _FALLBACK_MODEL
+        )
 
     async def chat_json(
         self,

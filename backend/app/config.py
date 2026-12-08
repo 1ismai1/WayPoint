@@ -38,6 +38,12 @@ class Settings(BaseSettings):
     # Who grades jobs: "local" (Ollama, OLLAMA_SCORING_MODEL) or "gemini" (cloud,
     # uses the Gemini key and the same free-tier quota as auto-fill's Tier 4).
     grading_provider: str = "local"
+    # Gemini model for grading (empty = same as GEMINI_MODEL, which auto-fill uses).
+    gemini_grading_model: str = ""
+    # Backstop: max Gemini requests per UTC day across grading + auto-fill (0 = no cap).
+    gemini_daily_cap: int = 300
+    # Seconds between Gemini requests. 4.5 suits the free tier (15/min); paid can go ~1.
+    gemini_min_interval_s: float = 4.5
     gemini_api_key: str = ""
     fit_score_threshold: int = 70
     cdp_port: int = 9222

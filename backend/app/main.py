@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -41,7 +42,7 @@ from app.services.gatekeeper import (
     is_student_role,
     rubric_fit_score,
 )
-from app.services.gemini_client import GeminiGrader
+from app.services.gemini_client import GeminiClient, GeminiGrader
 from app.services.llm_client import OllamaClient
 from app.services.memory_store import MemoryStore
 from app.services.profile_store import ProfileStore
@@ -219,6 +220,11 @@ def create_app(
     )
     resolved_credential_store = credential_store or CredentialStore()
     llm_client = OllamaClient(settings=resolved_settings)
+    GeminiClient.configure(
+        daily_cap=resolved_settings.gemini_daily_cap,
+        min_interval_s=resolved_settings.gemini_min_interval_s,
+        usage_path=Path(resolved_settings.sqlite_path).with_name("gemini_usage.local.json"),
+    )
     grade_with_gemini = str(resolved_settings.grading_provider).strip().lower() == "gemini"
     grading_client = (
         GeminiGrader(resolved_settings, resolved_credential_store) if grade_with_gemini else llm_client

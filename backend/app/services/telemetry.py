@@ -364,6 +364,8 @@ class TelemetryBus:
             "gemini": {
                 "daily_requests": GeminiClient.daily_request_count(),
                 "daily_limit": GeminiClient.DAILY_FREE_LIMIT,
+                "input_tokens": GeminiClient.daily_usage()["input_tokens"],
+                "output_tokens": GeminiClient.daily_usage()["output_tokens"],
             },
             "recent_events": list(self.recent_events),
         }

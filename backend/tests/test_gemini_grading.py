@@ -61,3 +61,44 @@ def test_app_default_is_local(tmp_path):
     assert not isinstance(app.state.worker.gatekeeper.llm_client, GeminiGrader)
     app.state.worker.grading = True
     assert app.state.orchestrator.local_busy() is True
+
+
+@pytest.mark.asyncio
+async def test_daily_cap_blocks_and_persists(tmp_path, monkeypatch):
+    from app.services.gemini_client import GeminiClient, GeminiDailyCapReached
+
+    usage = tmp_path / "gemini_usage.local.json"
+    monkeypatch.setattr(GeminiClient, "_daily_date", "")
+    monkeypatch.setattr(GeminiClient, "_daily_requests", 0)
+    GeminiClient.configure(daily_cap=2, min_interval_s=0, usage_path=usage)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": '{"ok": 1}'}]}}],
+                "usageMetadata": {"promptTokenCount": 1000, "candidatesTokenCount": 200, "thoughtsTokenCount": 50},
+            },
+        )
+
+    client = GeminiClient("k", "gemini-3.5-flash-lite", transport=httpx.MockTransport(handler))
+    assert await client.chat_json(prompt="p", system="s") == {"ok": 1}
+    assert await client.chat_json(prompt="p", system="s") == {"ok": 1}
+    with pytest.raises(GeminiDailyCapReached, match="GEMINI_DAILY_CAP"):
+        await client.chat_json(prompt="p", system="s")
+    assert GeminiClient.daily_usage()["input_tokens"] == 2000
+    assert GeminiClient.daily_usage()["output_tokens"] == 500
+
+    # A restart reloads today's count, so the cap still holds.
+    monkeypatch.setattr(GeminiClient, "_daily_requests", 0)
+    GeminiClient.configure(daily_cap=2, min_interval_s=0, usage_path=usage)
+    assert GeminiClient.daily_request_count() == 2
+    GeminiClient.configure(daily_cap=500, min_interval_s=4.5, usage_path=None)
+
+
+def test_grading_model_separate_from_fill_model():
+    grader = GeminiGrader(
+        Settings(gemini_model="gemini-3.5-flash-lite", gemini_grading_model="gemini-3.8-flash"), _Creds()
+    )
+    assert grader.model == "gemini-3.8-flash"
+    assert GeminiGrader(Settings(gemini_model="gemini-3.5-flash-lite"), _Creds()).model == "gemini-3.5-flash-lite"
