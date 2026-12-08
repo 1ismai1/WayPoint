@@ -1,0 +1,18 @@
+{
+  "_about": "US employers known to take Canadian co-op students / interns on a J-1 (Intern) visa. Curated list, not an official register: J-1 visas are issued through sponsor organizations (e.g. Cultural Vistas), and any US employer can agree to host. US jobs at companies NOT on this list are auto-rejected unless the posting mentions J-1 or you grade the job 70+. Add a company by adding its name (lower case, no Inc./Corp.) to hosts.",
+  "hosts": [
+    "nvidia", "amd", "advanced micro devices", "intel", "qualcomm", "apple", "google", "alphabet",
+    "meta", "microsoft", "amazon", "aws", "tesla", "rivian", "lucid", "ford", "general motors",
+    "cisco", "ibm", "texas instruments", "analog devices", "marvell", "broadcom", "micron",
+    "western digital", "sandisk", "samsung", "synopsys", "cadence", "arista", "juniper",
+    "hewlett packard enterprise", "hpe", "dell", "nokia", "ericsson", "siemens", "bosch", "garmin",
+    "zoox", "waymo", "motional", "tenstorrent", "cerebras", "sifive", "ambarella", "silicon labs",
+    "lumentum", "ciena", "infineon", "nxp", "stmicroelectronics", "renesas", "microchip",
+    "skyworks", "qorvo", "lattice", "altera", "amd xilinx", "xilinx", "astera labs", "lightmatter",
+    "rockwell automation", "ge healthcare", "ge vernova", "medtronic", "stryker", "intuitive",
+    "blackberry", "magna", "celestica", "geotab", "kepler", "aptiv", "wind river", "honeywell",
+    "zebra", "keysight", "national instruments", "emerson", "abb", "schneider electric",
+    "hp", "nutanix", "snowflake", "databricks", "uber", "lyft", "bloomberg", "jane street",
+    "citadel", "hudson river trading", "two sigma", "jump trading"
+  ]
+}

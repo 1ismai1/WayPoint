@@ -15,7 +15,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.services.auto_apply.choice_answers import home_area, location_rank
 from app.db.models import VALID_TRANSITIONS, DaemonState, Job, JobStatus
 from app.services.auto_apply import AutoApplyOrchestrator
-from app.services.gatekeeper import Gatekeeper, GatekeeperResult
+from app.services.gatekeeper import LOW_FIT_REJECT_BELOW, Gatekeeper, GatekeeperResult
+from app.services.j1_hosts import j1_block_reason
 from app.services.jd_fetcher import fetch_job_description, is_job_board_url
 from app.services.posting_date_finder import board_dated, find_posted_date
 
@@ -194,6 +195,15 @@ class AutopilotWorker:
                 (j.id, j.title, j.company, j.description or "") for j in pending_jobs
             ]
             urls_by_id = {j.id: j.url for j in pending_jobs}
+            locations_by_id = {j.id: j.location for j in pending_jobs}
+            # Jobs you promoted by hand or graded 70+ yourself are never auto-rejected
+            # for the J-1 rule.
+            your_pick = {
+                j.id
+                for j in pending_jobs
+                if j.status == JobStatus.READY_FOR_REVIEW.value
+                or (j.user_fit_score or 0) >= LOW_FIT_REJECT_BELOW
+            }
 
         counters = {
             "evaluated": 0,
@@ -223,8 +233,14 @@ class AutopilotWorker:
                             if job is not None and not (job.description or "").strip():
                                 job.description = fetched
                                 session.commit()
-                await self._fill_posted_date(job_id, jd_client)
-                scored = await self._score_one(job_id, title, company, description, counters)
+                blocked = None if job_id in your_pick else j1_block_reason(
+                    company, locations_by_id.get(job_id), urls_by_id.get(job_id), description
+                )
+                if blocked:
+                    scored = self._reject_up_front(job_id, blocked, counters)
+                else:
+                    await self._fill_posted_date(job_id, jd_client)
+                    scored = await self._score_one(job_id, title, company, description, counters)
                 if self.telemetry is not None:
                     self.telemetry.record_grade_tick(
                         n,
@@ -337,6 +353,24 @@ class AutopilotWorker:
             session.commit()
             logger.info("Re-graded job %s: %s/100 -> %s", job_id, job.fit_score, job.status)
             return {"job_id": job_id, "fit_score": job.fit_score, "status": job.status}
+
+    def _reject_up_front(
+        self, job_id: int, reason: str, counters: dict[str, int]
+    ) -> GatekeeperResult:
+        """Reject without asking the AI (e.g. US job at a non-J-1 host): saves grading quota."""
+        result = GatekeeperResult(
+            decision="REJECTED", fit_score=0, career_ops_tier=5, term_unknown=True,
+            reject_reason=reason,
+        )
+        with self.db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is not None and job.status in _SCORABLE_STATUSES and job.fit_score is None:
+                apply_gatekeeper_result(job, result)
+                session.commit()
+        logger.info("  job %s: rejected before grading (%s)", job_id, reason)
+        counters["evaluated"] += 1
+        counters["rejected"] += 1
+        return result
 
     async def _score_one(
         self, job_id: int, title: str, company: str, description: str, counters: dict[str, int]

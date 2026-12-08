@@ -114,16 +114,37 @@ _JOBSPY_ROLE_GROUPS = (
     '(hardware OR PCB OR "electrical engineering" OR "board design")',
     '(silicon OR "post-silicon" OR FPGA OR ASIC OR RTL OR "design verification" OR "hardware validation")',
 )
-_JOBSPY_LOCATIONS = (
-    {"location": "Canada", "country_indeed": "canada"},
-    {"location": "United States", "country_indeed": "usa"},
+# Canada gets a 4th group: most Canadian co-op titles say "Electrical/Computer
+# Engineering Co-op" rather than firmware/embedded.
+_CANADA_ROLE_GROUPS = _JOBSPY_ROLE_GROUPS + (
+    '("electrical engineering" OR "computer engineering" OR electronics OR mechatronics)',
 )
-# Canada before the US; override with "jobspy_searches" in career-ops/boards.json.
-DEFAULT_JOBSPY_SEARCHES: list[dict[str, Any]] = [
-    {"term": f"{roles} {_INTERN_TERMS}", **loc, "results_wanted": 25, "hours_old": 72}
-    for loc in _JOBSPY_LOCATIONS
-    for roles in _JOBSPY_ROLE_GROUPS
-]
+# Canada-only city searches: LinkedIn/Indeed cap a "Canada" search at a few dozen
+# results, so the big hubs each get their own pass.
+_CANADA_HUBS = (
+    "Toronto, ON", "Ottawa, ON", "Kitchener, ON", "Montreal, QC", "Vancouver, BC", "Calgary, AB",
+)
+_HUB_TERM = f"(firmware OR embedded OR hardware OR electrical OR electronics) {_INTERN_TERMS}"
+# Canada first and wider (more results, a week back); the US stays narrow because
+# only J-1 host companies are kept there. Override with "jobspy_searches" in
+# career-ops/boards.json.
+DEFAULT_JOBSPY_SEARCHES: list[dict[str, Any]] = (
+    [
+        {"term": f"{roles} {_INTERN_TERMS}", "location": "Canada", "country_indeed": "canada",
+         "results_wanted": 50, "hours_old": 168}
+        for roles in _CANADA_ROLE_GROUPS
+    ]
+    + [
+        {"term": _HUB_TERM, "location": hub, "country_indeed": "canada", "distance": 50,
+         "results_wanted": 30, "hours_old": 168}
+        for hub in _CANADA_HUBS
+    ]
+    + [
+        {"term": f"{roles} {_INTERN_TERMS}", "location": "United States", "country_indeed": "usa",
+         "results_wanted": 25, "hours_old": 72}
+        for roles in _JOBSPY_ROLE_GROUPS
+    ]
+)
 
 
 def default_jobspy_searches(home: tuple[str, str]) -> list[dict[str, Any]]:
@@ -133,8 +154,8 @@ def default_jobspy_searches(home: tuple[str, str]) -> list[dict[str, Any]]:
     if city and job_country(f"{city}, {prov}") == "Canada":
         local = [
             {"term": f"{roles} {_INTERN_TERMS}", "location": f"{city}, {prov}",
-             "country_indeed": "canada", "distance": 60, "results_wanted": 25, "hours_old": 72}
-            for roles in _JOBSPY_ROLE_GROUPS
+             "country_indeed": "canada", "distance": 60, "results_wanted": 30, "hours_old": 168}
+            for roles in _CANADA_ROLE_GROUPS
         ]
     return local + DEFAULT_JOBSPY_SEARCHES
 

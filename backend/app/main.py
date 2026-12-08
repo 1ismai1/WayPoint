@@ -44,6 +44,7 @@ from app.services.gatekeeper import (
     rubric_fit_score,
 )
 from app.services.gemini_client import GeminiClient, GeminiGrader
+from app.services.j1_hosts import J1_REJECT_REASON, j1_block_reason
 from app.services.llm_client import OllamaClient
 from app.services.memory_store import MemoryStore
 from app.services.profile_store import ProfileStore
@@ -138,10 +139,12 @@ def _reject_stale_scored_jobs(session: Session) -> None:
     for job in stale:
         if job.user_fit_score is not None and job.user_fit_score >= LOW_FIT_REJECT_BELOW:
             continue  # your own grade beats the AI's
-        if _capped_by_old_term_rule(job):
-            continue  # 69 came from the old 6-month cap: leave it for a re-grade
         if not is_student_role(job.title or "", job.description or ""):
             reason = "Not an intern/co-op/student role."
+        elif j1_block_reason(job.company, job.location, job.url, job.description):
+            reason = J1_REJECT_REASON
+        elif _capped_by_old_term_rule(job):
+            continue  # 69 came from the old 6-month cap: leave it for a re-grade
         elif job.fit_score < LOW_FIT_REJECT_BELOW:
             reason = f"Low fit score ({job.fit_score}/100)."
         else:
