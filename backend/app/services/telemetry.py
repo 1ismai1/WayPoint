@@ -95,6 +95,9 @@ class TelemetryBus:
             "message": message,
             "data": dict(data or {}),
         }
+        if category in ("grader", "fill"):
+            # Live Gemini counters, so the console updates without a page refresh.
+            event["data"].setdefault("gemini", self.gemini_state())
         self.recent_events.append(event)
         for queue in list(self._subscribers):
             if queue.full():
@@ -361,7 +364,13 @@ class TelemetryBus:
             "grading": dict(self.grading),
             "fill": dict(self.fill),
             "ollama": dict(self.ollama),
-            "gemini": {
+            "gemini": self.gemini_state(),
+            "recent_events": list(self.recent_events),
+        }
+
+    @staticmethod
+    def gemini_state() -> dict[str, Any]:
+        return {
                 "daily_requests": GeminiClient.daily_request_count(),
                 "daily_limit": GeminiClient.DAILY_FREE_LIMIT,
                 "input_tokens": GeminiClient.daily_usage()["input_tokens"],
@@ -371,8 +380,6 @@ class TelemetryBus:
                     "free" if GeminiClient._free_available() else "paid"
                 ),
                 "last_key_used": GeminiClient.last_key_used,
-            },
-            "recent_events": list(self.recent_events),
         }
 
     async def subscribe(self) -> AsyncIterator[dict[str, Any]]:
@@ -391,7 +398,11 @@ class TelemetryBus:
                         "category": "heartbeat",
                         "stage": "heartbeat",
                         "message": "",
-                        "data": {"phase": self.phase, "fill_stalled": self.fill["stalled"]},
+                        "data": {
+                            "phase": self.phase,
+                            "fill_stalled": self.fill["stalled"],
+                            "gemini": self.gemini_state(),
+                        },
                     }
         finally:
             self._subscribers.discard(queue)

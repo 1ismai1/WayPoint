@@ -288,10 +288,12 @@ export function App() {
           const stalled = Boolean(ev.data?.fill_stalled);
           setTelemetry((prev) => {
             const base = prev ?? emptyTelemetrySnapshot();
+            const gemini = ev.data?.gemini as TelemetrySnapshot["gemini"] | undefined;
             return {
               ...base,
               phase: phase || base.phase,
               fill: { ...base.fill, stalled },
+              gemini: gemini ?? base.gemini,
             };
           });
           return;
@@ -301,6 +303,7 @@ export function App() {
           const base = prev ?? emptyTelemetrySnapshot();
           const nextEvents = [...base.recent_events.slice(-59), ev];
           const next: TelemetrySnapshot = { ...base, recent_events: nextEvents };
+          if (ev.data?.gemini) next.gemini = ev.data.gemini as TelemetrySnapshot["gemini"];
           if (ev.category === "scout") {
             const totalFound = Number(ev.data?.total_found ?? base.scout.total_found);
             const inserted = Number(ev.data?.inserted ?? base.scout.inserted);
