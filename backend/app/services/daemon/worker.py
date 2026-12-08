@@ -12,6 +12,7 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.services import training_data
 from app.services.auto_apply.choice_answers import home_area, location_rank
 from app.db.models import VALID_TRANSITIONS, DaemonState, Job, JobStatus
 from app.services.auto_apply import AutoApplyOrchestrator
@@ -343,6 +344,9 @@ class AutopilotWorker:
         result = await self._evaluate_with_lock(
             job_title=title, company=company, jd_text=description
         )
+        training_data.log_grade(
+            job_id, title, company, description, result, training_data.grader_name(self.gatekeeper)
+        )
         with self.db_session_factory() as session:
             job = session.get(Job, job_id)
             if job is None:
@@ -389,6 +393,9 @@ class AutopilotWorker:
             counters["errors"] += 1
             return None
 
+        training_data.log_grade(
+            job_id, title, company, description, result, training_data.grader_name(self.gatekeeper)
+        )
         with self.db_session_factory() as session:
             job = session.get(Job, job_id)
             if job is None or job.status not in _SCORABLE_STATUSES or job.fit_score is not None:

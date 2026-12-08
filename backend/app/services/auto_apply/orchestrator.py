@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Job, JobStatus
+from app.services import training_data
 from app.services.ats_detector import ATSType, detect_ats
 from app.services.auto_apply.browser_manager import BrowserManager
 from app.services.auto_apply.screening import (
@@ -622,6 +623,7 @@ class AutoApplyOrchestrator:
         tenant_host = (urlparse(job_url).hostname or "").lower()
         secrets = self._collect_known_secrets(tenant_host)
         drafted_answers = _parse_drafted_answers(raw_drafted)
+        training_data.set_current_job(job_id, ats_type, tenant_host)
 
         try:
             profile = profile_for_job(self.profile_store.load(), job_location, job_url)
@@ -933,6 +935,10 @@ class AutoApplyOrchestrator:
                             except Exception as exc:  # noqa: BLE001 - next tier tries
                                 logger.warning("Applying Tier %s answers failed: %r", tier, exc)
                         filled = {order[k] for k in applied_idx}
+                        for k in sorted(filled):
+                            training_data.log_field(
+                                remaining[k], picked[k], tier=tier, source="llm", model=model
+                            )
                         await self._emit_event(
                             job_id=job_id,
                             stage=f"tier{tier}_done",
@@ -1158,6 +1164,15 @@ class AutoApplyOrchestrator:
             job = session.get(Job, job_id)
             job.drafted_answers_json = json.dumps(answers)
             session.commit()
+        training_data.log_final_answers(
+            job_id,
+            (
+                {"label": a.get("question") or a.get("label"), "answer": a.get("answer")}
+                for a in answers
+                if isinstance(a, dict)
+            ),
+            how="ui_edit",
+        )
         return applied
 
 

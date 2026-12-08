@@ -44,3 +44,7 @@ career-ops/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Fine-tune training logs (your answers and grades; local only)
+backend/training_data/
+training_data/

@@ -183,6 +183,29 @@ class GatekeeperResult(BaseModel):
     matched_keywords: list[str] = Field(default_factory=list)
     missing_keywords: list[str] = Field(default_factory=list)
     drafted_answers: list[dict[str, Any]] = Field(default_factory=list)
+    # The model's own JSON, kept (not saved on the job) for the training log.
+    raw_model_output: dict[str, Any] | None = Field(default=None, exclude=True)
+
+
+def build_grade_prompt(
+    job_title: str, company: str, jd_text: str, candidate_context: dict[str, Any]
+) -> str:
+    """The grading prompt (before calibration examples). Training data uses it too."""
+    return (
+        "Evaluate this job posting against the candidate profile.\n\n"
+        f"Job Title: {job_title}\n"
+        f"Company: {company}\n\n"
+        f"Job Description:\n{jd_text}\n\n"
+        f"Candidate Profile (JSON):\n{json.dumps(candidate_context, indent=2)}"
+    )
+
+
+def grade_system_prompt() -> str:
+    """Same system message OllamaClient.chat_json sends."""
+    return (
+        f"{_GATEKEEPER_SYSTEM_PROMPT}\n\nReturn a single valid JSON object matching this schema:\n"
+        f"{_GATEKEEPER_SCHEMA_HINT}"
+    )
 
 
 def _kw_norm(text: str) -> str:
@@ -507,13 +530,7 @@ class Gatekeeper:
             return stage1_rejection
 
         candidate_context = self.profile_store.to_llm_context()
-        prompt = (
-            "Evaluate this job posting against the candidate profile.\n\n"
-            f"Job Title: {job_title}\n"
-            f"Company: {company}\n\n"
-            f"Job Description:\n{jd_text}\n\n"
-            f"Candidate Profile (JSON):\n{json.dumps(candidate_context, indent=2)}"
-        )
+        prompt = build_grade_prompt(job_title, company, jd_text, candidate_context)
         user_examples: list[dict[str, Any]] = []
         if self.examples_provider is not None:
             try:
@@ -643,6 +660,7 @@ class Gatekeeper:
                 candidate_context,
             ),
             drafted_answers=_coerce_dict_list(raw.get("drafted_answers")),
+            raw_model_output=raw if isinstance(raw, dict) else None,
         )
 
     async def refresh_answer_bank(self, profile: CandidateProfile) -> dict[str, str]:

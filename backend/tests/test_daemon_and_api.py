@@ -173,6 +173,13 @@ def test_stage_url_canonicalizes_deduplicates_and_runs_gatekeeper(
         assert first_data["url"] == "https://boards.greenhouse.io/acme/jobs/4242"
         assert first_data["ats_type"] == "greenhouse"
         assert first_data["status"] == JobStatus.READY_FOR_REVIEW.value
+        # The grade went to the local training log; status/export endpoints answer.
+        from app.services import training_data
+
+        logged = training_data.read_jsonl("grades.jsonl")
+        assert [r["job_id"] for r in logged] == [first_data["id"]]
+        assert client.get("/api/training/status").json()["grades"]["goal"] == 400
+        assert "folder" in client.post("/api/training/export").json()
         assert first_data["fit_score"] == 88
         assert first_data["deduplicated"] is False
         assert len(eval_calls) == 1
@@ -406,6 +413,7 @@ def test_mark_submitted_triggers_dom_readback_and_one_way_ledger_export(
         job_url_prefix: str,
         memory_store: MemoryStore,
         ats_scope: str,
+        on_field=None,
     ):
         entry = memory_store.record_answer(
             question_text="Are you enrolled in an accredited university co-op program?",

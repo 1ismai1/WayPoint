@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.api import auto_apply_router, daemon_router, jobs_router, profile_router
+from app.api import auto_apply_router, daemon_router, jobs_router, profile_router, training_router
 from app.config import Settings
 from app.config import settings as default_settings
 from app.db.models import DaemonState, Job, JobStatus
@@ -507,6 +507,7 @@ def create_app(
     app.include_router(auto_apply_router)
     app.include_router(profile_router)
     app.include_router(daemon_router)
+    app.include_router(training_router)
 
     return app
 

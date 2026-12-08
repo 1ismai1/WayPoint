@@ -23,6 +23,7 @@ from app.services.auto_apply.tier1.profile_values import (
     _resolve_profile_value,
 )
 from app.services.profile_store import CandidateProfile
+from app.services import training_data
 
 logger = logging.getLogger(__name__)
 
@@ -311,15 +312,21 @@ class FieldFillMixin:
                 key = f.get("name") or f.get("question") or f.get("id", "")
                 by_group.setdefault(key, []).append(f)
         radio_pick: dict[str, str | None] = {}
+        radio_source: dict[str, str] = {}
         for key, group in by_group.items():
             question = group[0].get("question") or ""
             labels = [g.get("label", "") for g in group]
             pick = answer_choice(question, labels, profile) if question else None
+            radio_source[key] = "rules"
             if pick is None and question:
-                hint = _resolve_profile_value({**group[0], "label": question}, profile) or (
-                    self.memory_store.lookup_best(question, ats_scope=tenant_host)
-                    or self.memory_store.lookup_best(question, ats_scope=ats_type)
-                )
+                hint = _resolve_profile_value({**group[0], "label": question}, profile)
+                radio_source[key] = "profile"
+                if not hint:
+                    hint = (
+                        self.memory_store.lookup_best(question, ats_scope=tenant_host)
+                        or self.memory_store.lookup_best(question, ats_scope=ats_type)
+                    )
+                    radio_source[key] = "memory"
                 if hint:
                     pick = match_option(labels, str(hint))
             radio_pick[key] = pick
@@ -359,6 +366,11 @@ class FieldFillMixin:
                             break
                     if done:
                         filled_count += 1
+                        training_data.log_field(
+                            {**field, "question": question}, pick, tier=1,
+                            source="profile" if pick in (direct, hint and str(hint)) else "rules",
+                            options=options[:60],
+                        )
                         continue
                     if field.get("required") or hint:
                         remaining.append(
@@ -417,18 +429,22 @@ class FieldFillMixin:
                 ask = {**field, "label": field["question"]}
             if field_type == "radio":
                 resolved = radio_pick.get(group_key)
+                source = radio_source.get(group_key, "rules")
             else:
                 resolved = _resolve_profile_value(ask, profile)
+                source = "profile"
             if not resolved and field_type != "radio" and ask.get("label"):
                 resolved = self.memory_store.lookup_best(
                     ask["label"], ats_scope=tenant_host
                 ) or self.memory_store.lookup_best(ask["label"], ats_scope=ats_type)
+                source = "memory"
             if not resolved and field.get("tag") == "select" and ask.get("label"):
                 resolved = answer_choice(
                     ask["label"],
                     [o.get("text", "") for o in field.get("options", []) if o.get("value")],
                     profile,
                 )
+                source = "rules"
 
             did_fill = False
             if resolved:
@@ -461,6 +477,17 @@ class FieldFillMixin:
 
             if did_fill:
                 filled_count += 1
+                if field_type == "radio":
+                    group = by_group.get(group_key) or [field]
+                    training_data.log_field(
+                        {**ask, "field_type": "radio"}, resolved, tier=1, source=source,
+                        options=[g.get("label", "") for g in group],
+                    )
+                else:
+                    training_data.log_field(
+                        {**ask, "field_type": "select" if field.get("tag") == "select" else field_type},
+                        resolved, tier=1, source=source,
+                    )
             elif field_type == "radio":
                 # One entry per unanswered question, with its options, for Tier 2.
                 if field.get("required") or resolved:

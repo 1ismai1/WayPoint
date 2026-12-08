@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Frame, Page, async_playwright
@@ -20,8 +20,13 @@ async def capture_user_interventions(
     job_url_prefix: str,
     memory_store: MemoryStore,
     ats_scope: str,
+    on_field: Callable[[dict[str, Any]], None] | None = None,
 ) -> list[LearnedAnswer]:
-    """Read manually entered/changed visible form answers via CDP; return [] if tab closed."""
+    """Read manually entered/changed visible form answers via CDP; return [] if tab closed.
+
+    on_field gets every answered field ({label, field_type, answer}), changed or
+    not: the training log compares them with what WayPoint filled.
+    """
     captured: list[LearnedAnswer] = []
     try:
         async with async_playwright() as p:
@@ -83,6 +88,13 @@ async def capture_user_interventions(
 
                         if not answer:
                             continue
+
+                        if on_field is not None:
+                            on_field({
+                                "label": field.get("question") if field_type == "radio" and field.get("question") else label,
+                                "field_type": "select" if field.get("tag") == "select" else field_type,
+                                "answer": field.get("label") if field_type == "radio" and field.get("question") else answer,
+                            })
 
                         existing = memory_store.lookup_best(label, ats_scope=ats_scope)
                         if existing == answer:

@@ -15,6 +15,7 @@ from sqlalchemy import select
 from app.api.jobs import serialize_job
 from app.db.models import Job, JobStatus
 from app.services.ats_detector import detect_ats
+from app.services import training_data
 from app.services.auto_apply import AutoApplyOrchestrator, capture_user_interventions
 from app.services.career_ops_bridge import CareerOpsBridge
 from app.services.memory_store import MemoryStore
@@ -177,6 +178,7 @@ async def mark_job_submitted(request: Request, job_id: int) -> dict:
         ats_type = job.ats_type or detect_ats(job.url)
 
     captured: list = []
+    finals: list[dict] = []
     if filled_by_waypoint:
         tenant_host = (urlparse(job_url).hostname or "").lower()
         ats_scope = ats_type if ats_type != "generic" else (tenant_host or "*")
@@ -185,7 +187,9 @@ async def mark_job_submitted(request: Request, job_id: int) -> dict:
             job_url_prefix=job_url,
             memory_store=memory_store,
             ats_scope=ats_scope,
+            on_field=finals.append,
         )
+        training_data.log_final_answers(job_id, finals, how="submitted")
 
     with db_session_factory() as session:
         job = session.get(Job, job_id)

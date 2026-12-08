@@ -43,3 +43,9 @@ def _no_live_ollama_in_orchestrator(
 
     monkeypatch.setattr(AutoApplyOrchestrator, "_pick_answers", _empty_pick)
     monkeypatch.setattr(Tier2BrowserUseRunner, "unload_model", _noop_unload)
+
+
+@pytest.fixture(autouse=True)
+def _training_log_in_tmp(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never write to the real backend/training_data/ logs."""
+    monkeypatch.setenv("WAYPOINT_TRAINING_DIR", str(tmp_path / "training_data"))

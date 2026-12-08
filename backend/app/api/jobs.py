@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.services.auto_apply.choice_answers import home_area, location_rank
+from app.services import training_data
 from app.db.models import Job, JobStatus
 from app.services.ats_detector import detect_ats
 from app.services.career_ops_bridge import CareerOpsBridge
@@ -295,6 +296,9 @@ async def stage_url(request: Request, payload: StageUrlRequest) -> dict[str, Any
                 raise
             return serialize_job(existing, deduplicated=True)
         session.refresh(job)
+        training_data.log_grade(
+            job.id, title, company, jd_text, result, training_data.grader_name(gatekeeper)
+        )
         return serialize_job(job, deduplicated=False)
 
 
