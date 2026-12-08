@@ -65,21 +65,41 @@ def _manifest(build: str, deltas: list[dict] | None = None) -> dict:
     }
 
 
-def _source(tmp_path: Path, files: dict[str, bytes], manifest: dict, hits: list[str]) -> JobDatabaseSource:
+def _source(
+    tmp_path: Path,
+    files: dict[str, bytes],
+    manifest: dict,
+    hits: list[str],
+    *,
+    ranges: bool = True,
+    served: list[int] | None = None,
+) -> JobDatabaseSource:
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         hits.append(url)
         if url.endswith("manifest.json"):
             return httpx.Response(200, json=manifest)
-        if url in files:
-            return httpx.Response(200, content=files[url])
-        return httpx.Response(404)
+        if url not in files:
+            return httpx.Response(404)
+        body = files[url]
+        rng = request.headers.get("range")
+        if ranges and rng:
+            start, end = (int(x) for x in rng.removeprefix("bytes=").split("-"))
+            part = body[start : end + 1]
+            if served is not None:
+                served.append(len(part))
+            return httpx.Response(
+                206, content=part, headers={"Content-Range": f"bytes {start}-{end}/{len(body)}"}
+            )
+        if served is not None:
+            served.append(len(body))
+        return httpx.Response(200, content=body)
 
     return JobDatabaseSource(
         tmp_path / "cache",
         manifest_url=f"{BASE}/manifest.json",
         days=4,
-        http_client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        http_client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
         now=lambda: NOW,
     )
 
@@ -100,12 +120,13 @@ async def test_first_run_reads_newest_chunks_and_filters(tmp_path: Path) -> None
         "https://job-boards.greenhouse.io/acme/jobs/1",  # Canada first
         "https://jobs.lever.co/zed/abc",
     ]
-    assert found[0].posted_at == "2026-12-07" and found[0].description == "STM32 and RTOS work"
+    assert found[0].posted_at == "2026-12-07"
+    assert found[0].description is None  # descriptions are never downloaded
     assert found[1].country == "US"
     # Old chunk (newest 2026-11-01) is never downloaded.
     assert not any("jobs_9" in h for h in hits)
     assert src.last_build() == build
-    # Temp files are cleaned up; only the state file stays.
+    # Nothing but the state file is written to disk.
     assert [p.name for p in (tmp_path / "cache").iterdir()] == ["state.json"]
 
 
@@ -169,7 +190,7 @@ async def test_manifest_error_is_reported_not_raised(tmp_path: Path) -> None:
     src = JobDatabaseSource(
         tmp_path,
         manifest_url=f"{BASE}/manifest.json",
-        http_client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        http_client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
     errors: list[str] = []
     assert await src.fetch(errors) == []
@@ -213,5 +234,53 @@ async def test_scout_stores_database_jobs(tmp_path: Path) -> None:
     with sf() as session:
         jobs = session.query(Job).order_by(Job.id).all()
         assert {j.source for j in jobs} == {"aihawk-db"}
-        assert jobs[0].description == "STM32 and RTOS work"
+        assert jobs[0].description is None  # the grader fetches the JD
         assert jobs[0].posted_at == "2026-12-07"
+
+
+def _big_rows(n: int = 3000) -> list[dict]:
+    import random
+
+    rng = random.Random(1)
+    rows = []
+    for i in range(n):
+        rows.append({
+            "url": f"https://jobs.example/{i}",
+            "title": "Firmware Co-op" if i % 500 == 0 else f"Sales Associate {i}",
+            "company": f"Co{i % 50}",
+            "location": "Toronto, ON",
+            "country": "CA",
+            "posted_at": datetime(2026, 12, 8, 1),
+            # Incompressible JD text: the bulk of every real file.
+            "description": "".join(rng.choice("abcdefghij klmnop") for _ in range(2000)),
+        })
+    return rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.job_database_live_ok
+async def test_range_reads_skip_descriptions(tmp_path: Path) -> None:
+    build = "jobs-20261208-160346"
+    url = f"{BASE}/builds/{build}/jobs_0.parquet"
+    files = {url: _parquet(_big_rows())}
+    served: list[int] = []
+    src = _source(tmp_path, files, _manifest(build), [], served=served)
+
+    found = await src.fetch([])
+
+    assert len(found) == 6
+    total = len(files[url])
+    assert total > 2_000_000
+    assert sum(served) < total / 10  # only the small columns + footer
+    assert src.last_fetched_bytes == sum(served)
+
+
+@pytest.mark.asyncio
+@pytest.mark.job_database_live_ok
+async def test_server_without_ranges_falls_back_to_full_download(tmp_path: Path) -> None:
+    build = "jobs-20261208-160346"
+    files = {f"{BASE}/builds/{build}/jobs_0.parquet": _parquet(ROWS)}
+    src = _source(tmp_path, files, _manifest(build), [], ranges=False)
+    found = await src.fetch([])
+    assert len(found) == 2
+    assert [p.name for p in (tmp_path / "cache").iterdir()] == ["state.json"]
