@@ -732,6 +732,29 @@ _FIND_GUEST_OPTION_JS = """
 
 # Sign-in pages that first ask "how": Apple / Google / email (Workday). Only the
 # email route is ever taken, never a third-party (Apple, Google...) login.
+# Visible error after a signup click ("account already exists", Workday's error
+# banner, invalid password...). Returns its text or null.
+_SIGNUP_ERROR_JS = r"""
+() => {
+  const vis = (el) => {
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const sel = '[data-automation-id*="error" i], [data-automation-id*="Error"], [role="alert"], '
+    + '[aria-live="assertive"], .error, .error-message, .errorMessage, .alert-danger';
+  for (const el of document.querySelectorAll(sel)) {
+    if (!vis(el)) continue;
+    const t = (el.innerText || '').replace(/\s+/g, ' ').trim();
+    if (t.length >= 4 && t.length <= 400) return t;
+  }
+  const body = (document.body && document.body.innerText) || '';
+  const m = body.match(/[^.\n]*(already (exists|registered|in use|been used|associated)|account with this email)[^.\n]*/i);
+  return m ? m[0].trim().slice(0, 300) : null;
+}
+"""
+
 _FIND_EMAIL_SIGNIN_OPTION_JS = """
 () => {
   const isVisible = (el) => {
@@ -1134,27 +1157,82 @@ class Tier1PlaywrightFiller:
         self._note(f"creating the account ({btn['label']!r}); login saved for {tenant_host}")
         self.credential_store.set_credentials(tenant_host, email_addr, password)
         since = datetime.now(timezone.utc)
-        page = await self._click_and_settle(
-            context, page, root, f'[data-wp-su-btn="{btn["token"]}"]'
-        )
+        btn_sel = f'[data-wp-su-btn="{btn["token"]}"]'
+        try:
+            baseline_error = await root.evaluate(_SIGNUP_ERROR_JS)
+        except PlaywrightError:
+            baseline_error = None
+        page = await self._press_like_a_person(context, page, root, btn_sel)
 
-        gate = await detect_otp_or_captcha(page)
-        if gate == "captcha":
-            return page, gate
-        root = await self._resolve_target_root(page, "generic")
-        if gate == "otp" or await root.evaluate(_NEEDS_EMAIL_VERIFY_JS):
-            return await self._verify_via_inbox(
-                context, page, tenant_host, since, job_url
-            )
-        still = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
-        if still.get("found"):
-            deleter = getattr(self.credential_store, "delete_credentials", None)
-            if deleter is not None:
-                deleter(tenant_host)
-            self._note("site didn't accept the signup (account may already exist)")
-            return page, "sign_in"
-        self._note("account created")
-        return page, None
+        # Workday answers a few seconds later (new page, "verify your email", or an
+        # error banner), so watch for up to ~15s instead of judging right away.
+        error_text: str | None = None
+        retried = False
+        for tick in range(30):
+            gate = await detect_otp_or_captcha(page)
+            if gate == "captcha":
+                return page, gate
+            root = await self._resolve_target_root(page, "generic")
+            if gate == "otp" or await root.evaluate(_NEEDS_EMAIL_VERIFY_JS):
+                return await self._verify_via_inbox(
+                    context, page, tenant_host, since, job_url
+                )
+            error_text = await root.evaluate(_SIGNUP_ERROR_JS)
+            if error_text and error_text != baseline_error:
+                break
+            error_text = None
+            still = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
+            if not still.get("found"):
+                self._note("account created")
+                return page, None
+            if tick == 12 and not retried:
+                # Nothing happened: the click probably didn't land. Try once more.
+                retried = True
+                self._note("Create Account click didn't register; clicking again")
+                page = await self._press_like_a_person(
+                    context, page, root, '[data-wp-su-btn]', fallback_js=True
+                )
+            await page.wait_for_timeout(500)
+
+        deleter = getattr(self.credential_store, "delete_credentials", None)
+        if deleter is not None:
+            deleter(tenant_host)
+        if error_text:
+            self._note(f"site refused the signup: {error_text[:160]}")
+        else:
+            self._note("site didn't accept the signup (no change after clicking Create Account)")
+        return page, "sign_in"
+
+    async def _press_like_a_person(
+        self,
+        context: Any,
+        page: Page,
+        root: Page | Frame,
+        selector: str,
+        fallback_js: bool = False,
+    ) -> Page:
+        """Click where a person would: the mouse at the button's centre. Workday lays
+        an invisible click_filter div over its buttons that takes the real click, so
+        a DOM-level click on the <button> itself does nothing."""
+        locator = root.locator(selector).first
+        try:
+            await locator.scroll_into_view_if_needed(timeout=3000)
+            box = await locator.bounding_box()
+        except PlaywrightError:
+            box = None
+        if box and box["width"] > 0 and box["height"] > 0:
+            try:
+                await page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                await page.wait_for_timeout(300)
+                if fallback_js:
+                    await locator.evaluate(
+                        "(el) => { const f = el.parentElement && el.parentElement.querySelector("
+                        "'[data-automation-id=\"click_filter\"]'); (f || el).click(); }"
+                    )
+                return page
+            except PlaywrightError:
+                pass
+        return await self._click_and_settle(context, page, root, selector)
 
     async def _fill_generic_flow(
         self,

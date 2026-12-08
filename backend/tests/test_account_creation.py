@@ -267,3 +267,43 @@ async def test_failed_catch_all_login_falls_through_to_account_creation(
         assert result.page_url and "generic_apply_step2.html" in result.page_url
     finally:
         await manager.close()
+
+
+# ---- Workday-style signup: invisible click_filter over the button, slow reply ----
+
+
+@pytest.mark.asyncio
+async def test_workday_create_account_clicks_through_overlay_and_waits(
+    tmp_path, base_url, stores, resume, profile
+):
+    """ASML/Workday: the Create Account button is covered by a click_filter div and
+    the site answers ~2.5s later. The click must land and the wait must cover it."""
+    manager, port, result = await _run(
+        tmp_path, stores, resume, profile, f"{base_url}/wd_acct_signup.html", None
+    )
+    try:
+        notes = " | ".join(result.notes)
+        assert "creating the account" in notes
+        assert "didn't accept" not in notes and "refused" not in notes
+        assert result.page_url and "acct_check_email.html" in result.page_url
+        _, creds = stores
+        assert creds.get_credentials("127.0.0.1") is not None
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_workday_account_exists_error_is_reported_and_login_dropped(
+    tmp_path, base_url, stores, resume, profile
+):
+    manager, port, result = await _run(
+        tmp_path, stores, resume, profile, f"{base_url}/wd_acct_signup.html?mode=exists", None
+    )
+    try:
+        notes = " | ".join(result.notes)
+        assert "already exists" in notes
+        assert result.auth_pause_reason == "sign_in"
+        _, creds = stores
+        assert creds.get_credentials("127.0.0.1") is None
+    finally:
+        await manager.close()
