@@ -81,14 +81,15 @@ _INSPECT_CONTROLS_JS = """
     return false;
   };
   const results = [];
-  const controls = document.querySelectorAll('input, select, textarea');
+  // Workday "Select One" dropdowns are <button aria-haspopup="listbox">, not inputs.
+  const controls = document.querySelectorAll('input, select, textarea, button[aria-haspopup="listbox"]');
   let idx = 0;
   for (const el of controls) {
     if (el.disabled) continue;
     const tag = el.tagName.toLowerCase();
     let inputType = tag === 'input'
       ? (el.getAttribute('type') || 'text').toLowerCase()
-      : tag;
+      : (tag === 'button' ? 'dropdown' : tag);
     // readonly means nothing for radios/checkboxes (Eightfold marks them readonly).
     if (el.readOnly && !['radio', 'checkbox'].includes(inputType)) continue;
     // Custom dropdowns (Vuetify, react-select...): a text box that opens a list.
@@ -201,9 +202,28 @@ _INSPECT_CONTROLS_JS = """
           el.name ? `input[type="radio"][name="${CSS.escape(el.name)}"]` : 'input[type="radio"]'
         )).some((r) => r.checked);
       }
+    } else if (tag === 'button') {
+      // The button shows the choice ("Canada") or a prompt ("Select One").
+      const shown = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+      item.value = /^(select one|select|choose one|choose|please select|no selection)$/i.test(shown) ? '' : shown;
+      // Workday's aria-label is "Country Canada Required": the real label is the <label for>.
+      if (/\\brequired\\b/i.test(el.getAttribute('aria-label') || '')) item.required = true;
+      if (item.label === (el.getAttribute('aria-label') || '').trim()) {
+        item.label = item.label.replace(/\\s+required$/i, '').replace(shown, '').replace(/\\s+/g, ' ').trim();
+      }
     } else {
       item.value = el.value || '';
       if (inputType === 'dropdown' && !item.value.trim()) item.value = shownChoice(el);
+      // Workday multi-select prompts show picks as chips next to an empty search box.
+      const ms = el.closest('[data-automation-id="multiSelectContainer"]');
+      if (ms && !item.value.trim()) {
+        const chips = Array.from(ms.querySelectorAll('[data-automation-id="selectedItem"]'))
+          .map((c) => (c.textContent || '').replace(/\\s+/g, ' ').trim()).filter(Boolean);
+        if (chips.length) item.value = chips.join(', ');
+      }
+      if (ms || el.getAttribute('data-automation-id') === 'searchBox') item.field_type = 'dropdown';
+      // SuccessFactors keeps its "No Selection" placeholder as the value.
+      if (item.field_type === 'dropdown' && /^(no selection|select one|please select)$/i.test(item.value.trim())) item.value = '';
     }
     item.section = sectionOf(el);
 

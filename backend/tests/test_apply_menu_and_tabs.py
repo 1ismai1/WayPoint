@@ -267,3 +267,70 @@ async def test_workday_start_your_application_popup_takes_apply_manually(
         assert result.filled_count >= 4
     finally:
         await manager.close()
+
+
+# ---- Workday "My Information" (button dropdowns + search prompt) ----------
+
+
+@pytest.mark.asyncio
+async def test_workday_button_dropdowns_and_source_prompt_are_filled(
+    tmp_path, base_url, stores, resume, profile
+):
+    profile.country = "Canada"
+    profile.province_state = "Ontario"
+    manager, port, result = await _run_fill(
+        tmp_path, stores, resume, profile, f"{base_url}/workday_like_my_information.html"
+    )
+    try:
+        p, browser, page = await _page_with(port, "workday_like_my_information.html")
+        try:
+            assert (await page.locator("#country--country").inner_text()).strip() == "Canada"
+            assert (await page.locator("#address--countryRegion").inner_text()).strip() == "Ontario"
+            assert (await page.locator("#phoneNumber--phoneType").inner_text()).strip() == "Mobile"
+            chips = await page.locator('[data-automation-id="selectedItem"]').all_inner_texts()
+            assert chips == ["Company Website"]
+            assert await page.locator("#name--legalName--firstName").input_value() == "Alex"
+            assert await page.evaluate("() => window.__submitted") is False
+        finally:
+            await browser.close()
+            await p.stop()
+        assert result.remaining_fields == [], result.remaining_fields
+    finally:
+        await manager.close()
+
+
+# ---- SuccessFactors application form (CNH, career55.sapsf.eu) -------------
+
+
+@pytest.mark.asyncio
+async def test_successfactors_application_form_is_filled(
+    tmp_path, base_url, stores, resume, profile
+):
+    profile.country = "Canada"
+    profile.city = "Waterloo"
+    profile.citizenships = ["Canada"]
+    profile.gender = "Prefer not to say"
+    manager, port, result = await _run_fill(
+        tmp_path, stores, resume, profile, f"{base_url}/sf_like_application.html"
+    )
+    try:
+        notes = " | ".join(result.notes)
+        p, browser, page = await _page_with(port, "sf_like_application.html")
+        try:
+            val = lambda sel: page.locator(sel).input_value()  # noqa: E731
+            assert await val('[id="109:_input"]') == "Canada"  # was Bolivia
+            assert await val('[id="81:_input"]') == "I prefer not to disclose"
+            assert await val('[id="95:_write"]') == "Canada"
+            assert await val('[id="142:_input"]') == "CNH Website"
+            assert await val('[id="149:_input"]') == "No"
+            assert await val('[id="229:_txtFld"]') == "Alex Test"  # e-signature = full name
+            assert await val('[id="155:_txtFld"]') == ""  # nobody referred you
+            assert await val('[id="64:_txtFld"]') == "Alex"
+            assert await page.evaluate("() => window.__resume") == "resume.pdf", notes
+            assert await page.evaluate("() => window.__cover") is False
+            assert await page.evaluate("() => window.__submitted") is False
+        finally:
+            await browser.close()
+            await p.stop()
+    finally:
+        await manager.close()

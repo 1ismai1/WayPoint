@@ -352,10 +352,25 @@ class NavigationMixin:
             if forward is None:
                 break  # last page: only Submit left, which the human clicks
             self._note(f"clicking {forward['label']!r}")
+            try:
+                before_sig = await root.evaluate(_PAGE_SIGNATURE_JS)
+            except PlaywrightError:
+                before_sig = None
             page = await self._click_and_settle(
                 context, page, root, f'[data-wp-cand="{forward["token"]}"]', ats_type
             )
             advanced = True
+            try:
+                after_sig = await (await self._resolve_target_root(page, ats_type)).evaluate(
+                    _PAGE_SIGNATURE_JS
+                )
+            except PlaywrightError:
+                after_sig = None
+            if before_sig is not None and after_sig == before_sig:
+                # Same page after Next: the site refused (an error on the page)
+                # or it's a single-page form. Don't click it again and again.
+                self._note(f"{forward['label']!r} didn't move to a new page; stopping here")
+                break
 
         return page, filled_total, remaining, reached_review, None
 

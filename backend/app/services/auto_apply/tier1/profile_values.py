@@ -127,6 +127,14 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
     job = _employment_value(field, meta, profile)
     if job is not _NOT_JOB:
         return job
+    # Someone else's name: a referrer, reference, emergency contact or manager.
+    if re.search(r"\breferr|\breference|emergency|recruiter|\bmanager|supervisor|relative|spouse|employee'?s? name", meta):
+        return None
+    # "First & Last Name" (an e-signature) is the whole name, not the last name.
+    if re.search(r"first (&|and|\+) last|first(name)? ?/ ?last|full[ _-]?name|signature|\bsign\b", meta) and "school" not in meta:
+        return profile.full_name or None
+    if re.search(r"\b(preferred|nick)[ _-]?name\b", meta):
+        return profile.first_name or None
     if re.search(r"\b(first[ _]?name|fname|given[ _-]?name)\b", meta):
         return profile.first_name or None
     if re.search(r"\b(last[ _]?name|lname|surname|family[ _-]?name)\b", meta):
@@ -141,6 +149,8 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
         return profile.full_name or None
     if "email" in meta or "e-mail" in meta:
         return profile.email or None
+    if re.search(r"(phone )?device type|phone type|type of phone", meta):
+        return "Mobile"
     if any(tok in meta for tok in ("phone", "telephone", "mobile")):
         return profile.phone or None
     if "linkedin" in meta:
@@ -178,6 +188,9 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
     if any(tok in meta for tok in ("co-op", "coop", "internship program")):
         return "Yes" if profile.enrolled_in_coop else "No"
 
+    if re.search(r"\b(nationality|citizenship)\b", meta) and "authori" not in meta:
+        cits = [c for c in (getattr(profile, "citizenships", None) or []) if c]
+        return cits[0] if cits else (profile.country or None)
     if "gender" in meta:
         return profile.gender or None
     if "ethnicity" in meta or re.search(r"\brace\b", meta):
