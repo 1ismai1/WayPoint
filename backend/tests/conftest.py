@@ -21,3 +21,25 @@ def _no_live_jd_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr(worker, "fetch_job_description", _none)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_ollama_in_orchestrator(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prevent offline orchestrator tests from hitting a live local Ollama daemon."""
+    if request.node.get_closest_marker("live_local") is not None:
+        return
+
+    from app.services.auto_apply.orchestrator import AutoApplyOrchestrator
+    from app.services.auto_apply.tier2_browser_use import Tier2BrowserUseRunner
+
+    async def _empty_pick(*_args, **_kwargs) -> dict[int, str]:
+        return {}
+
+    async def _noop_unload(*_args, **_kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(AutoApplyOrchestrator, "_pick_answers", _empty_pick)
+    monkeypatch.setattr(Tier2BrowserUseRunner, "unload_model", _noop_unload)

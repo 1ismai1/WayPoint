@@ -455,6 +455,7 @@ async def test_e2e_offline_stage_evaluate_fill_guardrail_submit_and_ledger(
         await browser_manager.close()
 
 
+@pytest.mark.xdist_group("live_local")
 @pytest.mark.live_local
 @pytest.mark.asyncio
 async def test_live_local_ollama_gatekeeper_and_keep_alive(
@@ -532,6 +533,7 @@ async def test_live_local_ollama_gatekeeper_and_keep_alive(
     assert "minute" in ps_proc.stdout.lower()
 
 
+@pytest.mark.xdist_group("live_local")
 @pytest.mark.live_local
 @pytest.mark.asyncio
 async def test_live_local_two_tier_cdp_fill_and_submit_blocker(

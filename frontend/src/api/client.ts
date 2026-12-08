@@ -15,6 +15,8 @@ import type {
   MarkSubmittedResponse,
   ScanStartResponse,
   StageUrlRequest,
+  TelemetryEvent,
+  TelemetrySnapshot,
   UpdateAnswersResponse,
 } from "../types";
 
@@ -186,6 +188,46 @@ export const apiClient = {
       method: "PUT",
       body: JSON.stringify(payload),
     });
+  },
+
+  fetchResumes(): Promise<{ resumes: string[] }> {
+    return requestJson<{ resumes: string[] }>("/api/profile/resumes", {}, 5000);
+  },
+
+  deleteCredentials(scope: string): Promise<{ deleted: boolean; scope: string }> {
+    return requestJson<{ deleted: boolean; scope: string }>(
+      `/api/credentials/${encodeURIComponent(scope)}`,
+      { method: "DELETE" }
+    );
+  },
+
+  fetchTelemetrySnapshot(probe = false): Promise<TelemetrySnapshot> {
+    const query = probe ? "?probe=true" : "";
+    return requestJson<TelemetrySnapshot>(`/api/telemetry/snapshot${query}`, {}, 5000);
+  },
+
+  subscribeTelemetryEvents(
+    onEvent: (event: TelemetryEvent) => void,
+    onError?: () => void
+  ): () => void {
+    if (typeof EventSource === "undefined") {
+      return () => {};
+    }
+    const source = new EventSource("/api/events");
+    source.onmessage = (msg) => {
+      try {
+        const parsed = JSON.parse(msg.data) as TelemetryEvent;
+        onEvent(parsed);
+      } catch {
+        // ignore keepalive parse noise
+      }
+    };
+    source.onerror = () => {
+      if (onError) onError();
+    };
+    return () => {
+      source.close();
+    };
   },
 
   testInbox(): Promise<{ configured: boolean; ok: boolean }> {

@@ -11,6 +11,8 @@ import asyncio
 import logging
 import re
 import time
+import weakref
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -28,7 +30,9 @@ _RETRY_STATUSES = {429, 500, 503}
 def gemini_api_key(credential_store: Any, settings: Any = None) -> str | None:
     """The saved key, or None. Never falls back to a site login."""
     try:
-        reader = getattr(credential_store, "_read_keyring_scope", None)
+        reader = getattr(credential_store, "get_exact_credentials", None) or getattr(
+            credential_store, "_read_keyring_scope", None
+        )
         creds = reader(GEMINI_SCOPE) if reader is not None else None
         if creds and creds[1].strip():
             return creds[1].strip()
@@ -54,6 +58,12 @@ class GeminiClient:
     """Minimal Gemini generateContent client with a request spacer and 429 backoff."""
 
     _last_call = 0.0  # shared by all instances: one fill runs at a time
+    _locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+        weakref.WeakKeyDictionary()
+    )
+    _daily_date: str = ""
+    _daily_requests: int = 0
+    DAILY_FREE_LIMIT: int = 500
 
     def __init__(
         self,
@@ -69,11 +79,33 @@ class GeminiClient:
         self.max_attempts = max_attempts
         self._transport = transport
 
+    @classmethod
+    def daily_request_count(cls) -> int:
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if cls._daily_date != today:
+            return 0
+        return cls._daily_requests
+
+    @classmethod
+    def _bump_daily_count(cls) -> int:
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if cls._daily_date != today:
+            cls._daily_date = today
+            cls._daily_requests = 0
+        cls._daily_requests += 1
+        return cls._daily_requests
+
     async def _space(self) -> None:
-        wait = GeminiClient._last_call + self.min_interval_s - time.monotonic()
-        if wait > 0:
-            await asyncio.sleep(wait)
-        GeminiClient._last_call = time.monotonic()
+        loop = asyncio.get_running_loop()
+        lock = GeminiClient._locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            GeminiClient._locks[loop] = lock
+        async with lock:
+            wait = GeminiClient._last_call + self.min_interval_s - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            GeminiClient._last_call = time.monotonic()
 
     async def chat_json(
         self,
@@ -95,14 +127,24 @@ class GeminiClient:
         ) as client:
             for attempt in range(self.max_attempts):
                 await self._space()
-                resp = await client.post(
-                    f"{_BASE}/models/{name}:generateContent",
-                    json=body,
-                    headers={"x-goog-api-key": self.api_key},
-                )
+                try:
+                    resp = await client.post(
+                        f"{_BASE}/models/{name}:generateContent",
+                        json=body,
+                        headers={"x-goog-api-key": self.api_key},
+                    )
+                    self._bump_daily_count()
+                except (httpx.TimeoutException, httpx.ConnectError) as exc:
+                    if attempt + 1 < self.max_attempts:
+                        delay = min(5.0 * (2**attempt), 30.0)
+                        logger.info("Gemini transport error (%s), retrying in %.0fs", type(exc).__name__, delay)
+                        await asyncio.sleep(delay)
+                        continue
+                    raise RuntimeError(f"Gemini API transport error: {type(exc).__name__}") from exc
                 if resp.status_code == 404 and name != _FALLBACK_MODEL:
-                    logger.warning("Gemini model %s not found, using %s", name, _FALLBACK_MODEL)
+                    logger.warning("Gemini model %s not found, switching to %s", name, _FALLBACK_MODEL)
                     name = _FALLBACK_MODEL
+                    self.model = _FALLBACK_MODEL
                     continue
                 if resp.status_code in _RETRY_STATUSES and attempt + 1 < self.max_attempts:
                     delay = _retry_delay(resp, attempt)

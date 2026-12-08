@@ -85,15 +85,7 @@ class MemoryStore:
                     LearnedAnswer.ats_scope == "*",
                 )
             )
-            if wildcard is not None:
-                return wildcard.answer
-
-            fallback = session.scalar(
-                select(LearnedAnswer)
-                .where(LearnedAnswer.question_key == key)
-                .order_by(LearnedAnswer.use_count.desc(), LearnedAnswer.updated_at.desc())
-            )
-            return fallback.answer if fallback is not None else None
+            return wildcard.answer if wildcard is not None else None
 
     def list_all(self) -> list[LearnedAnswer]:
         """List all learned answers ordered by most recently updated."""

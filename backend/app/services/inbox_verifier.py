@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 INBOX_SCOPE = "inbox"
 IMAP_HOST = "imap.gmail.com"
-_FOLDERS = ("INBOX", '"[Gmail]/Spam"')
+_FOLDERS = ("INBOX",)
 
 # Hosts that send verification mail on behalf of an employer's career site.
 _ATS_MAIL_DOMAINS = (
@@ -59,9 +59,9 @@ def base_domain(host: str) -> str:
     return ".".join(parts[-2:])
 
 
-def _trusted_host(host: str, tenant_host: str, sender_domain: str) -> bool:
+def _trusted_host(host: str, tenant_host: str, _sender_domain: str = "") -> bool:
     host = (host or "").lower()
-    allowed = {base_domain(tenant_host), base_domain(sender_domain), *_ATS_MAIL_DOMAINS}
+    allowed = {base_domain(tenant_host), *_ATS_MAIL_DOMAINS}
     return any(d and (host == d or host.endswith("." + d)) for d in allowed)
 
 
@@ -94,10 +94,11 @@ def extract_verification(
     plain = text or re.sub(r"<[^>]+>", " ", unescape(html))
     blob = f"{subject}\n{plain}"
 
+    sender_trusted = _trusted_host(sender_domain, tenant_host)
     related = (
-        _trusted_host(sender_domain, tenant_host, "")
+        sender_trusted
         or base_domain(tenant_host) in blob.lower()
-        or (company and company.lower() in blob.lower())
+        or bool(company and company.lower() in blob.lower())
     )
     if not related or not _VERIFY_WORDS.search(blob):
         return None
@@ -112,9 +113,17 @@ def extract_verification(
             continue
         if not (_LINK_WORDS.search(href) or _LINK_WORDS.search(anchor)):
             continue
-        if _trusted_host(parsed.hostname or "", tenant_host, sender_domain):
+        # Only trust links pointing to the tenant host or known ATS mail/portal domains
+        # when the sender itself is trusted or the target host is the employer tenant.
+        link_host = (parsed.hostname or "").lower()
+        tenant_base = base_domain(tenant_host)
+        if sender_trusted and _trusted_host(link_host, tenant_host):
+            return VerificationHit(link=href)
+        if tenant_base and (link_host == tenant_base or link_host.endswith("." + tenant_base)):
             return VerificationHit(link=href)
 
+    if not sender_trusted:
+        return None
     code = _CODE_RE.search(plain)
     if code:
         return VerificationHit(code=code.group(1))
@@ -128,6 +137,9 @@ class InboxVerifier:
 
     def _login(self) -> tuple[str, str] | None:
         # Exact scope only: never fall back to a job-site catch-all login.
+        getter = getattr(self.credential_store, "get_exact_credentials", None)
+        if getter is not None:
+            return getter(INBOX_SCOPE)
         return self.credential_store._read_keyring_scope(INBOX_SCOPE)
 
     def is_configured(self) -> bool:

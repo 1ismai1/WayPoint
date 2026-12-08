@@ -15,6 +15,10 @@ _SUBMIT_LABEL_PATTERNS = (
     re.compile(r"\bcomplete\s+application\b"),
     re.compile(r"\bfinish\s+and\s+submit\b"),
     re.compile(r"\bfinalize\s+application\b"),
+    re.compile(r"\bconfirm\s*(?:&|and)\s*apply\b"),
+    re.compile(r"\bsoumettre\b"),
+    re.compile(r"\bpostuler\b"),
+    re.compile(r"\benvoyer\s+la\s+candidature\b"),
 )
 
 _NON_FINAL_WIZARD_LABELS = frozenset(

@@ -41,6 +41,71 @@ function setupLiveFetchMock(
     if (url === "/api/daemon/status") {
       return makeJsonResponse(INITIAL_DEMO_DAEMON_STATUS);
     }
+    if (url === "/api/profile/resumes") {
+      return makeJsonResponse({
+        resumes: [
+          "Firmware_SingleCol_v3.pdf",
+          "SiliconVal_SingleCol_v2.pdf",
+          "HardwarePCB_SingleCol_v2.pdf",
+        ],
+      });
+    }
+    if (url.startsWith("/api/telemetry/snapshot")) {
+      return makeJsonResponse({
+        phase: "grading",
+        scout: {
+          running: false,
+          total_found: 15,
+          inserted: 12,
+          duplicates: 3,
+          sources: { greenhouse: 6, ashby: 5, jobspy: 4 },
+          message: "15 jobs found",
+        },
+        grading: {
+          running: true,
+          done: 10,
+          total: 15,
+          current_job_id: 101,
+          current_company: "NVIDIA",
+          current_title: "Firmware Engineering Intern",
+          avg_s_per_job: 15.0,
+          eta_seconds: 75,
+          model: "qwen4:35b-a3b",
+          last_verdict: "NVIDIA: 94/100 (READY_FOR_REVIEW)",
+        },
+        fill: {
+          running: false,
+          job_id: null,
+          company: null,
+          stage: null,
+          tier: null,
+          fields_filled: 0,
+          fields_total: 0,
+          current_selector: null,
+          started_at: null,
+          last_progress_at: null,
+          stall_seconds: 0,
+          stalled: false,
+        },
+        ollama: {
+          reachable: true,
+          loaded_models: [{ name: "qwen4:35b-a3b" }],
+          cold_loading: false,
+          load_elapsed_s: 0,
+        },
+        gemini: { daily_requests: 4, daily_limit: 500 },
+        recent_events: [
+          {
+            id: 1,
+            timestamp: "2026-12-08T05:00:00Z",
+            category: "grader",
+            stage: "grade_progress",
+            message: "10/15 jobs graded · ~75s left",
+            data: { done: 10, total: 15 },
+          },
+        ],
+      });
+    }
     return makeJsonResponse({ detail: `Unhandled ${url}` }, 404);
   });
 }
@@ -187,16 +252,18 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     });
   });
 
-  it("enforces locked 4-color palette invariants and pure white Company — Role heading on Deep Plum", async () => {
+  it("enforces Warm Parchment + Vivid Royal Plum palette invariants (zero neon green)", async () => {
     const srcDir = path.resolve(__dirname, "..");
     const files = collectSourceFiles(srcDir);
     const forbiddenHexA = new RegExp(["#", "affc41"].join(""), "i");
     const forbiddenHexB = new RegExp(["#", "b2ff9e"].join(""), "i");
+    const forbiddenNeonGreen = new RegExp(["#", "1dd3b0"].join(""), "i");
 
     for (const file of files) {
       const content = fs.readFileSync(file, "utf8");
       expect(content, `Forbidden palette hex found in ${file}`).not.toMatch(forbiddenHexA);
       expect(content, `Forbidden palette hex found in ${file}`).not.toMatch(forbiddenHexB);
+      expect(content, `Neon green hex found in ${file}`).not.toMatch(forbiddenNeonGreen);
     }
 
     render(<App />);
@@ -208,8 +275,26 @@ describe("CareerOps Deep Plum Portfolio UI", () => {
     expect(heading.className).toContain("text-white");
     const plumBanner = heading.closest("[data-plum-header='true']");
     expect(plumBanner).not.toBeNull();
-    expect(plumBanner?.className).toContain("bg-[#3C1642]");
-    expect(heading.innerHTML).not.toContain("#1DD3B0");
+    expect(plumBanner?.className).toContain("hero-wash");
+  });
+
+  it("opens the behind-the-scenes Telemetry Drawer from TopBar showing grading progress and ETA", async () => {
+    const fetchMock = setupLiveFetchMock();
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/FASTAPI LIVE/i)).toBeInTheDocument();
+    });
+
+    const traceBtn = await screen.findByRole("button", { name: /Grading 10\/15/i });
+    fireEvent.click(traceBtn);
+
+    const drawer = screen.getByLabelText(/Behind-the-scenes live telemetry/i);
+    expect(within(drawer).getByText(/10 \/ 15 graded/i)).toBeInTheDocument();
+    expect(within(drawer).getByText(/~1m 15s left/i)).toBeInTheDocument();
+    expect(within(drawer).getByText(/qwen4:35b-a3b/i)).toBeInTheDocument();
   });
 
   it("hides PREVIEW OTP PAUSE in Live mode and rolls back failed Live-mode mutations with surfaced errors", async () => {

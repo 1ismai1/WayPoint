@@ -152,6 +152,10 @@ def _sync_pdf_into_resumes_dir(pdf_path: Path, profile_store: ProfileStore) -> s
     resumes_dir = profile_store.resumes_dir.resolve()
     resumes_dir.mkdir(parents=True, exist_ok=True)
     resolved_pdf = pdf_path.resolve()
+    try:
+        profile_store._assert_is_pdf_file(resolved_pdf)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if resolved_pdf.is_relative_to(resumes_dir) and resolved_pdf != resumes_dir:
         return resolved_pdf.relative_to(resumes_dir).as_posix()

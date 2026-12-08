@@ -93,6 +93,20 @@ class BrowserManager:
             return
 
         pid = proc.pid
+        if sys.platform == "win32":
+            await asyncio.to_thread(
+                subprocess.run,
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            try:
+                await asyncio.to_thread(proc.wait, 3)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+            return
+
         try:
             proc.terminate()
             await asyncio.to_thread(proc.wait, 3)
@@ -102,19 +116,10 @@ class BrowserManager:
         except OSError:
             return
 
-        if sys.platform == "win32":
-            await asyncio.to_thread(
-                subprocess.run,
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-        else:
-            try:
-                proc.kill()
-            except OSError:
-                pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
         try:
             await asyncio.to_thread(proc.wait, 3)
         except (subprocess.TimeoutExpired, OSError):

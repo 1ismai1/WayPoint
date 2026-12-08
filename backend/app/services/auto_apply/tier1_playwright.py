@@ -33,6 +33,29 @@ from app.services.profile_store import CandidateProfile
 
 logger = logging.getLogger(__name__)
 
+_NON_RESUME_FILE_TOKENS = (
+    "cover letter",
+    "cover_letter",
+    "coverletter",
+    "transcript",
+    "portfolio",
+    "writing sample",
+    "reference",
+    "photo",
+    "headshot",
+    "diploma",
+    "certificate",
+    "other document",
+)
+
+
+def _is_non_resume_file_slot(meta: str) -> bool:
+    """Return True if a file upload input is for a non-resume document (e.g. cover letter)."""
+    low = (meta or "").lower()
+    if any(tok in low for tok in _NON_RESUME_FILE_TOKENS):
+        return not ("resume" in low or "cv" in low)
+    return False
+
 
 class Tier1Result(BaseModel):
     """Structured outcome from deterministic Tier 1 Playwright form filling."""
@@ -433,11 +456,9 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
             return "Yes" if profile.work_authorization_us else "No"
         if country == "Canada":
             return "Yes" if profile.work_authorization_canada else "No"
-        return (
-            "Yes"
-            if (profile.work_authorization_canada or profile.work_authorization_us)
-            else "No"
-        )
+        if profile.work_authorization_canada == profile.work_authorization_us:
+            return "Yes" if profile.work_authorization_canada else "No"
+        return None
 
     if "sponsorship" in meta or "sponsor" in meta:
         if "canada" in meta:
@@ -1127,6 +1148,9 @@ class Tier1PlaywrightFiller:
             )
         still = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
         if still.get("found"):
+            deleter = getattr(self.credential_store, "delete_credentials", None)
+            if deleter is not None:
+                deleter(tenant_host)
             self._note("site didn't accept the signup (account may already exist)")
             return page, "sign_in"
         self._note("account created")
@@ -1577,7 +1601,16 @@ class Tier1PlaywrightFiller:
                 continue
 
             if field_type == "file":
-                if not field.get("has_file") and resume_path.is_file():
+                file_meta = " ".join(
+                    [
+                        str(field.get("label") or ""),
+                        str(field.get("question") or ""),
+                        str(field.get("name") or ""),
+                        str(field.get("id") or ""),
+                    ]
+                ).lower()
+                is_non_resume_upload = _is_non_resume_file_slot(file_meta)
+                if not is_non_resume_upload and not field.get("has_file") and resume_path.is_file():
                     await locator.set_input_files(str(resume_path))
                     filled_count += 1
                 elif field.get("required") and not field.get("has_file"):
@@ -1715,7 +1748,7 @@ class Tier1PlaywrightFiller:
                     (pg for pg in context.pages if pg.url.startswith(job_url)),
                     None,
                 )
-                if reuse_open_page:
+                if page is None and reuse_open_page:
                     open_pages = [
                         pg for pg in context.pages
                         if not pg.is_closed() and pg.url not in ("", "about:blank")

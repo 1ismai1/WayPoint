@@ -129,10 +129,14 @@ class AutoApplyOrchestrator:
         memory_store: MemoryStore,
         credential_store: CredentialStore | None = None,
         notifier: Callable[[str, str], None] | None = None,
+        telemetry: Any = None,
+        ollama_lock: asyncio.Lock | None = None,
     ) -> None:
         self.browser_manager = browser_manager
         self.tier1_filler = tier1_filler
         self.tier2_runner = tier2_runner
+        self.telemetry = telemetry
+        self.ollama_lock = ollama_lock
         self._active_job_ids: set[int] = set()
         self._job_tasks: dict[int, asyncio.Task[Any]] = {}
         self._stop_requested: set[int] = set()
@@ -153,27 +157,30 @@ class AutoApplyOrchestrator:
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
 
     def _collect_known_secrets(self, tenant_host: str) -> list[str]:
-        if self.credential_store is None:
-            return []
         found: set[str] = set()
-        scopes: list[str] = [tenant_host, "default"]
-        try:
-            for item in self.credential_store.list_configured_scopes():
-                scope = str(item.get("scope") or "").strip()
-                if scope:
-                    scopes.append(scope)
-        except Exception:  # noqa: BLE001
-            pass
-
-        for scope in scopes:
-            if not scope:
-                continue
+        if self.credential_store is not None:
+            scopes: list[str] = [tenant_host, "default"]
             try:
-                creds = self.credential_store.get_credentials(scope)
+                for item in self.credential_store.list_configured_scopes():
+                    scope = str(item.get("scope") or "").strip()
+                    if scope:
+                        scopes.append(scope)
             except Exception:  # noqa: BLE001
-                creds = None
-            if creds and creds[1]:
-                found.add(creds[1])
+                pass
+
+            for scope in scopes:
+                if not scope:
+                    continue
+                try:
+                    creds = self.credential_store.get_credentials(scope)
+                except Exception:  # noqa: BLE001
+                    creds = None
+                if creds and creds[1]:
+                    found.add(creds[1])
+
+        env_gemini_key = self._gemini_key()
+        if env_gemini_key:
+            found.add(env_gemini_key)
 
         return sorted(found, key=len, reverse=True)
 
@@ -206,12 +213,33 @@ class AutoApplyOrchestrator:
         safe_event = _redact_payload(raw_event, secrets)
         logger.info("Job %s [%s]: %s", job_id, stage, safe_event["message"])
         for queue in list(self._subscribers):
-            queue.put_nowait(safe_event)
+            if queue.full():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                queue.put_nowait(safe_event)
+            except asyncio.QueueFull:
+                pass
+        if self.telemetry is not None:
+            payload = dict(safe_event.get("data") or {})
+            payload["job_id"] = job_id
+            payload["status"] = status
+            self.telemetry.publish("fill", stage, str(safe_event["message"]), payload)
+            running = status == JobStatus.FILLING.value
+            self.telemetry.update_fill(
+                running=running,
+                job_id=job_id if running else None,
+                stage=stage if running else None,
+                tier=payload.get("tier"),
+                fields_filled=payload.get("filled_count") or payload.get("filled"),
+            )
         await asyncio.sleep(0)
 
     async def subscribe_events(self) -> AsyncIterator[dict[str, Any]]:
         """Subscribe to real-time secret-redacted SSE event payloads."""
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=200)
         self._subscribers.add(queue)
         try:
             while True:
@@ -327,6 +355,11 @@ class AutoApplyOrchestrator:
         except Exception as exc:  # noqa: BLE001
             logger.warning("No LLM client for answer picking: %r", exc)
             return {}
+        if not key and self.ollama_lock is not None:
+            async with self.ollama_lock:
+                return await pick_answers(
+                    client, model, fields, profile_context, learned, drafted
+                )
         return await pick_answers(client, model, fields, profile_context, learned, drafted)
 
     async def _capture_screening_answers(
@@ -346,6 +379,8 @@ class AutoApplyOrchestrator:
             answers = await self._read_screening_answers(cdp_url, page_url, labels)
         except Exception as exc:  # noqa: BLE001 - nice-to-have, never blocks the fill
             logger.warning("Could not read screening answers for job %s: %r", job_id, exc)
+            return
+        if not answers:
             return
         with db_session_factory() as session:
             job = session.get(Job, job_id)
@@ -367,12 +402,16 @@ class AutoApplyOrchestrator:
         self, job_id: int, db_session_factory: sessionmaker
     ) -> JobStatus:
         """Execute Tier 1 -> optional Tier 2 auto-apply pipeline for a READY_FOR_REVIEW job."""
+        if job_id in self._active_job_ids:
+            raise ValueError(f"Auto-apply is already running for job {job_id}")
         self._active_job_ids.add(job_id)
         try:
             return await self._run_stoppable(
                 job_id, db_session_factory, self._run_job_inner(job_id, db_session_factory)
             )
         finally:
+            if self.telemetry is not None:
+                self.telemetry.update_fill(running=False)
             self._active_job_ids.discard(job_id)
 
     async def _run_job_inner(self, job_id: int, db_session_factory: sessionmaker) -> JobStatus:
@@ -383,6 +422,18 @@ class AutoApplyOrchestrator:
         )
         return await self._execute_filling_pipeline(job_id, db_session_factory)
 
+    def _revert_filling_sync(self, db_session_factory: sessionmaker, job_id: int) -> None:
+        from app.db.models import DaemonState
+
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is not None and job.status == JobStatus.FILLING.value:
+                job.transition_to(JobStatus.READY_FOR_REVIEW)
+            state = session.get(DaemonState, 1)
+            if state is not None and state.current_job_id == job_id:
+                state.current_job_id = None
+            session.commit()
+
     async def _run_stoppable(
         self, job_id: int, db_session_factory: sessionmaker, coro: Any
     ) -> JobStatus:
@@ -392,14 +443,10 @@ class AutoApplyOrchestrator:
         try:
             return await task
         except asyncio.CancelledError:
+            self._revert_filling_sync(db_session_factory, job_id)
             current = asyncio.current_task()
             if job_id not in self._stop_requested or (current and current.cancelling()):
                 raise
-            with db_session_factory() as session:
-                job = session.get(Job, job_id)
-                if job is not None and job.status == JobStatus.FILLING.value:
-                    job.transition_to(JobStatus.READY_FOR_REVIEW)
-                    session.commit()
             await self._emit_event(
                 job_id=job_id,
                 stage="stopped",
@@ -494,6 +541,8 @@ class AutoApplyOrchestrator:
         self, job_id: int, db_session_factory: sessionmaker
     ) -> JobStatus:
         """Resume a job paused in NEEDS_HUMAN_AUTH after human sign-in / OTP / CAPTCHA."""
+        if job_id in self._active_job_ids:
+            raise ValueError(f"Auto-apply is already running for job {job_id}")
         self._active_job_ids.add(job_id)
         try:
             self._transition_job(
@@ -505,6 +554,8 @@ class AutoApplyOrchestrator:
                 self._execute_filling_pipeline(job_id, db_session_factory, resume=True),
             )
         finally:
+            if self.telemetry is not None:
+                self.telemetry.update_fill(running=False)
             self._active_job_ids.discard(job_id)
 
     async def _execute_filling_pipeline(
@@ -784,6 +835,18 @@ class AutoApplyOrchestrator:
                         if profile.job_country == "US"
                         else profile.work_authorization_canada
                     )
+                cloud_fn = getattr(self.profile_store, "to_cloud_llm_context", None)
+                cloud_profile_context = (
+                    cloud_fn() if callable(cloud_fn) else dict(profile_context)
+                )
+                if getattr(profile, "job_country", None):
+                    cloud_profile_context["job_country"] = profile.job_country
+                    cloud_profile_context["requires_sponsorship"] = profile.requires_sponsorship
+                    cloud_profile_context["authorized_to_work_in_job_country"] = (
+                        profile.work_authorization_us
+                        if profile.job_country == "US"
+                        else profile.work_authorization_canada
+                    )
                 learned_answers = self._build_learned_answers(tenant_host, ats_type)
 
                 remaining = list(tier1_result.remaining_fields)
@@ -807,8 +870,9 @@ class AutoApplyOrchestrator:
                             secrets=secrets,
                             data={"tier": tier, "remaining_count": len(remaining)},
                         )
+                        tier_ctx = cloud_profile_context if tier >= 4 else profile_context
                         picked = await self._pick_answers(
-                            model, remaining, profile_context, learned_answers, drafted_answers,
+                            model, remaining, tier_ctx, learned_answers, drafted_answers,
                             tier=tier,
                         )
                         order = list(picked)
@@ -865,15 +929,28 @@ class AutoApplyOrchestrator:
                             secrets=secrets,
                             data={"tier": agent_tier, "remaining_count": len(agent_fields)},
                         )
-                        tier2_result = await self.tier2_runner.run(
-                            cdp_url=cdp_url,
-                            remaining_fields=agent_fields,
-                            profile_context=profile_context,
-                            learned_answers=learned_answers,
-                            drafted_answers=drafted_answers,
-                            page_url=tier1_result.page_url,
-                            **_tier_kw(self.tier2_runner.run, agent_tier),
-                        )
+                        agent_ctx = cloud_profile_context if agent_tier >= 4 else profile_context
+                        if agent_tier < 4 and self.ollama_lock is not None:
+                            async with self.ollama_lock:
+                                tier2_result = await self.tier2_runner.run(
+                                    cdp_url=cdp_url,
+                                    remaining_fields=agent_fields,
+                                    profile_context=agent_ctx,
+                                    learned_answers=learned_answers,
+                                    drafted_answers=drafted_answers,
+                                    page_url=tier1_result.page_url,
+                                    **_tier_kw(self.tier2_runner.run, agent_tier),
+                                )
+                        else:
+                            tier2_result = await self.tier2_runner.run(
+                                cdp_url=cdp_url,
+                                remaining_fields=agent_fields,
+                                profile_context=agent_ctx,
+                                learned_answers=learned_answers,
+                                drafted_answers=drafted_answers,
+                                page_url=tier1_result.page_url,
+                                **_tier_kw(self.tier2_runner.run, agent_tier),
+                            )
                 except SubmitGuardrailTriggered as guard_exc:
                     guardrail_emitted = True
                     await self._emit_event(

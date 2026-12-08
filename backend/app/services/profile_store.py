@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,19 @@ DEFAULT_PROFILE_PATH = APP_DIR / "data" / "profile.local.json"
 DEFAULT_EXAMPLE_PATH = APP_DIR / "data" / "profile.example.json"
 
 _SECRET_KEY_TOKENS = ("password", "secret", "token", "api_key", "credential", "private_key")
+_CLOUD_PII_REDACT_KEYS = frozenset({
+    "email",
+    "phone",
+    "address",
+    "street_address",
+    "postal_code",
+    "zip_code",
+    "eeo_disclosures",
+    "gender",
+    "ethnicity",
+    "veteran_status",
+    "disability_status",
+})
 
 
 def _strip_secret_keys(obj: Any) -> Any:
@@ -180,12 +194,26 @@ class ProfileStore:
         return CandidateProfile()
 
     def save(self, profile: CandidateProfile) -> None:
-        """Persist CandidateProfile to profile.local.json."""
+        """Atomically persist CandidateProfile to profile.local.json."""
         self.profile_path.parent.mkdir(parents=True, exist_ok=True)
-        self.profile_path.write_text(
+        tmp_path = self.profile_path.with_suffix(".json.tmp")
+        tmp_path.write_text(
             profile.model_dump_json(indent=2),
             encoding="utf-8",
         )
+        os.replace(tmp_path, self.profile_path)
+
+    @staticmethod
+    def _assert_is_pdf_file(path: Path) -> None:
+        if path.suffix.lower() != ".pdf":
+            raise ValueError(f"Invalid resume file '{path.name}': only .pdf files are allowed.")
+        if path.is_file() and path.stat().st_size > 0:
+            with path.open("rb") as fh:
+                header = fh.read(5)
+            if header != b"%PDF-":
+                raise ValueError(
+                    f"Invalid resume file '{path.name}': missing %PDF- header."
+                )
 
     def _validate_resume_candidate(self, base_dir: Path, filename: str) -> Path:
         candidate = Path(filename)
@@ -198,7 +226,27 @@ class ProfileStore:
             raise ValueError(
                 f"Invalid resume path '{filename}': must reside inside resumes directory."
             )
+        if resolved.suffix.lower() != ".pdf":
+            raise ValueError(
+                f"Invalid resume file '{filename}': only .pdf files are allowed."
+            )
         return resolved
+
+    def list_resumes(self) -> list[str]:
+        """List valid .pdf files inside resumes_dir as relative POSIX paths."""
+        base_dir = self.resumes_dir.resolve()
+        if not base_dir.is_dir():
+            return []
+        found: list[str] = []
+        for path in sorted(base_dir.rglob("*.pdf")):
+            if not path.is_file():
+                continue
+            try:
+                self._assert_is_pdf_file(path)
+            except ValueError:
+                continue
+            found.append(path.resolve().relative_to(base_dir).as_posix())
+        return sorted(found, key=str.lower)
 
     def resolve_resume_path(self, preferred: str | None = None) -> Path:
         """Resolve a verified single-column PDF inside resumes_dir without traversal."""
@@ -210,6 +258,7 @@ class ProfileStore:
             resolved = self._validate_resume_candidate(base_dir, preferred)
             if not resolved.is_file():
                 raise FileNotFoundError(f"Preferred resume not found: {resolved}")
+            self._assert_is_pdf_file(resolved)
             return resolved
 
         profile = self.load()
@@ -217,15 +266,25 @@ class ProfileStore:
             resolved = self._validate_resume_candidate(
                 base_dir, profile.default_resume_filename
             )
-            if resolved.is_file():
-                return resolved
+            if not resolved.is_file():
+                raise FileNotFoundError(
+                    f"Configured default resume not found: {resolved}"
+                )
+            self._assert_is_pdf_file(resolved)
+            return resolved
 
         pdfs = sorted(p.resolve() for p in base_dir.glob("*.pdf") if p.is_file())
         if not pdfs:
             raise FileNotFoundError(f"No PDF resume found in {base_dir}")
+        self._assert_is_pdf_file(pdfs[0])
         return pdfs[0]
 
     def to_llm_context(self) -> dict[str, Any]:
         """Return sanitized candidate profile context safe for local LLM prompts."""
         raw = self.load().model_dump(mode="json")
         return _strip_secret_keys(raw)
+
+    def to_cloud_llm_context(self) -> dict[str, Any]:
+        """Return PII/EEO-redacted profile context for optional cloud LLM tiers."""
+        ctx = self.to_llm_context()
+        return {k: v for k, v in ctx.items() if k not in _CLOUD_PII_REDACT_KEYS}

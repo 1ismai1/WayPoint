@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -124,13 +125,31 @@ class AutopilotWorker:
         gatekeeper: Gatekeeper,
         orchestrator: AutoApplyOrchestrator,
         jd_client_factory: Callable[[], httpx.AsyncClient] | None = None,
+        telemetry: Any = None,
+        ollama_lock: asyncio.Lock | None = None,
     ) -> None:
         self.db_session_factory = db_session_factory
         self.grading = False  # True while the local model grades jobs
         self.gatekeeper = gatekeeper
         self.orchestrator = orchestrator
+        self.telemetry = telemetry
+        self.ollama_lock = ollama_lock
         self._jd_client_factory = jd_client_factory or (
             lambda: httpx.AsyncClient(timeout=15.0, follow_redirects=True)
+        )
+
+    async def _evaluate_with_lock(self, *, job_title: str, company: str, jd_text: str) -> GatekeeperResult:
+        if self.ollama_lock is not None:
+            async with self.ollama_lock:
+                return await self.gatekeeper.evaluate(
+                    job_title=job_title,
+                    company=company,
+                    jd_text=jd_text,
+                )
+        return await self.gatekeeper.evaluate(
+            job_title=job_title,
+            company=company,
+            jd_text=jd_text,
         )
 
     async def _run_qwen4_scoring_batch(self, limit: int | None = None) -> dict[str, int]:
@@ -184,10 +203,16 @@ class AutopilotWorker:
         }
 
         logger.info("Grading %s job(s) with the AI...", len(batch_items))
+        if self.telemetry is not None:
+            model_name = getattr(getattr(self.gatekeeper, "llm_client", None), "model", None)
+            self.telemetry.start_grading(len(batch_items), model=model_name)
         jd_client = self._jd_client_factory()
         try:
             for n, (job_id, title, company, description) in enumerate(batch_items, 1):
                 logger.info("Grading %s/%s: job %s %s - %s", n, len(batch_items), job_id, company, title)
+                if self.telemetry is not None:
+                    self.telemetry.record_grade_start(n, len(batch_items), job_id, company, title)
+                item_started = time.monotonic()
                 if not description.strip():
                     fetched = await fetch_job_description(urls_by_id[job_id], jd_client)
                     if fetched:
@@ -197,9 +222,21 @@ class AutopilotWorker:
                             if job is not None and not (job.description or "").strip():
                                 job.description = fetched
                                 session.commit()
-                await self._score_one(job_id, title, company, description, counters)
+                scored = await self._score_one(job_id, title, company, description, counters)
+                if self.telemetry is not None:
+                    self.telemetry.record_grade_tick(
+                        n,
+                        len(batch_items),
+                        time.monotonic() - item_started,
+                        job_id=job_id,
+                        company=company,
+                        score=scored.fit_score if scored is not None else None,
+                        decision=scored.decision if scored is not None else "ERROR",
+                    )
         finally:
             await jd_client.aclose()
+            if self.telemetry is not None:
+                self.telemetry.finish_grading()
         logger.info("Grading done: %s", counters)
 
         return counters
@@ -224,7 +261,7 @@ class AutopilotWorker:
                 description = await fetch_job_description(url, jd_client) or ""
             finally:
                 await jd_client.aclose()
-        result = await self.gatekeeper.evaluate(
+        result = await self._evaluate_with_lock(
             job_title=title, company=company, jd_text=description
         )
         with self.db_session_factory() as session:
@@ -240,9 +277,9 @@ class AutopilotWorker:
 
     async def _score_one(
         self, job_id: int, title: str, company: str, description: str, counters: dict[str, int]
-    ) -> None:
+    ) -> GatekeeperResult | None:
         try:
-            result = await self.gatekeeper.evaluate(
+            result = await self._evaluate_with_lock(
                 job_title=title,
                 company=company,
                 jd_text=description,
@@ -253,12 +290,12 @@ class AutopilotWorker:
                 "Gatekeeper evaluation failed for job %s: %r", job_id, exc, exc_info=True
             )
             counters["errors"] += 1
-            return
+            return None
 
         with self.db_session_factory() as session:
             job = session.get(Job, job_id)
             if job is None or job.status not in _SCORABLE_STATUSES or job.fit_score is not None:
-                return
+                return result
             apply_gatekeeper_result(job, result)
             session.commit()
 
@@ -276,6 +313,7 @@ class AutopilotWorker:
             counters["rejected"] += 1
         else:
             counters["kept_scouted"] += 1
+        return result
 
     def _select_next_dispatch_job_id(self) -> int | None:
         with self.db_session_factory() as session:

@@ -200,6 +200,10 @@ _DOM_SUBMIT_GUARD_JS = """
     /\\bcomplete\\s+application\\b/,
     /\\bfinish\\s+and\\s+submit\\b/,
     /\\bfinalize\\s+application\\b/,
+    /\\bconfirm\\s*(?:&|and)\\s*apply\\b/,
+    /\\bsoumettre\\b/,
+    /\\bpostuler\\b/,
+    /\\benvoyer\\s+la\\s+candidature\\b/,
   ];
   const nonFinalLabels = new Set([
     'next',
@@ -288,7 +292,8 @@ _DOM_SUBMIT_GUARD_JS = """
   };
 
   const isSubmitControlJS = (label, autoId, stepName, controlType) => {
-    if (isEntryApplyJS(label)) return false;
+    const allowEntry = Boolean(window.__wpAllowEntryApply);
+    if (allowEntry && isEntryApplyJS(label)) return false;
     const nLabel = norm(label);
     const nAutoId = (autoId || '').trim().toLowerCase();
     const nStep = norm(stepName);
@@ -322,11 +327,21 @@ _DOM_SUBMIT_GUARD_JS = """
     ).trim();
   };
 
+  const findClickableInPath = (event) => {
+    const selector = 'button, input[type="submit"], input[type="button"], a, [role="button"]';
+    if (typeof event.composedPath === 'function') {
+      for (const node of event.composedPath()) {
+        if (node && node.matches && node.matches(selector)) {
+          return node;
+        }
+      }
+    }
+    return event.target && event.target.closest ? event.target.closest(selector) : null;
+  };
+
   const onClickCapture = (event) => {
     if (!window.__wpSubmitGuardActive) return;
-    const target = event.target && event.target.closest
-      ? event.target.closest('button, input[type="submit"], input[type="button"], a, [role="button"]')
-      : null;
+    const target = findClickableInPath(event);
     if (!target) return;
     const label = readLabel(target);
     const autoId = target.getAttribute('data-automation-id') || null;
@@ -373,6 +388,41 @@ _DOM_SUBMIT_GUARD_JS = """
   window.__wpSubmitGuardSubmitListener = onSubmitCapture;
   window.addEventListener('click', onClickCapture, true);
   window.addEventListener('submit', onSubmitCapture, true);
+  if (!window.__wpOrigFormSubmit && typeof HTMLFormElement !== 'undefined') {
+    window.__wpOrigFormSubmit = HTMLFormElement.prototype.submit;
+    HTMLFormElement.prototype.submit = function guardedFormSubmit() {
+      if (window.__wpSubmitGuardActive) {
+        const stepName = detectStepName() || null;
+        window.__wpSubmitGuardBlocked = {
+          control_label: 'Submit',
+          automation_id: null,
+          step_name: stepName,
+        };
+        return;
+      }
+      return window.__wpOrigFormSubmit.apply(this, arguments);
+    };
+  }
+  if (!window.__wpOrigFormRequestSubmit && typeof HTMLFormElement !== 'undefined' && HTMLFormElement.prototype.requestSubmit) {
+    window.__wpOrigFormRequestSubmit = HTMLFormElement.prototype.requestSubmit;
+    HTMLFormElement.prototype.requestSubmit = function guardedFormRequestSubmit(submitter) {
+      if (window.__wpSubmitGuardActive) {
+        const label = submitter ? readLabel(submitter) : 'Submit';
+        const autoId = submitter && submitter.getAttribute ? (submitter.getAttribute('data-automation-id') || null) : null;
+        const stepName = detectStepName() || null;
+        const controlType = submitter && submitter.getAttribute ? (submitter.getAttribute('type') || 'submit').toLowerCase() : 'submit';
+        if (isSubmitControlJS(label, autoId, stepName, controlType)) {
+          window.__wpSubmitGuardBlocked = {
+            control_label: label || 'Submit',
+            automation_id: autoId,
+            step_name: stepName,
+          };
+          return;
+        }
+      }
+      return window.__wpOrigFormRequestSubmit.apply(this, arguments);
+    };
+  }
 }
 """
 
@@ -388,6 +438,14 @@ _REMOVE_DOM_SUBMIT_GUARD_JS = """
     window.removeEventListener('submit', window.__wpSubmitGuardSubmitListener, true);
     window.__wpSubmitGuardSubmitListener = null;
   }
+  if (window.__wpOrigFormSubmit && typeof HTMLFormElement !== 'undefined') {
+    HTMLFormElement.prototype.submit = window.__wpOrigFormSubmit;
+    window.__wpOrigFormSubmit = null;
+  }
+  if (window.__wpOrigFormRequestSubmit && typeof HTMLFormElement !== 'undefined') {
+    HTMLFormElement.prototype.requestSubmit = window.__wpOrigFormRequestSubmit;
+    window.__wpOrigFormRequestSubmit = null;
+  }
   window.__wpSubmitGuardInstalled = false;
   window.__wpSubmitGuardBlocked = null;
 }
@@ -395,10 +453,15 @@ _REMOVE_DOM_SUBMIT_GUARD_JS = """
 
 
 async def install_dom_submit_guard(
-    page: Page, step_name: str = "", *, add_init: bool = True
+    page: Page,
+    step_name: str = "",
+    *,
+    add_init: bool = True,
+    allow_entry_apply: bool = True,
 ) -> None:
     """Install a capture-phase DOM click and form-submit guard on page and frames."""
     if add_init:
+        await page.add_init_script(f"window.__wpAllowEntryApply = {json.dumps(bool(allow_entry_apply))};")
         if step_name:
             await page.add_init_script(f"window.__wpStepName = {json.dumps(step_name)};")
         await page.add_init_script(f"({_DOM_SUBMIT_GUARD_JS})();")
@@ -406,6 +469,10 @@ async def install_dom_submit_guard(
     targets = [page, *[f for f in page.frames if f != page.main_frame]]
     for target in targets:
         try:
+            await target.evaluate(
+                "(allow) => { window.__wpAllowEntryApply = Boolean(allow); }",
+                bool(allow_entry_apply),
+            )
             if step_name:
                 await target.evaluate(
                     "(name) => { window.__wpStepName = name; }", step_name
@@ -429,8 +496,11 @@ async def check_dom_guard_triggered(page: Page) -> None:
     """Raise SubmitGuardrailTriggered if the DOM-layer guard blocked a Submit attempt."""
     targets = [page, *[f for f in page.frames if f != page.main_frame]]
     for target in targets:
+        eval_fn = getattr(target, "evaluate", None)
+        if not callable(eval_fn):
+            continue
         try:
-            blocked = await target.evaluate("() => window.__wpSubmitGuardBlocked || null")
+            blocked = await eval_fn("() => window.__wpSubmitGuardBlocked || null")
         except PlaywrightError:
             continue
         if isinstance(blocked, dict) and blocked.get("control_label"):
@@ -780,10 +850,28 @@ class Tier2BrowserUseRunner:
 
                     stack.push_async_callback(_cleanup_pw)
 
+                    async def _cleanup_browser_use() -> None:
+                        if getattr(browser, "_cdp_client_root", None) is None:
+                            return
+                        for attr in ("stop", "close"):
+                            fn = getattr(browser, attr, None)
+                            if callable(fn):
+                                try:
+                                    res = fn()
+                                    if asyncio.iscoroutine(res):
+                                        await asyncio.wait_for(res, timeout=2.0)
+                                except Exception:  # noqa: BLE001
+                                    pass
+                                break
+
+                    stack.push_async_callback(_cleanup_browser_use)
+
                     def _schedule_page_guard(new_page: Page) -> None:
                         async def _guard_new() -> None:
                             try:
-                                await install_dom_submit_guard(new_page, add_init=False)
+                                await install_dom_submit_guard(
+                                    new_page, add_init=False, allow_entry_apply=allow_entry_apply
+                                )
                             except (PlaywrightError, OSError):
                                 pass
 
@@ -799,17 +887,33 @@ class Tier2BrowserUseRunner:
                         page_guard_tasks.add(task)
                         task.add_done_callback(page_guard_tasks.discard)
 
+                    guarded_contexts = 0
                     for ctx in connected_browser.contexts:
-                        await ctx.add_init_script(f"({_DOM_SUBMIT_GUARD_JS})();")
-                        ctx.on("page", _schedule_page_guard)
-                        ctx_handlers.append((ctx, _schedule_page_guard))
-                        for pg in ctx.pages:
-                            if not pg.is_closed():
-                                await install_dom_submit_guard(pg, add_init=False)
+                        try:
+                            await ctx.add_init_script(
+                                f"window.__wpAllowEntryApply = {json.dumps(bool(allow_entry_apply))};"
+                            )
+                            await ctx.add_init_script(f"({_DOM_SUBMIT_GUARD_JS})();")
+                            ctx.on("page", _schedule_page_guard)
+                            ctx_handlers.append((ctx, _schedule_page_guard))
+                            for pg in ctx.pages:
+                                if not pg.is_closed():
+                                    try:
+                                        await install_dom_submit_guard(
+                                            pg, add_init=False, allow_entry_apply=allow_entry_apply
+                                        )
+                                    except (PlaywrightError, OSError):
+                                        continue
+                            guarded_contexts += 1
+                        except (PlaywrightError, OSError) as ctx_exc:
+                            logger.warning("Skipping closed/unreachable browser context during DOM guard attach: %s", ctx_exc)
+                    if connected_browser.contexts and guarded_contexts == 0:
+                        raise PlaywrightError("No browser contexts accepted DOM submit guard")
                     pw_browser = connected_browser
                 except (PlaywrightError, OSError, TimeoutError) as exc:
-                    logger.debug("Skipping live DOM guard attachment: %s", exc)
-                    pw_browser = None
+                    raise RuntimeError(
+                        f"Refusing to run autonomous browser agent without DOM submit guard: {exc}"
+                    ) from exc
 
             history = await _run_guarded(agent, max_steps, timeout_s=420 if big else 240)
             if isinstance(history, Tier2Result):

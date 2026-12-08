@@ -1,14 +1,20 @@
 import { useEffect, useState } from "react";
-import { apiClient } from "../api/client";
 import type { Job } from "../types";
 
 interface UserGradePanelProps {
   job: Job;
+  demoMode?: boolean;
   onSave: (jobId: number, grade: number | null, note: string) => Promise<void> | void;
+  onRegrade?: (jobId: number) => Promise<{ started: boolean; busy: boolean } | void>;
 }
 
 /** Your own 0-100 grade for a job. Saved grades become examples the AI grades against. */
-export function UserGradePanel({ job, onSave }: UserGradePanelProps) {
+export function UserGradePanel({
+  job,
+  demoMode = false,
+  onSave,
+  onRegrade,
+}: UserGradePanelProps) {
   const [grade, setGrade] = useState<string>(job.user_fit_score?.toString() ?? "");
   const [note, setNote] = useState<string>(job.user_grade_note ?? "");
   const [saving, setSaving] = useState(false);
@@ -16,9 +22,18 @@ export function UserGradePanel({ job, onSave }: UserGradePanelProps) {
   const [regrade, setRegrade] = useState<string | null>(null);
 
   async function handleRegrade() {
+    if (demoMode) {
+      setRegrade("DEMO MODE");
+      return;
+    }
+    if (!onRegrade) return;
     try {
-      const res = await apiClient.regradeJob(job.id);
-      setRegrade(res.started ? "RE-GRADING… (1-2 min)" : "BUSY, TRY LATER");
+      const res = await onRegrade(job.id);
+      if (res && "started" in res) {
+        setRegrade(res.started ? "RE-GRADING..." : "BUSY, TRY LATER");
+      } else {
+        setRegrade("RE-GRADING...");
+      }
     } catch {
       setRegrade("FAILED");
     }
@@ -50,18 +65,18 @@ export function UserGradePanel({ job, onSave }: UserGradePanelProps) {
   }
 
   return (
-    <div className="rounded-[8px] border border-[#DCE6E8] bg-white p-3 space-y-2">
+    <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label htmlFor="user-grade" className="text-xs font-mono font-semibold text-[#3C1642]">
+        <label htmlFor="user-grade" className="text-xs wp-mono font-semibold text-[var(--wp-ink)]">
           YOUR GRADE (0-100)
         </label>
-        <span className="text-xs font-mono text-[#086375]">
-          AI: {job.fit_score ?? "-"}
+        <span className="text-xs wp-mono text-[var(--wp-smoke)]">
+          AI: <strong className="text-[var(--wp-brand)]">{job.fit_score ?? "-"}</strong>
           {gap !== null && ` · you are ${gap >= 0 ? "+" : ""}${gap}`}
           <button
             type="button"
             onClick={handleRegrade}
-            className="ml-2 underline cursor-pointer hover:text-[#3C1642]"
+            className="ml-2 underline cursor-pointer text-[var(--wp-brand)] hover:text-[var(--wp-brand-deep)]"
             title="Ask the AI to grade this job again"
           >
             {regrade ?? "RE-GRADE"}
@@ -80,7 +95,7 @@ export function UserGradePanel({ job, onSave }: UserGradePanelProps) {
             setSaved(false);
           }}
           placeholder="e.g. 85"
-          className="w-24 rounded-[5px] border border-[#DCE6E8] px-2 py-1 text-sm font-mono text-[#3C1642] focus:border-[#086375] focus:outline-none"
+          className="w-24 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 text-sm wp-mono text-[var(--wp-ink)] focus:border-[var(--wp-brand)] focus:outline-none"
         />
         <input
           aria-label="Why this grade"
@@ -91,18 +106,18 @@ export function UserGradePanel({ job, onSave }: UserGradePanelProps) {
             setSaved(false);
           }}
           placeholder="Why? e.g. great STM32 match but needs US citizenship"
-          className="flex-1 rounded-[5px] border border-[#DCE6E8] px-2 py-1 text-sm text-[#3C1642] focus:border-[#086375] focus:outline-none"
+          className="flex-1 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 text-sm text-[var(--wp-ink)] focus:border-[var(--wp-brand)] focus:outline-none"
         />
         <button
           type="button"
           onClick={handleSave}
           disabled={!valid || saving}
-          className="px-3 py-1 rounded-[5px] bg-[#3C1642] text-white text-xs font-mono font-semibold disabled:opacity-50"
+          className="tactile-btn px-3.5 py-1.5 rounded-[4px] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white text-xs wp-mono font-semibold disabled:opacity-50 cursor-pointer"
         >
           {saving ? "SAVING..." : saved ? "SAVED" : "SAVE GRADE"}
         </button>
       </div>
-      <p className="text-xs text-[#475569]">
+      <p className="text-xs text-[var(--wp-muted)]">
         {valid
           ? "Your recent grades are shown to the AI as examples. Under 50 rejects the job."
           : "Enter a whole number from 0 to 100."}

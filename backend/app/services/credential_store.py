@@ -44,8 +44,12 @@ class CredentialStore:
         self.env_file = env_file
 
     @staticmethod
-    def _normalize_scope(scope: str) -> str:
+    def normalize_scope(scope: str) -> str:
         return scope.strip().lower() or "default"
+
+    @staticmethod
+    def _normalize_scope(scope: str) -> str:
+        return CredentialStore.normalize_scope(scope)
 
     def _load_scopes_index(self) -> dict[str, str]:
         raw = keyring.get_password(self.service, _SCOPES_INDEX_KEY)
@@ -83,6 +87,24 @@ class CredentialStore:
         if email and password:
             return (str(email), str(password))
         return None
+
+    def get_exact_credentials(self, scope: str) -> tuple[str, str] | None:
+        """Retrieve (email, password) strictly for an exact scope with no catch-all fallback."""
+        return self._read_keyring_scope(self.normalize_scope(scope))
+
+    def delete_credentials(self, scope: str) -> bool:
+        """Delete credentials for an exact scope from OS keyring and scope index."""
+        norm_scope = self.normalize_scope(scope)
+        index = self._load_scopes_index()
+        existed = norm_scope in index or self._read_keyring_scope(norm_scope) is not None
+        try:
+            keyring.delete_password(self.service, f"cred:{norm_scope}")
+        except Exception:  # noqa: BLE001
+            pass
+        if norm_scope in index:
+            del index[norm_scope]
+            self._save_scopes_index(index)
+        return existed
 
     def get_credentials(self, scope: str) -> tuple[str, str] | None:
         """Retrieve (email, password) for scope, falling back to 'default' and .env."""

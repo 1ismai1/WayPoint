@@ -135,8 +135,10 @@ class ScoutService:
         jobspy_pause_s: float = 2.0,
         direct_link_finder_factory: Callable[[httpx.AsyncClient], DirectLinkFinder] | None = None,
         direct_links_per_cycle: int = 100,
+        telemetry: Any = None,
     ) -> None:
         self.db_session_factory = db_session_factory
+        self.telemetry = telemetry
         portal_boards = load_portal_boards(
             default_portal_paths(career_ops_bridge.settings.career_ops_dir)
         )
@@ -352,32 +354,44 @@ class ScoutService:
         (and get scored) even while the slower JobSpy searches are still running.
         """
         summary = ScoutSummary()
+        if self.telemetry is not None:
+            self.telemetry.start_scout()
 
         career_ops_postings: list[_RawPosting] = []
         try:
             scanned = await self.career_ops_bridge.run_scan()
-            career_ops_postings.extend(self._from_scanned(scanned))
+            items = self._from_scanned(scanned)
+            career_ops_postings.extend(items)
+            if self.telemetry is not None and items:
+                self.telemetry.record_scout_source("career-ops", len(items))
         except Exception as exc:  # noqa: BLE001
             summary.errors.append(f"career-ops: {exc}")
         # career-ops records every posting it reports in its own history and never
         # reports it again; its pending pipeline is the durable copy, so re-read it
         # every cycle (already-imported URLs are skipped as duplicates).
         try:
-            career_ops_postings.extend(
-                self._from_scanned(self.career_ops_bridge.read_pending_pipeline())
-            )
+            pending_items = self._from_scanned(self.career_ops_bridge.read_pending_pipeline())
+            career_ops_postings.extend(pending_items)
         except Exception as exc:  # noqa: BLE001
             summary.errors.append(f"career-ops pipeline: {exc}")
-        career_ops_postings.extend(await self._poll_direct_ats_endpoints(summary.errors))
+        ats_items = await self._poll_direct_ats_endpoints(summary.errors)
+        career_ops_postings.extend(ats_items)
+        if self.telemetry is not None and ats_items:
+            self.telemetry.record_scout_source("ats-feeds", len(ats_items))
         await self._store_postings(career_ops_postings, summary)
 
         if enable_jobspy:
-            await self._store_postings(await self._poll_jobspy(summary.errors), summary)
+            jobspy_items = await self._poll_jobspy(summary.errors)
+            if self.telemetry is not None and jobspy_items:
+                self.telemetry.record_scout_source("jobspy", len(jobspy_items))
+            await self._store_postings(jobspy_items, summary)
 
         try:
             await self.resolve_direct_links(summary)
         except Exception as exc:  # noqa: BLE001
             summary.errors.append(f"direct links: {exc}")
+        if self.telemetry is not None:
+            self.telemetry.finish_scout(summary.inserted, summary.duplicates, summary.errors)
         return summary
 
     async def resolve_direct_links(self, summary: ScoutSummary | None = None) -> ScoutSummary:

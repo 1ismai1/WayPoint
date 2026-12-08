@@ -1,11 +1,11 @@
-import type { WorkspaceView } from "../types";
+import type { TelemetrySnapshot, WorkspaceView } from "../types";
 
 interface SidebarProps {
   activeView: WorkspaceView;
   onSelectView: (view: WorkspaceView) => void;
   stagedCount: number;
   totalJobsCount: number;
-  vramGb: string;
+  telemetry: TelemetrySnapshot | null;
   demoMode: boolean;
   onToggleDemoMode: () => void;
   onOpenProfileModal: () => void;
@@ -16,7 +16,7 @@ export function Sidebar({
   onSelectView,
   stagedCount,
   totalJobsCount,
-  vramGb,
+  telemetry,
   demoMode,
   onToggleDemoMode,
   onOpenProfileModal,
@@ -27,28 +27,41 @@ export function Sidebar({
     { id: "scout", code: "03", label: "Scout & Rules", badge: "LIVE" },
   ];
 
-  const numericVram = parseFloat(vramGb) || 0;
-  const vramPct = Math.max(4, Math.min(100, Math.round((numericVram / 16) * 100)));
+  const loadedModel =
+    telemetry?.ollama.loaded_models && telemetry.ollama.loaded_models.length > 0
+      ? telemetry.ollama.loaded_models[0].name || "Loaded"
+      : telemetry?.ollama.cold_loading
+      ? "Cold-loading..."
+      : "Idle";
+
+  const geminiUsed = telemetry?.gemini.daily_requests ?? 0;
+  const geminiCap = telemetry?.gemini.daily_limit ?? 500;
+  const phaseLabel = (telemetry?.phase || "idle").toUpperCase();
 
   return (
-    <aside className="md:w-[244px] shrink-0 border-b md:border-b-0 md:border-r border-[#2A0E2F] bg-[#3C1642] text-white p-4 flex flex-col justify-between gap-5 grain-panel">
+    <aside className="md:w-[244px] shrink-0 border-b md:border-b-0 md:border-r border-[var(--wp-border)] bg-[var(--wp-surface)] text-[var(--wp-ink)] p-4 flex flex-col justify-between gap-5">
       <div className="space-y-6">
-        <div className="flex items-center gap-2.5 px-1">
-          <div className="w-9 h-9 rounded-[6px] bg-[#086375] border border-[#1DD3B0]/60 flex items-center justify-center font-mono font-bold text-sm text-white relative">
-            C
-            <span className="w-2 h-2 rounded-full bg-[#1DD3B0] absolute top-1 right-1" />
-          </div>
-          <div>
-            <div className="text-sm font-semibold tracking-tight text-white leading-none">
-              CareerOps
+        <div className="flex items-center justify-between gap-2 px-1">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-[5px] bg-[var(--wp-brand)] flex items-center justify-center wp-mono font-bold text-sm text-white relative shadow-card">
+              W
+              <span className="w-2 h-2 rounded-full bg-white/90 absolute top-1 right-1" />
             </div>
-            <div className="text-xs font-mono text-[#1DD3B0] mt-1">LOCAL · $0 API</div>
+            <div>
+              <div className="wp-display text-base font-semibold tracking-tight text-[var(--wp-ink)] leading-none">
+                WayPoint
+              </div>
+              <div className="text-xs wp-mono text-[var(--wp-muted)] mt-1">LOCAL · CDP :9222</div>
+            </div>
           </div>
+          <span className="px-1.5 py-0.5 rounded-[3px] bg-[var(--wp-done-mist)] text-[var(--wp-done)] text-xs wp-mono font-semibold">
+            {demoMode ? "DEMO" : "LIVE"}
+          </span>
         </div>
 
         <div className="space-y-2">
-          <div className="px-2 text-xs font-mono mono-eyebrow text-white/65">WORKSPACE</div>
-          <nav className="space-y-1.5" aria-label="Primary Workspace Navigation">
+          <div className="px-2 text-xs wp-mono mono-eyebrow text-[var(--wp-muted)]">WORKSPACE</div>
+          <nav className="space-y-1" aria-label="Primary Workspace Navigation">
             {navItems.map((item) => {
               const active = activeView === item.id;
               return (
@@ -56,27 +69,31 @@ export function Sidebar({
                   key={item.id}
                   type="button"
                   onClick={() => onSelectView(item.id)}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-[6px] text-xs font-medium transition cursor-pointer ${
+                  className={`tactile-btn w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-[5px] text-xs font-medium cursor-pointer border ${
                     active
-                      ? "bg-[#086375] text-white border border-[#1DD3B0]"
-                      : "text-white/80 hover:text-white hover:bg-white/10 border border-transparent"
+                      ? "bg-[var(--wp-ink)] text-[var(--wp-canvas)] border-[var(--wp-ink)]"
+                      : "bg-transparent text-[var(--wp-smoke)] hover:text-[var(--wp-ink)] hover:bg-[var(--wp-stone)] border-transparent"
                   }`}
                 >
                   <span className="flex items-center gap-2 min-w-0">
                     <span
-                      className={`font-mono text-xs ${
-                        active ? "text-[#1DD3B0]" : "text-white/60"
+                      className={`wp-mono text-xs ${
+                        active ? "text-[var(--wp-canvas)]/75" : "text-[var(--wp-muted)]"
                       }`}
                     >
                       [{item.code}]
                     </span>
                     <span className="truncate">{item.label}</span>
                   </span>
-                  {active ? (
-                    <span className="w-2 h-2 rounded-full bg-[#1DD3B0] shrink-0" />
-                  ) : (
-                    <span className="text-xs font-mono text-white/65">{item.badge}</span>
-                  )}
+                  <span
+                    className={`px-1.5 py-0.5 rounded-[3px] text-xs wp-mono shrink-0 ${
+                      active
+                        ? "bg-[var(--wp-brand)] text-white font-semibold"
+                        : "bg-[var(--wp-stone)] text-[var(--wp-muted)]"
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
                 </button>
               );
             })}
@@ -84,49 +101,58 @@ export function Sidebar({
         </div>
 
         <div className="space-y-2">
-          <div className="px-2 text-xs font-mono mono-eyebrow text-white/65">IDENTITY &amp; MEMORY</div>
+          <div className="px-2 text-xs wp-mono mono-eyebrow text-[var(--wp-muted)]">
+            IDENTITY &amp; MEMORY
+          </div>
           <button
             type="button"
             onClick={onOpenProfileModal}
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-[6px] border border-[#54215C] bg-[#2A0E2F]/80 hover:border-[#1DD3B0] text-xs font-mono text-white transition cursor-pointer"
+            className="tactile-btn w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-[5px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] hover:border-[var(--wp-brand)] text-xs wp-mono text-[var(--wp-ink)] cursor-pointer"
           >
             <span>Profile &amp; Memory</span>
-            <span className="text-[#1DD3B0]">PII / KEYRING</span>
+            <span className="text-[var(--wp-brand)] font-semibold">VAULT</span>
           </button>
-        </div>
-
-        <div className="rounded-[8px] border border-[#54215C] bg-[#2A0E2F]/70 p-3 space-y-1.5 text-xs">
-          <div className="font-mono text-[#1DD3B0]">ENGINE CONTRACT</div>
-          <div className="text-white/85">career-ops + FastAPI WAL</div>
-          <div className="text-white/70 font-mono">Workday · iCIMS · Tesla</div>
         </div>
       </div>
 
-      <div className="rounded-[8px] border border-[#1DD3B0]/40 bg-[#086375] p-3.5 text-white space-y-2.5 grain-panel">
-        <div className="flex items-center justify-between text-xs font-mono">
-          <span className="text-[#1DD3B0] font-semibold">LOCAL GPU · $0 API</span>
-          <span className="text-white/80">5m TTL</span>
+      <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between text-xs wp-mono">
+          <span className="text-[var(--wp-muted)] font-semibold uppercase">Engine Health</span>
+          <span className="text-[var(--wp-done)] font-semibold">{phaseLabel}</span>
         </div>
-        <div>
-          <div className="text-xs font-semibold">RTX 5060 Ti · 16 GB</div>
-          <div className="text-xs font-mono text-[#1DD3B0] tabular-nums mt-0.5">
-            {vramGb} / 16.0 GB VRAM
+
+        <div className="space-y-1.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[var(--wp-smoke)]">Ollama</span>
+            <span className="wp-mono font-medium text-[var(--wp-ink)] truncate">
+              {loadedModel}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[var(--wp-smoke)]">Gemini Tier 4</span>
+            <span className="wp-mono font-medium text-[var(--wp-ink)]">
+              {geminiUsed} / {geminiCap}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[var(--wp-smoke)]">Submit Gate</span>
+            <span className="wp-mono font-semibold text-[var(--wp-done)]">ARMED</span>
           </div>
         </div>
-        <div className="w-full h-1.5 rounded bg-[#2A0E2F]/60 overflow-hidden">
-          <div
-            className="h-full rounded bg-[#1DD3B0] transition-all duration-300"
-            style={{ width: `${vramPct}%` }}
-          />
-        </div>
-        <div className="text-xs font-mono text-white/85">Qwen4-35B-A3B + qwen3:8b</div>
+
         <button
           type="button"
           onClick={onToggleDemoMode}
-          className="w-full py-1.5 px-2.5 rounded-[5px] border border-[#1DD3B0]/50 bg-[#3C1642] hover:bg-[#2A0E2F] text-xs font-mono flex items-center justify-between cursor-pointer transition"
+          className="tactile-btn w-full py-1.5 px-2.5 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] hover:border-[var(--wp-brand)] text-xs wp-mono flex items-center justify-between cursor-pointer"
         >
-          <span className="text-white">Demo Mode</span>
-          <span className={demoMode ? "text-[#1DD3B0] font-semibold" : "text-white/60"}>
+          <span className="text-[var(--wp-ink)]">Demo Mode</span>
+          <span
+            className={
+              demoMode
+                ? "text-[var(--wp-brand)] font-semibold"
+                : "text-[var(--wp-muted)] font-medium"
+            }
+          >
             {demoMode ? "ON" : "OFF"}
           </span>
         </button>

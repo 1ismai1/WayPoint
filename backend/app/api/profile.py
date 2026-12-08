@@ -130,12 +130,30 @@ def save_credentials(
         email=email,
         password=payload.password,
     )
-    norm_scope = credential_store._normalize_scope(payload.scope)
+    norm_scope = credential_store.normalize_scope(payload.scope)
     return {
         "scope": norm_scope,
         "configured": True,
         "email": email,
     }
+
+
+@router.delete("/credentials/{scope}")
+def remove_credentials(request: Request, scope: str) -> dict[str, Any]:
+    """Delete stored credentials for an exact scope from OS keyring."""
+    credential_store: CredentialStore = request.app.state.credential_store
+    norm_scope = credential_store.normalize_scope(scope)
+    deleted = credential_store.delete_credentials(norm_scope)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Credential scope '{norm_scope}' not found")
+    return {"deleted": True, "scope": norm_scope}
+
+
+@router.get("/profile/resumes")
+def list_profile_resumes(request: Request) -> dict[str, list[str]]:
+    """List verified .pdf resume files available inside resumes_dir."""
+    profile_store: ProfileStore = request.app.state.profile_store
+    return {"resumes": profile_store.list_resumes()}
 
 
 @router.get("/credentials/inbox/test")

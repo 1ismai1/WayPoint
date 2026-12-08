@@ -9,8 +9,11 @@ from contextlib import asynccontextmanager
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
+from starlette.responses import PlainTextResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api import auto_apply_router, daemon_router, jobs_router, profile_router
 from app.config import Settings
@@ -41,6 +44,7 @@ from app.services.gatekeeper import (
 from app.services.llm_client import OllamaClient
 from app.services.memory_store import MemoryStore
 from app.services.profile_store import ProfileStore
+from app.services.telemetry import TelemetryBus
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +57,29 @@ if not _app_logger.handlers:
     _app_logger.addHandler(_handler)
     _app_logger.setLevel(logging.INFO)
     _app_logger.propagate = False
+
+
+_ALLOWED_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]", "testserver"})
+
+
+class _LocalhostOnlyMiddleware:
+    """Reject non-loopback Host headers while allowing headerless internal ASGI calls."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") in ("http", "websocket"):
+            for key, val in scope.get("headers") or ():
+                if key.lower() == b"host":
+                    raw_host = val.decode("latin1").strip().lower()
+                    hostname = raw_host.split("]")[0] + "]" if raw_host.startswith("[") else raw_host.split(":")[0]
+                    if hostname and hostname not in _ALLOWED_HOSTS:
+                        resp = PlainTextResponse("Invalid host header", status_code=400)
+                        await resp(scope, receive, send)
+                        return
+                    break
+        await self.app(scope, receive, send)
 
 
 def _wire_session_factory(app: FastAPI, session_factory: sessionmaker) -> None:
@@ -226,6 +253,9 @@ def create_app(
         profile_store=resolved_profile_store,
     )
 
+    telemetry = TelemetryBus(ollama_base_url=resolved_settings.ollama_base_url)
+    ollama_lock = asyncio.Lock()
+
     if orchestrator is None:
         browser_manager = BrowserManager(
             cdp_port=resolved_settings.cdp_port,
@@ -245,18 +275,27 @@ def create_app(
             profile_store=resolved_profile_store,
             memory_store=resolved_memory_store,
             credential_store=resolved_credential_store,
+            telemetry=telemetry,
+            ollama_lock=ollama_lock,
         )
     else:
         resolved_orchestrator = orchestrator
+        if getattr(resolved_orchestrator, "telemetry", None) is None:
+            resolved_orchestrator.telemetry = telemetry
+        if getattr(resolved_orchestrator, "ollama_lock", None) is None:
+            resolved_orchestrator.ollama_lock = ollama_lock
 
     resolved_scout = scout_service or ScoutService(
         db_session_factory=resolved_session_factory,  # type: ignore[arg-type]
         career_ops_bridge=resolved_bridge,
+        telemetry=telemetry,
     )
     resolved_worker = worker or AutopilotWorker(
         db_session_factory=resolved_session_factory,  # type: ignore[arg-type]
         gatekeeper=resolved_gatekeeper,
         orchestrator=resolved_orchestrator,
+        telemetry=telemetry,
+        ollama_lock=ollama_lock,
     )
 
     autopilot_lock = asyncio.Lock()
@@ -328,6 +367,7 @@ def create_app(
         lifespan=lifespan,
     )
 
+    app.add_middleware(_LocalhostOnlyMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -335,8 +375,8 @@ def create_app(
             "http://127.0.0.1:3000",
         ],
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "Accept"],
     )
 
     app.state.settings = resolved_settings
@@ -354,10 +394,37 @@ def create_app(
         resolved_orchestrator.local_busy = lambda: bool(getattr(resolved_worker, "grading", False))
     app.state.scheduler = scheduler
     app.state.autopilot_lock = autopilot_lock
+    app.state.telemetry = telemetry
+    app.state.ollama_lock = ollama_lock
 
     @app.get("/api/health")
     def healthcheck() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/telemetry/snapshot")
+    async def telemetry_snapshot(probe: bool = False) -> dict[str, object]:
+        if probe:
+            await telemetry.probe_ollama_ps()
+        return telemetry.snapshot()
+
+    @app.get("/api/events")
+    async def stream_telemetry_events() -> StreamingResponse:
+        async def _stream() -> AsyncIterator[str]:
+            yield f"data: {json.dumps({'category': 'snapshot', 'stage': 'snapshot', 'data': telemetry.snapshot()})}\n\n"
+            sub = telemetry.subscribe()
+            try:
+                async for ev in sub:
+                    yield f"data: {json.dumps(ev)}\n\n"
+            except asyncio.CancelledError:
+                pass
+            finally:
+                await sub.aclose()
+
+        return StreamingResponse(
+            _stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+        )
 
     app.include_router(jobs_router)
     app.include_router(auto_apply_router)

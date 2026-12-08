@@ -5,6 +5,7 @@ import { ProfileMemoryModal } from "./components/ProfileMemoryModal";
 import { ReviewQueueView } from "./components/ReviewQueueView";
 import { ScoutRulesView } from "./components/ScoutRulesView";
 import { Sidebar } from "./components/Sidebar";
+import { TelemetryDrawer } from "./components/TelemetryDrawer";
 import { TopBar } from "./components/TopBar";
 import {
   buildDemoStagedJob,
@@ -25,6 +26,8 @@ import type {
   JobStatus,
   LearnedAnswer,
   LearnedAnswerCreateRequest,
+  TelemetryEvent,
+  TelemetrySnapshot,
   WorkspaceView,
 } from "./types";
 
@@ -33,7 +36,6 @@ const ACTIVE_STAGED_STATUSES = new Set<JobStatus>([
   "NEEDS_HUMAN_AUTH",
   "FILLING",
   "AWAITING_SUBMIT",
-  // Skipped = WayPoint couldn't auto-fill; stays in the queue so you can apply yourself.
   "SKIPPED",
 ]);
 
@@ -45,19 +47,84 @@ function getErrorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
+function loadDarkThemePref(): boolean {
+  try {
+    return window.localStorage.getItem("wp-theme") === "dark";
+  } catch {
+    return false;
+  }
+}
+
+function emptyTelemetrySnapshot(): TelemetrySnapshot {
+  return {
+    phase: "idle",
+    scout: {
+      running: false,
+      total_found: 0,
+      inserted: 0,
+      duplicates: 0,
+      sources: {},
+      message: "Idle",
+    },
+    grading: {
+      running: false,
+      done: 0,
+      total: 0,
+      current_job_id: null,
+      current_company: null,
+      current_title: null,
+      avg_s_per_job: null,
+      eta_seconds: null,
+      model: null,
+      last_verdict: null,
+    },
+    fill: {
+      running: false,
+      job_id: null,
+      company: null,
+      stage: null,
+      tier: null,
+      fields_filled: 0,
+      fields_total: 0,
+      current_selector: null,
+      started_at: null,
+      last_progress_at: null,
+      stall_seconds: 0,
+      stalled: false,
+    },
+    ollama: {
+      reachable: null,
+      loaded_models: [],
+      cold_loading: false,
+      load_elapsed_s: 0,
+    },
+    gemini: {
+      daily_requests: 0,
+      daily_limit: 500,
+    },
+    recent_events: [],
+  };
+}
+
 export function App() {
   const [activeView, setActiveView] = useState<WorkspaceView>("queue");
   const [demoMode, setDemoMode] = useState(false);
   const [backendReachable, setBackendReachable] = useState(false);
+  const [sseConnected, setSseConnected] = useState(true);
+  const [darkTheme, setDarkTheme] = useState<boolean>(loadDarkThemePref);
 
   const [jobs, setJobs] = useState<Job[]>(cloneDemoJobs);
   const [selectedJobId, setSelectedJobId] = useState<number>(INITIAL_DEMO_JOBS[0].id);
   const [profile, setProfile] = useState<CandidateProfile>(INITIAL_DEMO_PROFILE);
+  const [availableResumes, setAvailableResumes] = useState<string[]>([]);
   const [credentials, setCredentials] = useState<CredentialStatus[]>(INITIAL_DEMO_CREDENTIALS);
   const [learnedAnswers, setLearnedAnswers] = useState<LearnedAnswer[]>(
     INITIAL_DEMO_LEARNED_ANSWERS
   );
   const [daemonStatus, setDaemonStatus] = useState<DaemonStatus>(INITIAL_DEMO_DAEMON_STATUS);
+
+  const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
+  const [telemetryDrawerOpen, setTelemetryDrawerOpen] = useState(false);
 
   const [composerNotice, setComposerNotice] = useState("");
   const [runError, setRunError] = useState("");
@@ -66,7 +133,6 @@ export function App() {
   const [stageStep, setStageStep] = useState<1 | 2 | 3>(1);
   const [simRunning, setSimRunning] = useState(false);
   const [authPreview, setAuthPreview] = useState(false);
-  const [vramGb, setVramGb] = useState("0.0");
   const [events, setEvents] = useState<AutoApplyEvent[]>([]);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [modalError, setModalError] = useState("");
@@ -80,6 +146,7 @@ export function App() {
   const qaPendingAnswersRef = useRef<Record<number, DraftedAnswer[]>>({});
   const selectedJobIdRef = useRef<number>(selectedJobId);
   const nextDemoIdRef = useRef<number>(2000);
+  const pollEpochRef = useRef<number>(0);
 
   useEffect(() => {
     selectedJobIdRef.current = selectedJobId;
@@ -102,10 +169,57 @@ export function App() {
 
   useEffect(() => {
     return () => {
+      pollEpochRef.current += 1;
       clearTimers();
       clearQaDebounceTimers();
     };
   }, []);
+
+  function handleToggleDarkTheme() {
+    setDarkTheme((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("wp-theme", next ? "dark" : "light");
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
+  }
+
+  function applyAutoApplyUpdate(ev: AutoApplyEvent) {
+    setEvents((prev) => [...prev.slice(-49), ev]);
+    if (ev.status) {
+      setJobs((prev) =>
+        prev.map((j) => (j.id === ev.job_id ? { ...j, status: ev.status as JobStatus } : j))
+      );
+    }
+    if (ev.job_id !== selectedJobIdRef.current) {
+      return;
+    }
+    if (ev.stage === "tier1_start" || ev.stage === "tier1_done") {
+      setStageStep(1);
+      setAuthPreview(false);
+      setSimRunning(true);
+    } else if (ev.stage === "cdp_handoff" || ev.stage === "tier2_start") {
+      setStageStep(2);
+      setAuthPreview(false);
+      setSimRunning(true);
+    } else if (
+      ev.stage === "guardrail_triggered" ||
+      ev.stage === "awaiting_submit" ||
+      ev.stage === "needs_input"
+    ) {
+      setStageStep(3);
+      setAuthPreview(false);
+      setSimRunning(false);
+    } else if (ev.stage === "auth_paused") {
+      setAuthPreview(true);
+      setSimRunning(false);
+    } else if (ev.stage === "error" || ev.stage === "stopped") {
+      setSimRunning(false);
+    }
+  }
 
   async function loadLiveWorkspace() {
     try {
@@ -116,16 +230,23 @@ export function App() {
         apiClient.fetchLearnedAnswers(),
         apiClient.fetchDaemonStatus(),
       ]);
+      const [resumesRes, snapRes] = await Promise.all([
+        apiClient.fetchResumes().catch(() => ({ resumes: [] })),
+        apiClient.fetchTelemetrySnapshot(true).catch(() => null),
+      ]);
       setJobs(liveJobs);
       if (liveJobs.length > 0) {
         const firstActive = liveJobs.find((j) => ACTIVE_STAGED_STATUSES.has(j.status));
         setSelectedJobId((firstActive || liveJobs[0]).id);
       }
       setProfile(liveProfile);
+      setAvailableResumes(resumesRes.resumes || []);
       setCredentials(liveCreds);
       setLearnedAnswers(liveAnswers);
       setDaemonStatus(liveDaemon);
+      if (snapRes) setTelemetry(snapRes);
       setBackendReachable(true);
+      setSseConnected(true);
       setDemoMode(false);
     } catch {
       setBackendReachable(false);
@@ -133,9 +254,11 @@ export function App() {
       setJobs(cloneDemoJobs());
       setSelectedJobId(INITIAL_DEMO_JOBS[0].id);
       setProfile(INITIAL_DEMO_PROFILE);
+      setAvailableResumes([]);
       setCredentials(INITIAL_DEMO_CREDENTIALS);
       setLearnedAnswers(INITIAL_DEMO_LEARNED_ANSWERS);
       setDaemonStatus(INITIAL_DEMO_DAEMON_STATUS);
+      setTelemetry(null);
     }
   }
 
@@ -146,43 +269,123 @@ export function App() {
   useEffect(() => {
     if (demoMode || !backendReachable) return undefined;
 
-    const unsubscribe = apiClient.subscribeAutoApplyEvents((ev) => {
-      setEvents((prev) => [...prev.slice(-49), ev]);
+    const unsubscribe = apiClient.subscribeTelemetryEvents(
+      (raw) => {
+        setSseConnected(true);
+        const maybeLegacy = raw as unknown as AutoApplyEvent;
+        if (!("category" in raw) && typeof maybeLegacy.job_id === "number") {
+          applyAutoApplyUpdate(maybeLegacy);
+          return;
+        }
 
-      if (ev.status) {
-        setJobs((prev) =>
-          prev.map((j) => (j.id === ev.job_id ? { ...j, status: ev.status as JobStatus } : j))
-        );
-      }
+        const ev = raw as TelemetryEvent;
+        if (ev.category === "snapshot" && ev.data) {
+          setTelemetry(ev.data as unknown as TelemetrySnapshot);
+          return;
+        }
+        if (ev.category === "heartbeat") {
+          const phase = typeof ev.data?.phase === "string" ? ev.data.phase : undefined;
+          const stalled = Boolean(ev.data?.fill_stalled);
+          setTelemetry((prev) => {
+            const base = prev ?? emptyTelemetrySnapshot();
+            return {
+              ...base,
+              phase: phase || base.phase,
+              fill: { ...base.fill, stalled },
+            };
+          });
+          return;
+        }
 
-      if (ev.job_id !== selectedJobIdRef.current) {
-        return;
-      }
+        setTelemetry((prev) => {
+          const base = prev ?? emptyTelemetrySnapshot();
+          const nextEvents = [...base.recent_events.slice(-59), ev];
+          const next: TelemetrySnapshot = { ...base, recent_events: nextEvents };
+          if (ev.category === "scout") {
+            const totalFound = Number(ev.data?.total_found ?? base.scout.total_found);
+            const inserted = Number(ev.data?.inserted ?? base.scout.inserted);
+            const running = ev.stage !== "scout_done";
+            next.phase = running ? "scouting" : "idle";
+            next.scout = {
+              ...base.scout,
+              running,
+              total_found: totalFound,
+              inserted,
+              message: ev.message,
+            };
+          } else if (ev.category === "grader") {
+            const done = Number(ev.data?.done ?? base.grading.done);
+            const total = Number(ev.data?.total ?? base.grading.total);
+            const eta =
+              typeof ev.data?.eta_seconds === "number"
+                ? ev.data.eta_seconds
+                : base.grading.eta_seconds;
+            const avg =
+              typeof ev.data?.avg_s_per_job === "number"
+                ? ev.data.avg_s_per_job
+                : base.grading.avg_s_per_job;
+            const running = ev.stage !== "grade_done";
+            next.phase = running ? "grading" : "idle";
+            next.grading = {
+              ...base.grading,
+              running,
+              done,
+              total,
+              eta_seconds: running ? eta : 0,
+              avg_s_per_job: avg,
+              current_company:
+                typeof ev.data?.company === "string"
+                  ? ev.data.company
+                  : base.grading.current_company,
+              current_title:
+                typeof ev.data?.title === "string" ? ev.data.title : base.grading.current_title,
+              model:
+                typeof ev.data?.model === "string" ? ev.data.model : base.grading.model,
+            };
+          } else if (ev.category === "fill") {
+            const status = String(ev.data?.status || "");
+            const running = status === "FILLING";
+            next.phase = running ? "filling" : "idle";
+            next.fill = {
+              ...base.fill,
+              running,
+              job_id: typeof ev.data?.job_id === "number" ? ev.data.job_id : base.fill.job_id,
+              stage: ev.stage,
+              tier: typeof ev.data?.tier === "number" ? ev.data.tier : base.fill.tier,
+              fields_filled: Number(
+                ev.data?.filled_count ?? ev.data?.filled ?? base.fill.fields_filled
+              ),
+              stalled: false,
+            };
+          } else if (ev.category === "warn" && ev.stage === "stall_warning") {
+            next.fill = {
+              ...base.fill,
+              stalled: true,
+              stall_seconds: Number(ev.data?.stall_seconds ?? 20),
+              current_selector:
+                typeof ev.data?.selector === "string"
+                  ? ev.data.selector
+                  : base.fill.current_selector,
+            };
+          }
+          return next;
+        });
 
-      if (ev.stage === "tier1_start" || ev.stage === "tier1_done") {
-        setStageStep(1);
-        setAuthPreview(false);
-        setSimRunning(true);
-        setVramGb("0.4");
-      } else if (ev.stage === "cdp_handoff" || ev.stage === "tier2_start") {
-        setStageStep(2);
-        setAuthPreview(false);
-        setSimRunning(true);
-        setVramGb("5.8");
-      } else if (ev.stage === "guardrail_triggered" || ev.stage === "awaiting_submit" || ev.stage === "needs_input") {
-        setStageStep(3);
-        setAuthPreview(false);
-        setSimRunning(false);
-        setVramGb("3.2");
-      } else if (ev.stage === "auth_paused") {
-        setAuthPreview(true);
-        setSimRunning(false);
-        setVramGb("0.0");
-      } else if (ev.stage === "error") {
-        setSimRunning(false);
-        setVramGb("0.0");
+        if (ev.category === "fill" && typeof ev.data?.job_id === "number") {
+          applyAutoApplyUpdate({
+            job_id: ev.data.job_id,
+            stage: ev.stage,
+            message: ev.message,
+            status: String(ev.data.status || ""),
+            timestamp: ev.timestamp,
+            data: ev.data,
+          });
+        }
+      },
+      () => {
+        setSseConnected(false);
       }
-    });
+    );
 
     return unsubscribe;
   }, [demoMode, backendReachable]);
@@ -191,12 +394,15 @@ export function App() {
   const selectedJob = jobs.find((j) => j.id === selectedJobId) || jobs[0] || null;
 
   function handleToggleDemoMode() {
+    pollEpochRef.current += 1;
     clearTimers();
     clearQaDebounceTimers();
     setSimRunning(false);
+    setScanBusy(false);
+    setGradeBusy(false);
     setAuthPreview(false);
     setStageStep(1);
-    setVramGb("0.0");
+    setEvents([]);
     setKanbanError("");
     setModalError("");
 
@@ -206,8 +412,31 @@ export function App() {
       setDemoMode(true);
       setJobs(cloneDemoJobs());
       setSelectedJobId(INITIAL_DEMO_JOBS[0].id);
+      setTelemetry(null);
       setComposerNotice("Portfolio Demo Mode active (sanitized local dataset)");
     }
+  }
+
+  async function handleStopAll() {
+    pollEpochRef.current += 1;
+    clearTimers();
+    setSimRunning(false);
+    setScanBusy(false);
+    setGradeBusy(false);
+    if (demoMode) {
+      setComposerNotice("Demo timers stopped");
+      return { stopped: ["demo"] };
+    }
+    const res = await apiClient.stopAll();
+    const [liveJobs, liveDaemon, snap] = await Promise.all([
+      apiClient.fetchJobs().catch(() => null),
+      apiClient.fetchDaemonStatus().catch(() => null),
+      apiClient.fetchTelemetrySnapshot().catch(() => null),
+    ]);
+    if (liveJobs) setJobs(liveJobs);
+    if (liveDaemon) setDaemonStatus(liveDaemon);
+    if (snap) setTelemetry(snap);
+    return res;
   }
 
   async function handleStageUrl(rawUrl: string) {
@@ -252,7 +481,6 @@ export function App() {
     setSimRunning(true);
     setAuthPreview(false);
     setStageStep(1);
-    setVramGb("11.4");
     setEvents((prev) => [
       ...prev.slice(-30),
       {
@@ -269,7 +497,6 @@ export function App() {
       const tAuth = window.setTimeout(() => {
         setSimRunning(false);
         setAuthPreview(true);
-        setVramGb("0.0");
         setJobs((prev) =>
           prev.map((item) =>
             item.id === job.id ? { ...item, status: "NEEDS_HUMAN_AUTH" } : item
@@ -298,7 +525,6 @@ export function App() {
     const t3 = window.setTimeout(() => {
       setStageStep(3);
       setSimRunning(false);
-      setVramGb("3.2");
       setJobs((prev) =>
         prev.map((item) =>
           item.id === job.id ? { ...item, status: "AWAITING_SUBMIT" } : item
@@ -322,6 +548,7 @@ export function App() {
 
   async function handleRunAutoFill() {
     if (!selectedJob) return;
+    handleFlushDraftedAnswers(selectedJob.id);
     if (demoMode) {
       runDemoAutoFillSequence(selectedJob, false);
       return;
@@ -331,7 +558,6 @@ export function App() {
     setRunError("");
     setAuthPreview(false);
     setStageStep(1);
-    setVramGb("5.8");
     try {
       const updated = await apiClient.startAutoApply(selectedJob.id);
       setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
@@ -342,11 +568,9 @@ export function App() {
       }
     } catch (err) {
       setRunError(err instanceof Error ? err.message : "Auto-apply error");
-      // The job may have moved (e.g. skipped): show where it stands now.
       apiClient.fetchJobs().then(setJobs).catch(() => undefined);
     } finally {
       setSimRunning(false);
-      setVramGb("0.0");
     }
   }
 
@@ -357,6 +581,7 @@ export function App() {
 
   async function handleResumeAuth() {
     if (!selectedJob) return;
+    setRunError("");
     if (demoMode) {
       const resumed: Job = { ...selectedJob, status: "READY_FOR_REVIEW" };
       setJobs((prev) => prev.map((j) => (j.id === resumed.id ? resumed : j)));
@@ -372,7 +597,9 @@ export function App() {
       setAuthPreview(false);
       if (updated.status === "AWAITING_SUBMIT") setStageStep(3);
     } catch (err) {
-      setComposerNotice(getErrorMessage(err, "Failed to resume auto-apply"));
+      const msg = getErrorMessage(err, "Failed to resume auto-apply");
+      setRunError(msg);
+      setComposerNotice(msg);
     } finally {
       setSimRunning(false);
     }
@@ -380,10 +607,10 @@ export function App() {
 
   async function handleMarkSubmitted() {
     if (!selectedJob) return;
+    handleFlushDraftedAnswers(selectedJob.id);
     clearTimers();
     setSimRunning(false);
     setAuthPreview(false);
-    setVramGb("0.0");
 
     if (demoMode) {
       const nextJobs = jobs.map((j) =>
@@ -400,14 +627,17 @@ export function App() {
 
     try {
       const resp = await apiClient.markJobSubmitted(selectedJob.id);
-      setJobs((prev) => prev.map((j) => (j.id === resp.job.id ? resp.job : j)));
+      setJobs((prev) => {
+        const updatedList = prev.map((j) => (j.id === resp.job.id ? resp.job : j));
+        const nextRemaining = updatedList.find(
+          (j) => j.id !== resp.job.id && ACTIVE_STAGED_STATUSES.has(j.status)
+        );
+        if (nextRemaining) setSelectedJobId(nextRemaining.id);
+        return updatedList;
+      });
       setComposerNotice(
         `Submitted ${resp.job.company} · Captured ${resp.captured_answers_count} edit(s)`
       );
-      const nextRemaining = jobs.find(
-        (j) => j.id !== resp.job.id && ACTIVE_STAGED_STATUSES.has(j.status)
-      );
-      if (nextRemaining) setSelectedJobId(nextRemaining.id);
       setStageStep(1);
     } catch (err) {
       setComposerNotice(err instanceof Error ? err.message : "Mark submitted failed");
@@ -483,22 +713,41 @@ export function App() {
   }
 
   async function handleRejectJob(jobId: number) {
-    const nextActive = jobs.find((j) => j.id !== jobId && ACTIVE_STAGED_STATUSES.has(j.status));
+    const wasSelected = selectedJobIdRef.current === jobId;
     if (demoMode) {
-      setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, status: "REJECTED" as JobStatus } : j)));
-    } else {
-      try {
-        const updated = await apiClient.rejectJob(jobId);
-        setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
-      } catch (err) {
-        setComposerNotice(getErrorMessage(err, "Couldn't reject that job"));
-        return;
-      }
+      setJobs((prev) => {
+        const nextList = prev.map((j) =>
+          j.id === jobId ? { ...j, status: "REJECTED" as JobStatus } : j
+        );
+        if (wasSelected) {
+          const nextActive = nextList.find(
+            (j) => j.id !== jobId && ACTIVE_STAGED_STATUSES.has(j.status)
+          );
+          if (nextActive) setSelectedJobId(nextActive.id);
+        }
+        return nextList;
+      });
+      return;
     }
-    if (nextActive) setSelectedJobId(nextActive.id);
+    try {
+      const updated = await apiClient.rejectJob(jobId);
+      setJobs((prev) => {
+        const nextList = prev.map((j) => (j.id === updated.id ? updated : j));
+        if (wasSelected) {
+          const nextActive = nextList.find(
+            (j) => j.id !== jobId && ACTIVE_STAGED_STATUSES.has(j.status)
+          );
+          if (nextActive) setSelectedJobId(nextActive.id);
+        }
+        return nextList;
+      });
+    } catch (err) {
+      setComposerNotice(getErrorMessage(err, "Couldn't reject that job"));
+    }
   }
 
   async function handleApplyAnswers(jobId: number, answers: DraftedAnswer[]) {
+    handleFlushDraftedAnswers(jobId);
     if (demoMode) return;
     try {
       const resp = await apiClient.updateScreeningAnswers(jobId, answers);
@@ -517,7 +766,14 @@ export function App() {
     if (demoMode) {
       setJobs((prev) =>
         prev.map((j) =>
-          j.id === jobId ? { ...j, user_fit_score: grade, user_grade_note: note || null } : j
+          j.id === jobId
+            ? {
+                ...j,
+                user_fit_score: grade,
+                user_grade_note: note || null,
+                status: grade !== null && grade < 50 ? ("REJECTED" as JobStatus) : j.status,
+              }
+            : j
         )
       );
       return;
@@ -534,6 +790,33 @@ export function App() {
       setComposerNotice(getErrorMessage(err, "Failed to save your grade"));
       throw err;
     }
+  }
+
+  async function handleRegradeJob(jobId: number) {
+    if (demoMode) return { started: false, busy: false };
+    const epoch = pollEpochRef.current;
+    const res = await apiClient.regradeJob(jobId);
+    if (res.started) {
+      void (async () => {
+        for (;;) {
+          await new Promise((r) => setTimeout(r, 3500));
+          if (pollEpochRef.current !== epoch) break;
+          try {
+            const [status, liveJobs] = await Promise.all([
+              apiClient.fetchDaemonStatus(),
+              apiClient.fetchJobs(),
+            ]);
+            if (pollEpochRef.current !== epoch) break;
+            setDaemonStatus(status);
+            setJobs(liveJobs);
+            if (!status.grade_running) break;
+          } catch {
+            break;
+          }
+        }
+      })();
+    }
+    return res;
   }
 
   async function handleGeneratePdf(jobId: number) {
@@ -638,6 +921,7 @@ export function App() {
 
   async function handleScanNow() {
     setScanBusy(true);
+    const epoch = pollEpochRef.current;
     try {
       if (demoMode) {
         setScanNotice("Demo Scan complete: 0 new duplicates · 6 portals verified");
@@ -649,13 +933,14 @@ export function App() {
           ? "Scan started: checking company boards, LinkedIn and Indeed. New jobs appear as they're found and scored."
           : "A scan is already running. Jobs will appear as they're found and scored."
       );
-      // Full scans take minutes (boards + JobSpy + AI scoring); poll instead of waiting.
       for (;;) {
         await new Promise((r) => setTimeout(r, 5000));
+        if (pollEpochRef.current !== epoch) break;
         const [status, liveJobs] = await Promise.all([
           apiClient.fetchDaemonStatus(),
           apiClient.fetchJobs(),
         ]);
+        if (pollEpochRef.current !== epoch) break;
         setDaemonStatus(status);
         setJobs(liveJobs);
         if (!status.scan_running) {
@@ -675,9 +960,13 @@ export function App() {
         setScanNotice(`Scanning… ${liveJobs.length} job(s) in your list so far`);
       }
     } catch (err) {
-      setScanNotice(getErrorMessage(err, "Scout & Worker scan failed"));
+      if (pollEpochRef.current === epoch) {
+        setScanNotice(getErrorMessage(err, "Scout & Worker scan failed"));
+      }
     } finally {
-      setScanBusy(false);
+      if (pollEpochRef.current === epoch) {
+        setScanBusy(false);
+      }
     }
   }
 
@@ -687,6 +976,7 @@ export function App() {
       return;
     }
     setGradeBusy(true);
+    const epoch = pollEpochRef.current;
     try {
       const start = await apiClient.gradeBatch(10);
       if (!start.started) {
@@ -696,10 +986,12 @@ export function App() {
       setScanNotice("Grading 10 jobs…");
       for (;;) {
         await new Promise((r) => setTimeout(r, 4000));
+        if (pollEpochRef.current !== epoch) break;
         const [status, liveJobs] = await Promise.all([
           apiClient.fetchDaemonStatus(),
           apiClient.fetchJobs(),
         ]);
+        if (pollEpochRef.current !== epoch) break;
         setDaemonStatus(status);
         setJobs(liveJobs);
         if (!status.grade_running) {
@@ -715,9 +1007,13 @@ export function App() {
         }
       }
     } catch (err) {
-      setScanNotice(getErrorMessage(err, "Grading failed"));
+      if (pollEpochRef.current === epoch) {
+        setScanNotice(getErrorMessage(err, "Grading failed"));
+      }
     } finally {
-      setGradeBusy(false);
+      if (pollEpochRef.current === epoch) {
+        setGradeBusy(false);
+      }
     }
   }
 
@@ -756,6 +1052,22 @@ export function App() {
       return true;
     } catch (err) {
       setModalError(getErrorMessage(err, "Failed to save credentials"));
+      return false;
+    }
+  }
+
+  async function handleDeleteCredentials(scope: string): Promise<boolean> {
+    setModalError("");
+    if (demoMode) {
+      setCredentials((prev) => prev.filter((c) => c.scope !== scope));
+      return true;
+    }
+    try {
+      await apiClient.deleteCredentials(scope);
+      setCredentials((prev) => prev.filter((c) => c.scope !== scope));
+      return true;
+    } catch (err) {
+      setModalError(getErrorMessage(err, "Failed to delete credentials"));
       return false;
     }
   }
@@ -804,111 +1116,137 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#F4F8F8] text-[#3C1642]">
-      <div className="max-w-7xl mx-auto p-3 sm:p-5">
-        <div className="rounded-[12px] border border-[#3C1642]/30 bg-[#F4F8F8] overflow-hidden shadow-focal flex flex-col md:flex-row min-w-0">
-          <Sidebar
+    <div
+      className={`min-h-screen bg-[var(--wp-canvas)] text-[var(--wp-ink)] transition-colors ${
+        darkTheme ? "wp-dark" : ""
+      }`}
+    >
+      <div className="min-h-screen flex flex-col md:flex-row min-w-0">
+        <Sidebar
+          activeView={activeView}
+          onSelectView={setActiveView}
+          stagedCount={stagedCount}
+          totalJobsCount={jobs.length}
+          telemetry={telemetry}
+          demoMode={demoMode}
+          onToggleDemoMode={handleToggleDemoMode}
+          onOpenProfileModal={() => setProfileModalOpen(true)}
+        />
+
+        <div className="flex-1 min-w-0 flex flex-col">
+          <TopBar
             activeView={activeView}
-            onSelectView={setActiveView}
-            stagedCount={stagedCount}
-            totalJobsCount={jobs.length}
-            vramGb={vramGb}
             demoMode={demoMode}
-            onToggleDemoMode={handleToggleDemoMode}
-            onOpenProfileModal={() => setProfileModalOpen(true)}
+            backendReachable={backendReachable}
+            sseConnected={sseConnected}
+            autopilotEnabled={daemonStatus.autopilot_enabled}
+            liveMode={daemonStatus.live_mode}
+            darkTheme={darkTheme}
+            telemetry={telemetry}
+            telemetryDrawerOpen={telemetryDrawerOpen}
+            onToggleTelemetryDrawer={() => setTelemetryDrawerOpen((v) => !v)}
+            onToggleDarkTheme={handleToggleDarkTheme}
+            onToggleAutopilot={handleToggleAutopilot}
+            onSetLiveMode={handleSetLiveMode}
+            onStopAll={handleStopAll}
           />
 
-          <div className="flex-1 min-w-0 flex flex-col">
-            <TopBar
-              activeView={activeView}
-              demoMode={demoMode}
-              backendReachable={backendReachable}
-              autopilotEnabled={daemonStatus.autopilot_enabled}
-              liveMode={daemonStatus.live_mode}
-              onToggleAutopilot={handleToggleAutopilot}
-              onSetLiveMode={handleSetLiveMode}
-            />
+          <main className="p-4 sm:p-6 flex-1 min-w-0">
+            {activeView === "queue" && (
+              <ReviewQueueView
+                jobs={jobs}
+                selectedJob={selectedJob}
+                demoMode={demoMode}
+                stagedCount={stagedCount}
+                composerNotice={composerNotice}
+                stagingBusy={stagingBusy}
+                defaultResumeName={profile.default_resume_filename || "Ismail_Ahmed_Resume.pdf"}
+                availableResumes={availableResumes}
+                pdfGeneratedMap={pdfGeneratedMap}
+                stageStep={stageStep}
+                simRunning={simRunning}
+                authPreview={authPreview}
+                runError={runError}
+                events={events}
+                onSelectJob={(id) => {
+                  setSelectedJobId(id);
+                  setRunError("");
+                  setAuthPreview(false);
+                  setStageStep(1);
+                }}
+                onStageUrl={handleStageUrl}
+                onUpdateDraftedAnswers={handleUpdateDraftedAnswers}
+                onFlushDraftedAnswers={handleFlushDraftedAnswers}
+                onSelectResume={handleSelectResume}
+                onSaveUserGrade={handleSaveUserGrade}
+                onRegradeJob={handleRegradeJob}
+                onApplyAnswers={handleApplyAnswers}
+                onRejectJob={handleRejectJob}
+                onGeneratePdf={handleGeneratePdf}
+                onSetStageStep={(step) => {
+                  setAuthPreview(false);
+                  setStageStep(step);
+                }}
+                onRunAutoFill={handleRunAutoFill}
+                onPreviewAuthPause={handlePreviewAuthPause}
+                onResumeAuth={handleResumeAuth}
+                onMarkSubmitted={handleMarkSubmitted}
+                candidateName={profile.full_name}
+                githubUrl={profile.github_url}
+              />
+            )}
 
-            <main className="p-4 sm:p-5 min-w-0">
-              {activeView === "queue" && (
-                <ReviewQueueView
-                  jobs={jobs}
-                  selectedJob={selectedJob}
-                  demoMode={demoMode}
-                  stagedCount={stagedCount}
-                  composerNotice={composerNotice}
-                  stagingBusy={stagingBusy}
-                  defaultResumeName={profile.default_resume_filename || "Firmware_SingleCol_v3.pdf"}
-                  pdfGeneratedMap={pdfGeneratedMap}
-                  stageStep={stageStep}
-                  simRunning={simRunning}
-                  authPreview={authPreview}
-                  runError={runError}
-                  events={events}
-                  onSelectJob={(id) => {
-                    setSelectedJobId(id);
-                    setRunError("");
-                    setAuthPreview(false);
-                    setStageStep(1);
-                  }}
-                  onStageUrl={handleStageUrl}
-                  onUpdateDraftedAnswers={handleUpdateDraftedAnswers}
-                  onFlushDraftedAnswers={handleFlushDraftedAnswers}
-                  onSelectResume={handleSelectResume}
-                  onSaveUserGrade={handleSaveUserGrade}
-                  onApplyAnswers={handleApplyAnswers}
-                  onRejectJob={handleRejectJob}
-                  onGeneratePdf={handleGeneratePdf}
-                  onSetStageStep={(step) => {
-                    setAuthPreview(false);
-                    setStageStep(step);
-                  }}
-                  onRunAutoFill={handleRunAutoFill}
-                  onPreviewAuthPause={handlePreviewAuthPause}
-                  onResumeAuth={handleResumeAuth}
-                  onMarkSubmitted={handleMarkSubmitted}
-                  candidateName={profile.full_name}
-                  githubUrl={profile.github_url}
-                />
-              )}
+            {activeView === "kanban" && (
+              <KanbanView
+                jobs={jobs}
+                errorMessage={kanbanError}
+                scoringPending={daemonStatus.unscored_count ?? 0}
+                onInspectJob={(id) => {
+                  setSelectedJobId(id);
+                  setActiveView("queue");
+                  setAuthPreview(false);
+                  setStageStep(1);
+                }}
+                onTransitionStatus={handleTransitionStatus}
+                onRejectJob={handleRejectJob}
+              />
+            )}
 
-              {activeView === "kanban" && (
-                <KanbanView
-                  jobs={jobs}
-                  errorMessage={kanbanError}
-                  scoringPending={daemonStatus.unscored_count ?? 0}
-                  onInspectJob={(id) => {
-                    setSelectedJobId(id);
-                    setActiveView("queue");
-                    setAuthPreview(false);
-                    setStageStep(1);
-                  }}
-                  onTransitionStatus={handleTransitionStatus}
-                  onRejectJob={handleRejectJob}
-                />
-              )}
+            {activeView === "scout" && (
+              <ScoutRulesView
+                jobs={jobs}
+                daemonStatus={daemonStatus}
+                scanBusy={scanBusy}
+                gradeBusy={gradeBusy}
+                scanNotice={scanNotice}
+                onToggleAutopilot={handleToggleAutopilot}
+                onSetLiveMode={handleSetLiveMode}
+                onToggleJobSpy={handleToggleJobSpy}
+                onScanNow={handleScanNow}
+                onGradeBatch={handleGradeBatch}
+              />
+            )}
+          </main>
 
-              {activeView === "scout" && (
-                <ScoutRulesView
-                  jobs={jobs}
-                  daemonStatus={daemonStatus}
-                  scanBusy={scanBusy}
-                  gradeBusy={gradeBusy}
-                  scanNotice={scanNotice}
-                  onToggleAutopilot={handleToggleAutopilot}
-                  onSetLiveMode={handleSetLiveMode}
-                  onToggleJobSpy={handleToggleJobSpy}
-                  onScanNow={handleScanNow}
-                  onGradeBatch={handleGradeBatch}
-                />
-              )}
-            </main>
-          </div>
+          <TelemetryDrawer
+            open={telemetryDrawerOpen}
+            snapshot={telemetry}
+            demoMode={demoMode}
+            onToggle={() => setTelemetryDrawerOpen((v) => !v)}
+            onStopAll={handleStopAll}
+            onRefreshProbe={() => {
+              void apiClient
+                .fetchTelemetrySnapshot(true)
+                .then(setTelemetry)
+                .catch(() => undefined);
+            }}
+          />
         </div>
       </div>
 
       <ProfileMemoryModal
         open={profileModalOpen}
+        demoMode={demoMode}
         profile={profile}
         credentials={credentials}
         learnedAnswers={learnedAnswers}
@@ -920,6 +1258,7 @@ export function App() {
         }}
         onSaveProfile={handleSaveProfile}
         onSaveCredentials={handleSaveCredentials}
+        onDeleteCredentials={handleDeleteCredentials}
         onAddLearnedAnswer={handleAddLearnedAnswer}
         onDeleteLearnedAnswer={handleDeleteLearnedAnswer}
       />

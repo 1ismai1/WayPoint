@@ -143,15 +143,25 @@ def answer_choice(question: str, options: list[str], profile: Any, today: date |
     return None
 
 
+def _word_boundary_match(needle: str, haystack: str) -> bool:
+    if not needle or not haystack:
+        return False
+    return bool(re.search(rf"(?<!\w){re.escape(needle)}(?!\w)", haystack))
+
+
 def match_option(options: list[str], answer: str) -> str | None:
-    """Fuzzy: exact, then starts-with, then contains (either way)."""
+    """Fuzzy: exact, then starts-with at word boundary, then whole-word match."""
     want = _norm(answer)
     if not want:
         return None
     for test in (
         lambda o: _norm(o) == want,
-        lambda o: _norm(o).startswith(want) or want.startswith(_norm(o)),
-        lambda o: want in _norm(o) or _norm(o) in want,
+        lambda o: bool(
+            re.match(rf"^{re.escape(want)}(?:$|\b|[^a-z0-9])", _norm(o))
+            or (len(_norm(o)) >= 3 and re.match(rf"^{re.escape(_norm(o))}(?:$|\b|[^a-z0-9])", want))
+        ),
+        lambda o: _word_boundary_match(want, _norm(o))
+        or (len(_norm(o)) >= 3 and _word_boundary_match(_norm(o), want)),
     ):
         hits = [o for o in options if _norm(o) and test(o)]
         if len(hits) == 1:
@@ -164,6 +174,12 @@ _CA_CITIES = (
     "toronto", "ottawa", "waterloo", "kitchener", "markham", "mississauga", "vancouver",
     "burnaby", "montreal", "montréal", "calgary", "edmonton", "winnipeg", "halifax",
     "quebec", "québec", "victoria", "hamilton", "london, on", "kanata",
+)
+_US_CITIES = (
+    "san francisco", "new york", "seattle", "austin", "boston", "san jose",
+    "santa clara", "palo alto", "mountain view", "menlo park", "redmond",
+    "chicago", "los angeles", "san diego", "denver", "atlanta", "cupertino",
+    "sunnyvale", "costa mesa", "fremont", "irvine", "bellevue", "cambridge, ma",
 )
 _US_STATES = (
     "AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV"
@@ -181,6 +197,7 @@ def job_country(location: str | None, url: str | None = None) -> str | None:
         re.search(r"united states|\busa\b|\bu\.s\.?\b", low)
         or re.search(r"(?:,\s*|\s)US\b", loc)
         or re.search(rf",\s*({_US_STATES})\b", loc)
+        or any(re.search(rf"\b{re.escape(c)}\b", low) for c in _US_CITIES)
     ):
         return "US"
     if any(c in low for c in _CA_CITIES):

@@ -5,6 +5,7 @@ import csv
 import html
 import io
 import json
+import logging
 import re
 from pathlib import Path
 from datetime import datetime, timezone
@@ -16,6 +17,8 @@ from app.config import Settings
 from app.db.models import Job
 from app.services.llm_client import OllamaClient
 from app.services.profile_store import CandidateProfile, ProfileStore
+
+logger = logging.getLogger(__name__)
 
 _SLUG_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -557,6 +560,16 @@ class CareerOpsBridge:
                 pass
             await proc.wait()
             raise TimeoutError(f"{script} timed out after {timeout_seconds}s") from exc
+        except BaseException:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await proc.wait()
+            except Exception:  # noqa: BLE001
+                pass
+            raise
 
         stdout_text = stdout_bytes.decode("utf-8", errors="replace")
         stderr_text = stderr_bytes.decode("utf-8", errors="replace")
@@ -660,6 +673,7 @@ class CareerOpsBridge:
             )
             validated_patch = _TailorPatch.model_validate(raw_patch)
         except Exception as exc:
+            logger.warning("LLM tailoring failed for job %s: %r", job_id, exc)
             return self._fallback_result(f"LLM tailoring failed: {exc}")
 
         patch = validated_patch.model_dump()

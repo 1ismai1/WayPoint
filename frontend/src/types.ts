@@ -47,6 +47,7 @@ export interface UpdateAnswersResponse {
 export interface Job {
   id: number;
   url: string;
+  listing_url?: string | null;
   title: string;
   company: string;
   location: string | null;
@@ -253,4 +254,68 @@ export interface ScanNowResponse {
     dispatch_error?: string | null;
     [key: string]: unknown;
   };
+}
+
+export interface OllamaModelInfo {
+  name?: string;
+  size_vram?: number;
+  size?: number;
+}
+
+export interface TelemetryEvent {
+  id: number;
+  timestamp: string;
+  category: string;
+  stage: string;
+  message: string;
+  data: Record<string, unknown>;
+}
+
+export interface TelemetrySnapshot {
+  phase: string;
+  scout: {
+    running: boolean;
+    total_found: number;
+    inserted: number;
+    duplicates: number;
+    sources: Record<string, number>;
+    message: string;
+  };
+  grading: {
+    running: boolean;
+    done: number;
+    total: number;
+    current_job_id: number | null;
+    current_company: string | null;
+    current_title: string | null;
+    avg_s_per_job: number | null;
+    eta_seconds: number | null;
+    model: string | null;
+    last_verdict: string | null;
+  };
+  fill: {
+    running: boolean;
+    job_id: number | null;
+    company: string | null;
+    stage: string | null;
+    tier: number | null;
+    fields_filled: number;
+    fields_total: number;
+    current_selector: string | null;
+    started_at: string | null;
+    last_progress_at: string | null;
+    stall_seconds: number;
+    stalled: boolean;
+  };
+  ollama: {
+    reachable: boolean | null;
+    loaded_models: OllamaModelInfo[];
+    cold_loading: boolean;
+    load_elapsed_s: number;
+  };
+  gemini: {
+    daily_requests: number;
+    daily_limit: number;
+  };
+  recent_events: TelemetryEvent[];
 }

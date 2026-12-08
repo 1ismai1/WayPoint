@@ -20,12 +20,13 @@ const PORTAL_GRID = [
   { name: "Ashby", sub: "jobs.ashbyhq.com", live: true },
   { name: "AMD iCIMS", sub: "careers.amd.com", live: true },
   { name: "Tesla Portal", sub: "tesla.com/careers", live: true },
+  { name: "Eightfold", sub: "*.eightfold.ai", live: true },
   { name: "SmartRecruiters", sub: "Queued Phase 2", live: false },
-  { name: "Jobvite", sub: "Queued Phase 2", live: false },
   { name: "Phenom", sub: "Queued Phase 2", live: false },
 ];
 
 export function ScoutRulesView({
+  jobs,
   daemonStatus,
   scanBusy,
   gradeBusy = false,
@@ -37,15 +38,22 @@ export function ScoutRulesView({
   onGradeBatch,
 }: ScoutRulesViewProps) {
   const unscored = daemonStatus.unscored_count ?? 0;
+  const lastScoutLabel = daemonStatus.last_scout_at
+    ? `Last scan: ${new Date(daemonStatus.last_scout_at).toLocaleTimeString()}`
+    : "No scan yet this session";
+
   return (
     <div className="space-y-4">
-      <div className="rounded-[10px] border border-[#DCE6E8] bg-white p-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <div className="text-xs font-mono mono-eyebrow text-[#086375] font-semibold">
+      <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] p-4 flex flex-wrap items-center justify-between gap-3 shadow-card">
+        <div className="space-y-1">
+          <div className="text-xs wp-mono mono-eyebrow text-[var(--wp-brand)] font-semibold">
             [03] AUTOPILOT DAEMON &amp; VRAM-BATCHED WORKER
           </div>
-          <div className="text-xs font-mono text-[#3C1642]">
+          <div className="text-xs wp-mono text-[var(--wp-ink)]">
             {scanNotice || daemonStatus.status_message || "Idle · 45m ±10m jitter"}
+          </div>
+          <div className="text-xs wp-mono text-[var(--wp-muted)]">
+            {lastScoutLabel} · {jobs.length} total tracked
           </div>
         </div>
 
@@ -53,10 +61,10 @@ export function ScoutRulesView({
           <button
             type="button"
             onClick={onToggleAutopilot}
-            className={`px-3 py-1.5 rounded-[5px] border text-xs font-mono cursor-pointer transition ${
+            className={`tactile-btn px-3 py-1.5 rounded-[4px] border text-xs wp-mono cursor-pointer ${
               daemonStatus.autopilot_enabled
-                ? "bg-[#3C1642] text-[#1DD3B0] border-[#3C1642]"
-                : "bg-[#F4F8F8] text-[#3C1642] border-[#DCE6E8]"
+                ? "bg-[var(--wp-done-mist)] text-[var(--wp-done)] border-[var(--wp-done)]/40 font-semibold"
+                : "bg-[var(--wp-stone)] text-[var(--wp-smoke)] border-[var(--wp-border)]"
             }`}
           >
             Autopilot: {daemonStatus.autopilot_enabled ? "ON" : "OFF"}
@@ -65,7 +73,7 @@ export function ScoutRulesView({
           <button
             type="button"
             onClick={() => onSetLiveMode(!daemonStatus.live_mode)}
-            className="px-3 py-1.5 rounded-[5px] border border-[#DCE6E8] bg-[#F4F8F8] hover:border-[#086375] text-xs font-mono text-[#086375] cursor-pointer transition"
+            className="tactile-btn px-3 py-1.5 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] hover:border-[var(--wp-brand)] text-xs wp-mono text-[var(--wp-ink)] cursor-pointer"
           >
             Mode: {daemonStatus.live_mode ? "LIVE" : "AFK"}
           </button>
@@ -73,10 +81,10 @@ export function ScoutRulesView({
           <button
             type="button"
             onClick={onToggleJobSpy}
-            className={`px-3 py-1.5 rounded-[5px] border text-xs font-mono cursor-pointer transition ${
+            className={`tactile-btn px-3 py-1.5 rounded-[4px] border text-xs wp-mono cursor-pointer ${
               daemonStatus.jobspy_enabled
-                ? "bg-[#086375] text-white border-[#1DD3B0]"
-                : "bg-[#F4F8F8] text-[#3C1642] border-[#DCE6E8]"
+                ? "bg-[var(--wp-brand-mist)] text-[var(--wp-brand)] border-[var(--wp-brand)]/40 font-semibold"
+                : "bg-[var(--wp-stone)] text-[var(--wp-smoke)] border-[var(--wp-border)]"
             }`}
           >
             JobSpy: {daemonStatus.jobspy_enabled ? "ON" : "OFF"}
@@ -86,7 +94,7 @@ export function ScoutRulesView({
             type="button"
             onClick={onScanNow}
             disabled={scanBusy}
-            className="px-3.5 py-1.5 rounded-[5px] bg-[#1DD3B0] hover:bg-[#086375] hover:text-white disabled:opacity-60 text-[#3C1642] font-semibold text-xs font-mono cursor-pointer transition"
+            className="tactile-btn px-4 py-1.5 rounded-[4px] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] disabled:opacity-60 text-white font-semibold text-xs wp-mono cursor-pointer"
           >
             {scanBusy ? "SCANNING..." : "SCAN NOW"}
           </button>
@@ -97,7 +105,7 @@ export function ScoutRulesView({
               onClick={onGradeBatch}
               disabled={gradeBusy || scanBusy || unscored === 0}
               title="AI-grade the next 10 jobs that have no score yet"
-              className="px-3.5 py-1.5 rounded-[5px] bg-[#3C1642] hover:bg-[#086375] disabled:opacity-60 text-white font-semibold text-xs font-mono cursor-pointer transition"
+              className="tactile-btn px-3.5 py-1.5 rounded-[4px] bg-[var(--wp-ink)] hover:opacity-90 disabled:opacity-50 text-[var(--wp-canvas)] font-semibold text-xs wp-mono cursor-pointer"
             >
               {gradeBusy ? "GRADING..." : `GRADE 10 JOBS · ${unscored} left`}
             </button>
@@ -106,82 +114,71 @@ export function ScoutRulesView({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-6 rounded-[10px] border border-[#DCE6E8] bg-white overflow-hidden">
-          <div className="px-4 py-2.5 bg-[#3C1642] text-white flex items-center justify-between grain-panel">
-            <span className="text-xs font-mono mono-eyebrow text-[#1DD3B0]">
+        <div className="lg:col-span-6 rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden shadow-card">
+          <div className="px-4 py-2.5 bg-[var(--wp-stone)] border-b border-[var(--wp-border)] flex items-center justify-between">
+            <span className="text-xs wp-mono mono-eyebrow font-semibold text-[var(--wp-ink)]">
               [03] SUPPORTED PORTALS (portals.yml)
             </span>
-            <span className="text-xs font-mono text-white/80">scan.mjs · 45m ±10m</span>
+            <span className="text-xs wp-mono text-[var(--wp-muted)]">scan.mjs · 45m ±10m</span>
           </div>
 
           <div className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             {PORTAL_GRID.map((p) => (
               <div
                 key={p.name}
-                className={`p-3 rounded-[8px] bg-white ${
+                className={`p-3 rounded-[5px] bg-[var(--wp-canvas)] ${
                   p.live
-                    ? "border-[1.5px] border-[#086375]"
-                    : "border border-[#DCE6E8] opacity-70"
+                    ? "border border-[var(--wp-done)]/45"
+                    : "border border-[var(--wp-border)] opacity-65"
                 }`}
               >
                 <div className="flex items-center justify-between gap-1">
+                  <span className="text-xs font-semibold text-[var(--wp-ink)]">{p.name}</span>
                   <span
-                    className={`text-xs font-semibold ${
-                      p.live ? "text-[#3C1642]" : "text-[#64748B]"
-                    }`}
-                  >
-                    {p.name}
-                  </span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded-[4px] font-mono text-xs ${
+                    className={`px-1.5 py-0.5 rounded-[3px] wp-mono text-xs font-semibold ${
                       p.live
-                        ? "bg-[#3C1642] text-[#1DD3B0]"
-                        : "bg-[#F4F8F8] text-[#64748B]"
+                        ? "bg-[var(--wp-done-mist)] text-[var(--wp-done)]"
+                        : "bg-[var(--wp-stone)] text-[var(--wp-muted)]"
                     }`}
                   >
                     {p.live ? "LIVE" : "NEXT"}
                   </span>
                 </div>
-                <div
-                  className={`text-xs font-mono mt-1 truncate ${
-                    p.live ? "text-[#086375]" : "text-[#94A3B8]"
-                  }`}
-                >
-                  {p.sub}
-                </div>
+                <div className="text-xs wp-mono mt-1 truncate text-[var(--wp-muted)]">{p.sub}</div>
               </div>
             ))}
           </div>
         </div>
 
-        <div className="lg:col-span-6 rounded-[10px] border border-[#DCE6E8] bg-white overflow-hidden">
-          <div className="px-4 py-2.5 bg-[#3C1642] text-white flex items-center justify-between grain-panel">
-            <span className="text-xs font-mono mono-eyebrow text-[#1DD3B0]">
+        <div className="lg:col-span-6 rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden shadow-card">
+          <div className="px-4 py-2.5 bg-[var(--wp-stone)] border-b border-[var(--wp-border)] flex items-center justify-between">
+            <span className="text-xs wp-mono mono-eyebrow font-semibold text-[var(--wp-ink)]">
               [03] PURE OLLAMA &amp; DEALBREAKERS
             </span>
-            <span className="text-xs font-mono text-white/80">OLLAMA_KEEP_ALIVE=5m</span>
+            <span className="text-xs wp-mono text-[var(--wp-muted)]">OLLAMA_KEEP_ALIVE=5m</span>
           </div>
 
           <div className="p-4 space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-              <div className="p-3 rounded-[8px] border border-[#DCE6E8] bg-[#F4F8F8]">
-                <div className="font-mono font-semibold text-[#3C1642]">
-                  Qwen4-35B-A3B (UD-Q3_K_XL)
+              <div className="p-3 rounded-[5px] border border-[var(--wp-border)] bg-[var(--wp-canvas)]">
+                <div className="wp-mono font-semibold text-[var(--wp-brand)]">
+                  qwen4:35b-a3b
                 </div>
-                <div className="text-[#086375] mt-0.5">Fit Scoring &amp; Q&amp;A Drafting</div>
+                <div className="text-[var(--wp-smoke)] mt-0.5">Fit Scoring &amp; Q&amp;A Drafting</div>
               </div>
-              <div className="p-3 rounded-[8px] border border-[#DCE6E8] bg-[#F4F8F8]">
-                <div className="font-mono font-semibold text-[#3C1642]">qwen3:8b (temp 0.0)</div>
-                <div className="text-[#086375] mt-0.5">Tier 2 browser-use Actions</div>
+              <div className="p-3 rounded-[5px] border border-[var(--wp-border)] bg-[var(--wp-canvas)]">
+                <div className="wp-mono font-semibold text-[var(--wp-done)]">qwen3:8b (temp 0.0)</div>
+                <div className="text-[var(--wp-smoke)] mt-0.5">Tier 2 Field Selection</div>
               </div>
             </div>
 
-            <div className="p-3 rounded-[8px] border border-[#DCE6E8] bg-white text-xs text-[#3C1642] space-y-1">
-              <div className="font-mono text-[#086375] font-semibold">HARD GATEKEEPER RULES</div>
+            <div className="p-3 rounded-[5px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] text-xs text-[var(--wp-ink)] space-y-1">
+              <div className="wp-mono text-[var(--wp-brand)] font-semibold">
+                HARD GATEKEEPER RULES
+              </div>
               <div>• Term Length: 4-month or 8-month ONLY (12/16-mo auto-rejected)</div>
               <div>• Blocklist: Defense &amp; military contractors rejected before scoring</div>
             </div>
-
           </div>
         </div>
       </div>

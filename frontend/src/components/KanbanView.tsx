@@ -1,4 +1,5 @@
 import type { Job, JobStatus } from "../types";
+import { safeExternalUrl } from "../utils/url";
 
 interface KanbanViewProps {
   jobs: Job[];
@@ -12,17 +13,24 @@ interface KanbanViewProps {
 const KANBAN_COLUMNS: Array<{
   key: JobStatus;
   title: string;
+  accentVar: string;
   statuses: JobStatus[];
 }> = [
-  { key: "SCOUTED", title: "Scouted", statuses: ["SCOUTED"] },
+  { key: "SCOUTED", title: "Scouted", accentVar: "var(--wp-muted)", statuses: ["SCOUTED"] },
   {
     key: "READY_FOR_REVIEW",
     title: "Ready for Review",
+    accentVar: "var(--wp-brand)",
     statuses: ["READY_FOR_REVIEW", "FILLING", "AWAITING_SUBMIT"],
   },
-  { key: "NEEDS_HUMAN_AUTH", title: "Needs You", statuses: ["NEEDS_HUMAN_AUTH", "SKIPPED"] },
-  { key: "SUBMITTED", title: "Submitted", statuses: ["SUBMITTED"] },
-  { key: "INTERVIEW", title: "Interview", statuses: ["INTERVIEW"] },
+  {
+    key: "NEEDS_HUMAN_AUTH",
+    title: "Needs You",
+    accentVar: "var(--wp-warn)",
+    statuses: ["NEEDS_HUMAN_AUTH", "SKIPPED"],
+  },
+  { key: "SUBMITTED", title: "Submitted", accentVar: "var(--wp-done)", statuses: ["SUBMITTED"] },
+  { key: "INTERVIEW", title: "Interview", accentVar: "var(--wp-done)", statuses: ["INTERVIEW"] },
 ];
 
 export function KanbanView({
@@ -34,12 +42,12 @@ export function KanbanView({
   onRejectJob,
 }: KanbanViewProps) {
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-xs font-mono mono-eyebrow text-[#3C1642] font-semibold">
+        <div className="text-xs wp-mono mono-eyebrow text-[var(--wp-ink)] font-semibold">
           [02] APPLICATION PIPELINE · CLICK ANY CARD TO INSPECT
         </div>
-        <div className="text-xs font-mono text-[#086375]">
+        <div className="text-xs wp-mono text-[var(--wp-smoke)]">
           {scoringPending > 0
             ? `${scoringPending} jobs waiting to be scored on the next scan`
             : "Validates SQLite state machine transitions"}
@@ -49,111 +57,123 @@ export function KanbanView({
       {errorMessage && (
         <div
           role="alert"
-          className="p-2.5 rounded-[6px] border border-red-200 bg-red-50 text-red-900 text-xs font-mono"
+          className="p-2.5 rounded-[5px] border border-[var(--wp-danger)]/40 bg-[var(--wp-danger-mist)] text-[var(--wp-danger)] text-xs wp-mono"
         >
           {errorMessage}
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-3">
-        {KANBAN_COLUMNS.map((col) => {
-          const items = jobs.filter((j) => col.statuses.includes(j.status));
-          return (
-            <div
-              key={col.key}
-              data-testid={`kanban-col-${col.key}`}
-              className="rounded-[10px] border border-[#DCE6E8] bg-white overflow-hidden"
-            >
-              <div className="px-3 py-2 bg-[#3C1642] text-white flex items-center justify-between">
-                <span className="text-xs font-mono mono-eyebrow">{col.title}</span>
-                <span className="px-1.5 py-0.5 rounded-[4px] bg-[#086375] border border-[#1DD3B0]/50 text-xs font-mono text-[#1DD3B0]">
-                  {items.length}
-                </span>
-              </div>
+      <div className="overflow-x-auto pb-2">
+        <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-3 min-w-[940px] xl:min-w-0">
+          {KANBAN_COLUMNS.map((col) => {
+            const items = jobs.filter((j) => col.statuses.includes(j.status));
+            return (
+              <div
+                key={col.key}
+                data-testid={`kanban-col-${col.key}`}
+                className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden shadow-card flex flex-col"
+                style={{ borderTopWidth: "3px", borderTopColor: col.accentVar }}
+              >
+                <div className="px-3.5 py-2.5 border-b border-[var(--wp-border)] bg-[var(--wp-surface)] flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[var(--wp-ink)]">{col.title}</span>
+                  <span className="px-2 py-0.5 rounded-[3px] bg-[var(--wp-stone)] text-xs wp-mono text-[var(--wp-smoke)] font-semibold">
+                    {items.length}
+                  </span>
+                </div>
 
-              <div className="p-2.5 space-y-2 bg-[#F4F8F8] min-h-[160px]">
-                {items.length === 0 ? (
-                  <div className="text-xs font-mono text-[#64748B] py-6 text-center">Empty</div>
-                ) : (
-                  items.map((j) => (
-                    <div
-                      key={j.id}
-                      className="rounded-[8px] border border-[#DCE6E8] bg-white hover:border-[#3C1642] transition overflow-hidden"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onInspectJob(j.id)}
-                        className="w-full text-left p-3 cursor-pointer"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-[#3C1642]">
-                            {j.company}
-                          </span>
-                          <span className="text-xs font-mono font-semibold text-[#086375] tabular-nums">
-                            {j.fit_score != null ? `Fit ${j.fit_score}/100` : "Not scored"}
-                            {j.user_fit_score != null ? ` · You ${j.user_fit_score}` : ""}
-                          </span>
-                        </div>
-                        <div className="text-xs text-[#3C1642] mt-1">{j.title}</div>
-                        <div className="flex items-center justify-between gap-1 mt-2 text-xs font-mono text-[#64748B]">
-                          <span>{(j.ats_type || "workday").toUpperCase()}</span>
-                          <span>
-                            {j.notes || (j.term_months && j.term_months !== "unknown" ? `${j.term_months}-month` : "Term ?")}
-                          </span>
-                        </div>
-                      </button>
-                      <div className="px-3 pb-2 -mt-1">
-                        <a
-                          href={j.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-xs font-mono text-[#086375] underline hover:text-[#3C1642]"
+                <div className="p-2.5 space-y-2 bg-[var(--wp-canvas)] min-h-[180px] flex-1">
+                  {items.length === 0 ? (
+                    <div className="text-xs wp-mono text-[var(--wp-muted)] py-8 text-center">
+                      Empty
+                    </div>
+                  ) : (
+                    items.map((j) => {
+                      const termText =
+                        j.term_months && j.term_months !== "unknown"
+                          ? `${j.term_months}-month`
+                          : "Term ?";
+                      return (
+                        <div
+                          key={j.id}
+                          className="rounded-[5px] border border-[var(--wp-border)] bg-[var(--wp-surface)] hover:border-[var(--wp-brand)] transition overflow-hidden"
                         >
-                          Open posting ↗
-                        </a>
-                      </div>
-
-                      {j.status === "SCOUTED" && (
-                        <div className="px-3 pb-2.5 pt-1 border-t border-[#DCE6E8] bg-[#F4F8F8] flex gap-1.5">
                           <button
                             type="button"
-                            onClick={() => onTransitionStatus(j.id, "READY_FOR_REVIEW")}
-                            className="flex-1 py-1 px-2 rounded-[4px] bg-[#3C1642] hover:bg-[#086375] text-white text-xs font-mono cursor-pointer transition"
+                            onClick={() => onInspectJob(j.id)}
+                            className="w-full text-left p-3 cursor-pointer"
                           >
-                            Promote -&gt; Review
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-[var(--wp-ink)] truncate">
+                                {j.company}
+                              </span>
+                              <span className="text-xs wp-mono font-semibold text-[var(--wp-brand)] tabular-nums shrink-0">
+                                {j.fit_score != null ? `Fit ${j.fit_score}/100` : "Not scored"}
+                                {j.user_fit_score != null ? ` · You ${j.user_fit_score}` : ""}
+                              </span>
+                            </div>
+                            <div className="text-xs text-[var(--wp-smoke)] mt-1 line-clamp-2">
+                              {j.title}
+                            </div>
+                            <div className="flex items-center justify-between gap-1 mt-2 text-xs wp-mono text-[var(--wp-muted)]">
+                              <span>{(j.ats_type || "workday").toUpperCase()}</span>
+                              <span>{termText}</span>
+                            </div>
                           </button>
-                          {onRejectJob && (
-                            <button
-                              type="button"
-                              onClick={() => onRejectJob(j.id)}
-                              title="Reject this job"
-                              aria-label={`Reject ${j.company} ${j.title}`}
-                              className="px-2.5 py-1 rounded-[4px] border border-[#DCE6E8] bg-white text-[#64748B] text-xs font-mono cursor-pointer transition hover:bg-red-500 hover:border-red-500 hover:text-white"
+
+                          <div className="px-3 pb-2 -mt-1">
+                            <a
+                              href={safeExternalUrl(j.url)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-xs wp-mono text-[var(--wp-brand)] underline hover:text-[var(--wp-brand-deep)]"
                             >
-                              ✕
-                            </button>
+                              Open posting ↗
+                            </a>
+                          </div>
+
+                          {j.status === "SCOUTED" && (
+                            <div className="px-3 pb-2.5 pt-1.5 border-t border-[var(--wp-border)] bg-[var(--wp-stone)] flex gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => onTransitionStatus(j.id, "READY_FOR_REVIEW")}
+                                className="tactile-btn flex-1 py-1 px-2 rounded-[4px] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white text-xs wp-mono font-medium cursor-pointer"
+                              >
+                                Promote -&gt; Review
+                              </button>
+                              {onRejectJob && (
+                                <button
+                                  type="button"
+                                  onClick={() => onRejectJob(j.id)}
+                                  title="Reject this job"
+                                  aria-label={`Reject ${j.company} ${j.title}`}
+                                  className="tactile-btn px-2.5 py-1 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] text-[var(--wp-muted)] text-xs wp-mono cursor-pointer hover:bg-[var(--wp-danger)] hover:border-[var(--wp-danger)] hover:text-white"
+                                >
+                                  ✕
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {j.status === "SUBMITTED" && (
+                            <div className="px-3 pb-2.5 pt-1.5 border-t border-[var(--wp-border)] bg-[var(--wp-stone)]">
+                              <button
+                                type="button"
+                                onClick={() => onTransitionStatus(j.id, "INTERVIEW")}
+                                className="tactile-btn w-full py-1 px-2 rounded-[4px] border border-[var(--wp-done)] bg-[var(--wp-surface)] hover:bg-[var(--wp-done)] hover:text-white text-[var(--wp-done)] text-xs wp-mono font-medium cursor-pointer"
+                              >
+                                Mark Interview -&gt;
+                              </button>
+                            </div>
                           )}
                         </div>
-                      )}
-
-                      {j.status === "SUBMITTED" && (
-                        <div className="px-3 pb-2.5 pt-1 border-t border-[#DCE6E8] bg-[#F4F8F8]">
-                          <button
-                            type="button"
-                            onClick={() => onTransitionStatus(j.id, "INTERVIEW")}
-                            className="w-full py-1 px-2 rounded-[4px] border border-[#086375] bg-white hover:bg-[#086375] hover:text-white text-[#086375] text-xs font-mono cursor-pointer transition"
-                          >
-                            Mark Interview -&gt;
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))
-                )}
+                      );
+                    })
+                  )}
+                </div>
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
     </div>
   );

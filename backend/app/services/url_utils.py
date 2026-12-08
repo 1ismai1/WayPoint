@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Awaitable, Callable
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -32,6 +33,26 @@ _MAX_BODY_BYTES = 512 * 1024  # never buffer large PDFs/binaries just to sniff r
 _FALLBACK_STATUS_CODES = {401, 403, 429, 503}
 
 
+def assert_safe_url(url: str, *, allow_local: bool = True) -> str:
+    """Reject link-local / cloud metadata IPs and optionally private/loopback targets."""
+    parsed = urlparse((url or "").strip())
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError(f"Disallowed or invalid URL (missing host): {url!r}")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        if not allow_local and host in {"localhost", "localhost.localdomain"}:
+            raise ValueError(f"Disallowed local host in outbound URL: {url!r}")
+        return url
+
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        raise ValueError(f"Disallowed link-local/metadata IP in URL: {url!r}")
+    if not allow_local and (ip.is_loopback or ip.is_private or ip.is_reserved):
+        raise ValueError(f"Disallowed private/loopback IP in outbound URL: {url!r}")
+    return url
+
+
 def _validate_url(url: str) -> str:
     """Validate http(s) scheme and non-empty host without stripping query parameters."""
     raw = (url or "").strip()
@@ -42,6 +63,7 @@ def _validate_url(url: str) -> str:
     if scheme not in _ALLOWED_SCHEMES or not netloc:
         raise ValueError(f"Disallowed or invalid URL (must be http/https): {url!r}")
 
+    assert_safe_url(raw, allow_local=True)
     return urlunparse((scheme, netloc, parsed.path, parsed.params, parsed.query, ""))
 
 
