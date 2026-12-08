@@ -22,6 +22,13 @@ from app.services.memory_store import MemoryStore
 
 router = APIRouter(prefix="/api/auto-apply", tags=["auto-apply"])
 
+
+def _page_url_kw(orchestrator: Any, job_id: int) -> dict[str, Any]:
+    """The tab the fill ended in, for when the form left the job URL."""
+    last = getattr(orchestrator, "last_tab", {}) or {}
+    url = (last.get(job_id) or (None, None))[1]
+    return {"page_url": url} if url else {}
+
 # "I applied manually": the human applied outside WayPoint (Easy Apply, a site
 # it can't fill, or a job the grader rejected). Only via this explicit action.
 _MANUAL_SUBMIT_FROM = {
@@ -205,6 +212,9 @@ async def mark_job_submitted(request: Request, job_id: int) -> dict:
 
     captured: list = []
     finals: list[dict] = []
+    stop_watch = getattr(orchestrator, "stop_edit_watch", None)
+    if callable(stop_watch):
+        await stop_watch(job_id)  # saves the step that's open now
     if filled_by_waypoint:
         tenant_host = (urlparse(job_url).hostname or "").lower()
         ats_scope = ats_type if ats_type != "generic" else (tenant_host or "*")
@@ -214,6 +224,7 @@ async def mark_job_submitted(request: Request, job_id: int) -> dict:
             memory_store=memory_store,
             ats_scope=ats_scope,
             on_field=finals.append,
+            **_page_url_kw(orchestrator, job_id),
         )
         training_data.log_final_answers(job_id, finals, how="submitted")
 

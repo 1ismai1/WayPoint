@@ -15,12 +15,48 @@ from app.services.memory_store import MemoryStore
 logger = logging.getLogger(__name__)
 
 
+def answered_field(field: dict[str, Any]) -> dict[str, Any] | None:
+    """A form control's current answer, or None (empty, password, hidden, file).
+
+    label/answer are the training-log view (a radio is its question + the
+    picked option); raw_label/raw_answer are what the answer memory stores.
+    """
+    field_type = field.get("field_type", "")
+    if field_type in ("password", "hidden", "file"):
+        return None
+    label = (field.get("label") or "").strip()
+    if not label:
+        return None
+    if field.get("tag") == "select":
+        raw_val = (field.get("value") or "").strip()
+        if not raw_val:
+            return None
+        answer = (field.get("selected_text") or raw_val).strip()
+    elif field_type in ("checkbox", "radio"):
+        if not field.get("checked"):
+            return None
+        answer = (field.get("value") or "Yes").strip() if field_type == "radio" else "Yes"
+    else:
+        answer = (field.get("value") or "").strip()
+    if not answer:
+        return None
+    by_question = field_type == "radio" and bool(field.get("question"))
+    return {
+        "label": field.get("question") if by_question else label,
+        "field_type": "select" if field.get("tag") == "select" else field_type,
+        "answer": label if by_question else answer,
+        "raw_label": label,
+        "raw_answer": answer,
+    }
+
+
 async def capture_user_interventions(
     cdp_url: str,
     job_url_prefix: str,
     memory_store: MemoryStore,
     ats_scope: str,
     on_field: Callable[[dict[str, Any]], None] | None = None,
+    page_url: str | None = None,
 ) -> list[LearnedAnswer]:
     """Read manually entered/changed visible form answers via CDP; return [] if tab closed.
 
@@ -45,6 +81,13 @@ async def capture_user_interventions(
                     if target_page is not None:
                         break
 
+                if target_page is None and page_url:
+                    # The form moved off the job URL (Workday /apply, another site).
+                    from app.services.auto_apply.page_picker import pick_work_page_sync
+
+                    target_page = pick_work_page_sync(
+                        [pg for ctx in browser.contexts for pg in ctx.pages], page_url
+                    )
                 if target_page is None:
                     return []
 
@@ -62,39 +105,13 @@ async def capture_user_interventions(
                         continue
 
                     for field in fields:
+                        seen = answered_field(field)
+                        if seen is None:
+                            continue
+                        label, answer = seen["raw_label"], seen["raw_answer"]
                         field_type = field.get("field_type", "")
-                        if field_type in ("password", "hidden", "file"):
-                            continue
-
-                        label = (field.get("label") or "").strip()
-                        if not label:
-                            continue
-
-                        if field.get("tag") == "select":
-                            raw_val = (field.get("value") or "").strip()
-                            if not raw_val:
-                                continue
-                            answer = (field.get("selected_text") or raw_val).strip()
-                        elif field_type in ("checkbox", "radio"):
-                            if not field.get("checked"):
-                                continue
-                            answer = (
-                                (field.get("value") or "Yes").strip()
-                                if field_type == "radio"
-                                else "Yes"
-                            )
-                        else:
-                            answer = (field.get("value") or "").strip()
-
-                        if not answer:
-                            continue
-
                         if on_field is not None:
-                            on_field({
-                                "label": field.get("question") if field_type == "radio" and field.get("question") else label,
-                                "field_type": "select" if field.get("tag") == "select" else field_type,
-                                "answer": field.get("label") if field_type == "radio" and field.get("question") else answer,
-                            })
+                            on_field({k: seen[k] for k in ("label", "field_type", "answer")})
 
                         existing = memory_store.lookup_best(label, ats_scope=ats_scope)
                         if existing == answer:

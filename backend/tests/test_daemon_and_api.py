@@ -414,6 +414,7 @@ def test_mark_submitted_triggers_dom_readback_and_one_way_ledger_export(
         memory_store: MemoryStore,
         ats_scope: str,
         on_field=None,
+        **_kw,
     ):
         entry = memory_store.record_answer(
             question_text="Are you enrolled in an accredited university co-op program?",

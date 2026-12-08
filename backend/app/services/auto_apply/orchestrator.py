@@ -429,9 +429,11 @@ class AutoApplyOrchestrator:
             raise ValueError(f"Auto-apply is already running for job {job_id}")
         self._active_job_ids.add(job_id)
         try:
-            return await self._run_stoppable(
+            status = await self._run_stoppable(
                 job_id, db_session_factory, self._run_job_inner(job_id, db_session_factory)
             )
+            self._watch_edits(job_id, status, db_session_factory)
+            return status
         finally:
             if self.telemetry is not None:
                 self.telemetry.update_fill(running=False)
@@ -491,6 +493,38 @@ class AutoApplyOrchestrator:
                 task.cancel()
                 stopped.append(job_id)
         return stopped
+
+    def _watch_edits(self, job_id: int, status: Any, db_session_factory: sessionmaker) -> None:
+        """While a filled form waits for you, save your edits step by step
+        (training data). Reads only; never clicks."""
+        from app.services.auto_apply import edit_watcher
+
+        if status != JobStatus.AWAITING_SUBMIT or not edit_watcher.enabled():
+            return
+        cdp_url = getattr(self.browser_manager, "cdp_url", None)
+        if not isinstance(cdp_url, str) or not cdp_url:
+            return
+        watchers = self.__dict__.setdefault("_edit_watchers", {})
+        old = watchers.pop(job_id, None)
+        if old is not None and old.task is not None:
+            old.task.cancel()
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            job_url = job.url if job is not None else None
+            ats = (job.ats_type or "") if job is not None else ""
+        last_target, last_url = self.last_tab.get(job_id, (None, None))
+        watcher = edit_watcher.EditWatcher(
+            job_id, cdp_url, job_url, last_url, last_target,
+            ats=ats, host=(urlparse(job_url or "").hostname or "").lower(),
+        )
+        watcher.start()
+        watchers[job_id] = watcher
+
+    async def stop_edit_watch(self, job_id: int) -> None:
+        """Save the step that's open and stop watching (Continue / Mark submitted)."""
+        watcher = self.__dict__.get("_edit_watchers", {}).pop(job_id, None)
+        if watcher is not None:
+            await watcher.stop()
 
     def is_running(self, job_id: int) -> bool:
         """True while a fill for this job is actually in progress in this process."""
@@ -678,12 +712,16 @@ class AutoApplyOrchestrator:
         )
         self._active_job_ids.add(job_id)
         try:
+            # You looked at (and maybe fixed) this step before pressing Continue.
+            await self.stop_edit_watch(job_id)
             self._transition_job(db_session_factory, job_id, JobStatus.FILLING, expected)
-            return await self._run_stoppable(
+            status = await self._run_stoppable(
                 job_id,
                 db_session_factory,
                 self._execute_filling_pipeline(job_id, db_session_factory, resume=True),
             )
+            self._watch_edits(job_id, status, db_session_factory)
+            return status
         finally:
             if self.telemetry is not None:
                 self.telemetry.update_fill(running=False)

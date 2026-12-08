@@ -49,6 +49,8 @@ def _no_live_ollama_in_orchestrator(
 def _training_log_in_tmp(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests never write to the real backend/training_data/ logs."""
     monkeypatch.setenv("WAYPOINT_TRAINING_DIR", str(tmp_path / "training_data"))
+    # The edit watcher holds a CDP connection; only its own tests turn it on.
+    monkeypatch.setenv("WAYPOINT_EDIT_WATCH", "0")
 
 
 @pytest.fixture(autouse=True)
