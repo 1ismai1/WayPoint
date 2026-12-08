@@ -31,6 +31,7 @@ backend/*.db*
 
 # Page dumps from scripts/dump_open_tabs.py (contain form data)
 debug_dumps/
+backend/failure_reports/
 
 # Browser profiles (cookies, saved logins)
 browser_profile/

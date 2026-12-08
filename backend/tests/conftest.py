@@ -43,3 +43,11 @@ def _no_live_ollama_in_orchestrator(
 
     monkeypatch.setattr(AutoApplyOrchestrator, "_pick_answers", _empty_pick)
     monkeypatch.setattr(Tier2BrowserUseRunner, "unload_model", _noop_unload)
+
+
+@pytest.fixture(autouse=True)
+def _failure_reports_in_tmp(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Automatic failure reports from orchestrator tests go to a temp folder, not the repo."""
+    from app.services.auto_apply import failure_report
+
+    monkeypatch.setattr(failure_report, "REPORTS_DIR", tmp_path_factory.mktemp("failure_reports"))

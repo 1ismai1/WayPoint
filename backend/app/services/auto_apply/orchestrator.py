@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import deque
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -22,6 +23,7 @@ from app.services.auto_apply.screening import (
     read_screening_answers,
 )
 from app.services.auto_apply.choice_answers import profile_for_job
+from app.services.auto_apply.failure_report import write_failure_report
 from app.services.auto_apply.tier1_playwright import Tier1PlaywrightFiller
 from app.services.auto_apply.tier2_browser_use import (
     _SECRET_KEY_TOKENS,
@@ -157,6 +159,12 @@ class AutoApplyOrchestrator:
         self._llm_client: Any = None  # tests inject a fake; None = local Ollama
         self._apply_screening_answers = apply_screening_answers
         self.last_form_url: dict[int, str] = {}
+        # Failure reports: live trace, last Tier 1 result and job facts per job.
+        self._trace: dict[int, deque[dict[str, Any]]] = {}
+        self._last_tier1: dict[int, dict[str, Any]] = {}
+        self._job_info: dict[int, dict[str, Any]] = {}
+        self._last_report_at: dict[int, float] = {}
+        self.auto_failure_reports = True
         # job_id -> (Chrome tab id, URL) Tier 1 last worked in: Resume goes back there.
         self.last_tab: dict[int, tuple[str | None, str | None]] = {}
         self._apply_url_override: dict[int, str] = {}
@@ -218,6 +226,13 @@ class AutoApplyOrchestrator:
         }
         safe_event = _redact_payload(raw_event, secrets)
         logger.info("Job %s [%s]: %s", job_id, stage, safe_event["message"])
+        self.__dict__.setdefault("_trace", {}).setdefault(job_id, deque(maxlen=300)).append(safe_event)
+        if getattr(self, "auto_failure_reports", False) and self._is_failure_event(
+            job_id, stage, data or {}
+        ):
+            asyncio.create_task(
+                self._safe_report(job_id, stage, str(safe_event["message"]), secrets)
+            )
         for queue in list(self._subscribers):
             if queue.full():
                 try:
@@ -544,6 +559,74 @@ class AutoApplyOrchestrator:
         )
         return False
 
+    # ---- failure reports ---------------------------------------------------
+
+    _FAILURE_STAGES = {"error", "needs_input", "guardrail_triggered"}
+    _EXPECTED_PAUSES = {"sign_in", "otp", "captcha", "verify_email", "email_verification"}
+
+    def _is_failure_event(self, job_id: int, stage: str, data: dict[str, Any]) -> bool:
+        """Stalls worth a report: errors, required fields left empty, a "no form"
+        pause, and Workday handing over before its Review step."""
+        if stage in self._FAILURE_STAGES:
+            return True
+        if stage == "auth_paused":
+            return str(data.get("reason") or "") not in self._EXPECTED_PAUSES
+        if stage == "awaiting_submit":
+            t1 = getattr(self, "_last_tier1", {}).get(job_id) or {}
+            return bool(
+                _is_workday_page(t1.get("page_url")) and not t1.get("reached_review_step")
+            )
+        return False
+
+    async def _safe_report(self, job_id: int, stage: str, reason: str, secrets: list[str]) -> None:
+        import time
+
+        now = time.monotonic()
+        if now - self._last_report_at.get(job_id, -1e9) < 60:
+            return  # one automatic report per job per minute
+        self._last_report_at[job_id] = now
+        try:
+            await asyncio.wait_for(
+                self.write_report(job_id, stage=stage, reason=reason, secrets=secrets), 60
+            )
+        except Exception as exc:  # noqa: BLE001 - reports never break a fill
+            logger.warning("Failure report for job %s failed: %r", job_id, exc)
+
+    async def write_report(
+        self,
+        job_id: int,
+        *,
+        stage: str,
+        reason: str,
+        user_note: str = "",
+        secrets: list[str] | None = None,
+        job: dict[str, Any] | None = None,
+    ) -> Any:
+        """Save a failure report folder for this job (see failure_report.py)."""
+        t1 = self._last_tier1.get(job_id) or {}
+        page_url = t1.get("page_url") or self.last_tab.get(job_id, (None, None))[1]
+        info = dict(self._job_info.get(job_id) or {})
+        info.update(job or {})
+        info.setdefault("id", job_id)
+        if secrets is None:
+            host = (urlparse(str(info.get("url") or "")).hostname or "").lower()
+            try:
+                secrets = self._collect_known_secrets(host)
+            except Exception:  # noqa: BLE001
+                secrets = []
+        cdp_url = getattr(self.browser_manager, "cdp_url", None)
+        return await write_failure_report(
+            cdp_url=cdp_url,
+            page_url=page_url,
+            job=info,
+            reason=reason,
+            stage=stage,
+            trace=list(self._trace.get(job_id, [])),
+            tier1=t1,
+            user_note=user_note,
+            secrets=secrets,
+        )
+
     async def _tier1_fill(self, job_id: int, **kwargs: Any) -> Any:
         """Tier 1 fill that remembers the tab it ended in, and on a reuse
         (Resume / after the agent) goes back to that tab first."""
@@ -562,6 +645,14 @@ class AutoApplyOrchestrator:
             if takes_any or "last_target_id" in params:
                 kwargs["last_target_id"] = last_target
         result = await fill(**kwargs)
+        self.__dict__.setdefault("_last_tier1", {})[job_id] = {
+            "filled_count": getattr(result, "filled_count", None),
+            "remaining_fields": getattr(result, "remaining_fields", None),
+            "reached_review_step": getattr(result, "reached_review_step", None),
+            "auth_pause_reason": getattr(result, "auth_pause_reason", None),
+            "page_url": getattr(result, "page_url", None),
+            "notes": list(getattr(result, "notes", None) or []),
+        }
         target = getattr(result, "target_id", None)
         url = getattr(result, "page_url", None)
         if target or url:
@@ -615,6 +706,10 @@ class AutoApplyOrchestrator:
             raw_resume = job.resume_path
             raw_drafted = job.drafted_answers_json
             job_location = job.location
+            self.__dict__.setdefault("_job_info", {})[job_id] = {
+                "id": job_id, "company": job_company, "title": job_title,
+                "url": job_url, "ats_type": raw_ats, "location": job_location,
+            }
 
         if job_id in self._apply_url_override or raw_ats in (None, "", "generic"):
             raw_ats = detect_ats(job_url)
