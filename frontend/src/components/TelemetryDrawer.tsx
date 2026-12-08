@@ -169,7 +169,9 @@ export function TelemetryDrawer({
             {loadedModelLabel}
           </div>
           <div className="text-xs wp-mono text-[var(--wp-smoke)]">
-            Gemini Tier 4: {gemini?.daily_requests ?? 0} / {gemini?.daily_limit ?? 500} today
+            {gemini?.free?.configured
+              ? `Gemini (${gemini.active_key === "free" ? "FREE key" : "PAID key"}): free ${gemini.free.requests} / ${gemini.free.limit} · paid ${gemini.daily_requests} / ${gemini.daily_limit} today`
+              : `Gemini Tier 4: ${gemini?.daily_requests ?? 0} / ${gemini?.daily_limit ?? 500} today`}
           </div>
         </div>
 

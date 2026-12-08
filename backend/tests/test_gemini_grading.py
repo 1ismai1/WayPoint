@@ -102,3 +102,37 @@ def test_grading_model_separate_from_fill_model():
     )
     assert grader.model == "gemini-3.8-flash"
     assert GeminiGrader(Settings(gemini_model="gemini-3.5-flash-lite"), _Creds()).model == "gemini-3.5-flash-lite"
+
+
+@pytest.mark.asyncio
+async def test_free_key_first_then_paid_after_daily_429(tmp_path, monkeypatch):
+    from app.services.gemini_client import GeminiClient
+
+    for attr, val in (("_free_date", ""), ("_free_requests", 0), ("_free_exhausted_date", ""),
+                      ("_daily_date", ""), ("_daily_requests", 0)):
+        monkeypatch.setattr(GeminiClient, attr, val)
+    GeminiClient.configure(daily_cap=50, min_interval_s=0, usage_path=tmp_path / "u.local.json")
+    GeminiClient.configure_free_key("free-k", daily_limit=500, min_interval_s=0)
+    keys = []
+    free_ok = {"v": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = request.headers["x-goog-api-key"]
+        keys.append(key)
+        if key == "free-k" and not free_ok["v"]:
+            return httpx.Response(429, text='{"error":{"details":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}}')
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": '{"k": "%s"}' % key}]}}]})
+
+    client = GeminiClient("paid-k", "gemini-3.5-flash-lite", transport=httpx.MockTransport(handler))
+    assert await client.chat_json(prompt="p", system="s") == {"k": "free-k"}
+    assert GeminiClient.last_key_used == "free"
+    free_ok["v"] = False
+    assert await client.chat_json(prompt="p", system="s") == {"k": "paid-k"}
+    assert GeminiClient.free_usage()["exhausted"]
+    # Exhausted: the free key is not tried again today.
+    keys.clear()
+    assert await client.chat_json(prompt="p", system="s") == {"k": "paid-k"}
+    assert keys == ["paid-k"]
+    assert GeminiClient.daily_request_count() == 2
+    GeminiClient.configure_free_key("")
+    GeminiClient.configure(daily_cap=500, min_interval_s=4.5, usage_path=None)

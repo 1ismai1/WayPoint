@@ -75,6 +75,67 @@ class GeminiClient:
     DAILY_FREE_LIMIT: int = 500
     MIN_INTERVAL_S: float = 4.5  # GEMINI_MIN_INTERVAL_S; free tier ~15 requests/min
     _usage_path: Path | None = None
+    # Optional free-tier key (GEMINI_FREE_API_KEY), tried before the billed key.
+    FREE_KEY: str = ""
+    FREE_DAILY_LIMIT: int = 500
+    FREE_MIN_INTERVAL_S: float = 4.5
+    _free_date: str = ""
+    _free_requests: int = 0
+    _free_exhausted_date: str = ""
+    _free_last_call = 0.0
+    last_key_used: str = ""  # "free" | "paid" (shown in the console)
+
+    @classmethod
+    def configure_free_key(
+        cls, key: str, daily_limit: int = 500, min_interval_s: float = 4.5
+    ) -> None:
+        cls.FREE_KEY = (key or "").strip()
+        cls.FREE_DAILY_LIMIT = max(0, int(daily_limit))
+        cls.FREE_MIN_INTERVAL_S = max(0.0, float(min_interval_s))
+        cls._load_free_usage()
+
+    @classmethod
+    def _today(cls) -> str:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    @classmethod
+    def free_usage(cls) -> dict[str, Any]:
+        today = cls._today()
+        used = cls._free_requests if cls._free_date == today else 0
+        return {
+            "configured": bool(cls.FREE_KEY),
+            "requests": used,
+            "limit": cls.FREE_DAILY_LIMIT,
+            "exhausted": cls._free_exhausted_date == today
+            or (cls.FREE_DAILY_LIMIT and used >= cls.FREE_DAILY_LIMIT),
+        }
+
+    @classmethod
+    def _free_available(cls) -> bool:
+        return bool(cls.FREE_KEY) and not cls.free_usage()["exhausted"]
+
+    @classmethod
+    def _bump_free(cls) -> None:
+        today = cls._today()
+        if cls._free_date != today:
+            cls._free_date, cls._free_requests = today, 0
+        cls._free_requests += 1
+        cls._save_usage()
+
+    @classmethod
+    def _load_free_usage(cls) -> None:
+        if cls._usage_path is None:
+            return
+        try:
+            data = json.loads(cls._usage_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        free = data.get("free") or {}
+        if free.get("date") == cls._today():
+            cls._free_date = free["date"]
+            cls._free_requests = int(free.get("requests") or 0)
+            if free.get("exhausted"):
+                cls._free_exhausted_date = free["date"]
 
     @classmethod
     def configure(
@@ -118,6 +179,11 @@ class GeminiClient:
                         "requests": cls._daily_requests,
                         "input_tokens": cls._daily_in_tokens,
                         "output_tokens": cls._daily_out_tokens,
+                        "free": {
+                            "date": cls._free_date,
+                            "requests": cls._free_requests,
+                            "exhausted": cls._free_exhausted_date == cls._free_date != "",
+                        },
                     }
                 ),
                 encoding="utf-8",
@@ -177,6 +243,52 @@ class GeminiClient:
         cls._save_usage()
         return cls._daily_requests
 
+    async def _try_free_key(self, body: dict[str, Any], name: str) -> dict[str, Any] | None:
+        """One attempt with the free-tier key; None = use the billed key instead."""
+        loop = asyncio.get_running_loop()
+        lock = GeminiClient._locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            GeminiClient._locks[loop] = lock
+        async with lock:
+            wait = GeminiClient._free_last_call + GeminiClient.FREE_MIN_INTERVAL_S - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            GeminiClient._free_last_call = time.monotonic()
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(120.0, connect=15.0), transport=self._transport
+            ) as client:
+                resp = await client.post(
+                    f"{_BASE}/models/{name}:generateContent",
+                    json=body,
+                    headers={"x-goog-api-key": GeminiClient.FREE_KEY},
+                )
+        except (httpx.TimeoutException, httpx.ConnectError):
+            return None
+        GeminiClient._bump_free()
+        if resp.status_code == 429:
+            text = resp.text.lower()
+            if "perday" in text or "per day" in text or "requests_per_day" in text:
+                GeminiClient._free_exhausted_date = GeminiClient._today()
+                GeminiClient._save_usage()
+                logger.info("Free Gemini key used up for today; switching to the billed key")
+            return None
+        if resp.status_code >= 400:
+            logger.info("Free Gemini key got %s; using the billed key", resp.status_code)
+            return None
+        try:
+            data = resp.json()
+            parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+            text_out = "".join(str(p.get("text") or "") for p in parts if not p.get("thought"))
+            if not text_out.strip():
+                return None
+            parsed = extract_json_dict(text_out)
+        except Exception:  # noqa: BLE001 - let the billed key try
+            return None
+        GeminiClient.last_key_used = "free"
+        return parsed
+
     async def _space(self) -> None:
         loop = asyncio.get_running_loop()
         lock = GeminiClient._locks.get(loop)
@@ -204,6 +316,10 @@ class GeminiClient:
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0},
         }
         name = model or self.model
+        if GeminiClient._free_available() and GeminiClient.FREE_KEY != self.api_key:
+            free_out = await self._try_free_key(body, name)
+            if free_out is not None:
+                return free_out
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(120.0, connect=15.0), transport=self._transport
         ) as client:
@@ -239,6 +355,7 @@ class GeminiClient:
                     raise RuntimeError(f"Gemini API error {resp.status_code}")
                 data = resp.json()
                 self._add_tokens(data.get("usageMetadata"))
+                GeminiClient.last_key_used = "paid"
                 parts = (
                     ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
                 )

@@ -316,6 +316,9 @@ export interface TelemetrySnapshot {
   gemini: {
     daily_requests: number;
     daily_limit: number;
+    free?: { configured: boolean; requests: number; limit: number; exhausted: boolean };
+    active_key?: "free" | "paid";
+    last_key_used?: string;
   };
   recent_events: TelemetryEvent[];
 }

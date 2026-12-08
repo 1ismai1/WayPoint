@@ -366,6 +366,11 @@ class TelemetryBus:
                 "daily_limit": GeminiClient.DAILY_FREE_LIMIT,
                 "input_tokens": GeminiClient.daily_usage()["input_tokens"],
                 "output_tokens": GeminiClient.daily_usage()["output_tokens"],
+                "free": GeminiClient.free_usage(),
+                "active_key": (
+                    "free" if GeminiClient._free_available() else "paid"
+                ),
+                "last_key_used": GeminiClient.last_key_used,
             },
             "recent_events": list(self.recent_events),
         }

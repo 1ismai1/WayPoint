@@ -225,6 +225,11 @@ def create_app(
         min_interval_s=resolved_settings.gemini_min_interval_s,
         usage_path=Path(resolved_settings.sqlite_path).with_name("gemini_usage.local.json"),
     )
+    GeminiClient.configure_free_key(
+        resolved_settings.gemini_free_api_key,
+        daily_limit=resolved_settings.gemini_free_daily_limit,
+        min_interval_s=resolved_settings.gemini_free_min_interval_s,
+    )
     grade_with_gemini = str(resolved_settings.grading_provider).strip().lower() == "gemini"
     grading_client = (
         GeminiGrader(resolved_settings, resolved_credential_store) if grade_with_gemini else llm_client

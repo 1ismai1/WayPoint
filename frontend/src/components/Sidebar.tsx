@@ -34,6 +34,8 @@ export function Sidebar({
       ? "Cold-loading..."
       : "Idle";
 
+  const geminiFree = telemetry?.gemini.free;
+  const geminiKey = geminiFree?.configured ? (telemetry?.gemini.active_key === "free" ? "FREE" : "PAID") : "";
   const geminiUsed = telemetry?.gemini.daily_requests ?? 0;
   const geminiCap = telemetry?.gemini.daily_limit ?? 500;
   const phaseLabel = (telemetry?.phase || "idle").toUpperCase();
@@ -126,9 +128,11 @@ export function Sidebar({
             </span>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--wp-smoke)]">Gemini Tier 4</span>
+            <span className="text-[var(--wp-smoke)]">Gemini{geminiKey ? ` · ${geminiKey}` : " Tier 4"}</span>
             <span className="wp-mono font-medium text-[var(--wp-ink)]">
-              {geminiUsed} / {geminiCap}
+              {geminiKey === "FREE" && geminiFree
+                ? `${geminiFree.requests} / ${geminiFree.limit}`
+                : `${geminiUsed} / ${geminiCap}`}
             </span>
           </div>
           <div className="flex items-center justify-between gap-2">

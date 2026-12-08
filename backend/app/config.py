@@ -44,6 +44,11 @@ class Settings(BaseSettings):
     gemini_daily_cap: int = 300
     # Seconds between Gemini requests. 4.5 suits the free tier (15/min); paid can go ~1.
     gemini_min_interval_s: float = 4.5
+    # Optional free-tier key, used first (own daily limit + spacing); the billed key
+    # (Profile -> Credentials / GEMINI_API_KEY) takes over when it runs out.
+    gemini_free_api_key: str = ""
+    gemini_free_daily_limit: int = 500
+    gemini_free_min_interval_s: float = 4.5
     gemini_api_key: str = ""
     fit_score_threshold: int = 70
     cdp_port: int = 9222
