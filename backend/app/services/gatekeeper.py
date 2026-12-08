@@ -103,6 +103,17 @@ How to read the posting:
   contractor.
 - If the candidate meets every hard requirement, fit_score should be 85+.
 
+Rules learned from the candidate's own grades (apply them strictly):
+- Posting REQUIRES a Master's or PhD (not "or Bachelor's"): fit_score 0-10, the candidate is
+  an undergrad.
+- Not an intern / co-op / student role, or it requires 2+ years of professional experience:
+  fit_score 0-40, however good the skills match.
+- A strong embedded/firmware match located in the USA: still 80-90. US location is a small
+  deduction, not a blocker.
+- Roles centred on ASIC / FPGA / RTL / silicon power validation: about 40.
+- Missing CAN, embedded Linux, networking protocols, MATLAB circuit simulation or preferred
+  CAD tools on an otherwise matching co-op: small deduction only (70-85).
+
 Score EVERY section from 0 to 5, where 5 = excellent match and 0 = disqualifying.
 fit_score is the overall match from 0 to 100 (NOT 0-5): 100 = ideal, 70+ = worth applying, under 40 = poor.
 career_ops_tier is 1 (best) to 5 (worst).
@@ -270,23 +281,43 @@ _BUILT_IN_ANCHORS: tuple[dict[str, Any], ...] = (
         "why": "Wrong field",
     },
 )
-MAX_USER_EXAMPLES = 6
+MAX_USER_EXAMPLES = 20
+_EX_WORD_RE = re.compile(r"[a-z0-9+#]{3,}")
+
+
+def _relevance(example: dict[str, Any], job_words: set[str]) -> int:
+    """How many title/JD words an example shares with the job being graded."""
+    text = f"{example.get('title', '')} {example.get('note', '')}".lower()
+    return len(set(_EX_WORD_RE.findall(text)) & job_words)
 
 
 def format_calibration_examples(
-    user_examples: list[dict[str, Any]], exclude: tuple[str, str] | None = None
+    user_examples: list[dict[str, Any]],
+    exclude: tuple[str, str] | None = None,
+    job_text: str = "",
 ) -> str:
-    """Prompt block of graded examples: the candidate's own grades first, then anchors."""
+    """Prompt block of graded examples: the candidate's own grades first, then anchors.
+
+    Every grade the candidate gave is used (up to MAX_USER_EXAMPLES), most similar
+    to the job being graded first, so small models see the closest precedent.
+    """
     lines = [
         "Calibration examples. Grade on the same 0-100 scale. The candidate's own grades "
-        "override the built-in anchors where they disagree."
+        "and notes are the ground truth: follow the reasoning in their notes, and they "
+        "override the built-in anchors where they disagree. If this job resembles one "
+        "the candidate graded, your fit_score should land near that grade."
     ]
+    job_words = set(_EX_WORD_RE.findall(job_text.lower()))
+    ordered = sorted(
+        enumerate(user_examples),
+        key=lambda pair: (-_relevance(pair[1], job_words), pair[0]),
+    )
     shown = 0
-    for ex in user_examples:
+    for _, ex in ordered:
         key = (str(ex.get("title", "")).lower(), str(ex.get("company", "")).lower())
         if exclude is not None and key == exclude:
             continue
-        summary = " ".join(str(ex.get("description") or "").split())[:300]
+        summary = " ".join(str(ex.get("description") or "").split())[:200]
         note = f" | candidate's note: {ex['note']}" if ex.get("note") else ""
         lines.append(
             f"- [candidate's grade] {ex.get('title')} @ {ex.get('company')}: {ex.get('grade')}/100{note}"
@@ -409,7 +440,9 @@ class Gatekeeper:
             except Exception:  # noqa: BLE001 - examples are a nice-to-have
                 user_examples = []
         prompt += "\n\n" + format_calibration_examples(
-            user_examples, exclude=(job_title.lower(), company.lower())
+            user_examples,
+            exclude=(job_title.lower(), company.lower()),
+            job_text=f"{job_title} {jd_text[:1500]}",
         )
 
         settings_obj = getattr(self.llm_client, "settings", None)

@@ -56,6 +56,9 @@ def _serialize_daemon_status(request: Request) -> dict[str, Any]:
     payload["last_scan_error"] = getattr(request.app.state, "last_scan_error", None)
     grade_task = getattr(request.app.state, "grade_task", None)
     payload["grade_running"] = bool(grade_task is not None and not grade_task.done())
+    dates_task = getattr(request.app.state, "dates_task", None)
+    payload["dates_running"] = bool(dates_task is not None and not dates_task.done())
+    payload["last_dates_result"] = getattr(request.app.state, "last_dates_result", None)
     payload["last_grade_result"] = getattr(request.app.state, "last_grade_result", None)
     payload["last_grade_error"] = getattr(request.app.state, "last_grade_error", None)
 
@@ -189,6 +192,31 @@ async def regrade_job(request: Request, job_id: int) -> dict[str, Any]:
     return {"started": True, "busy": True}
 
 
+@router.post("/backfill-dates")
+async def backfill_dates(request: Request, limit: int = 500) -> dict[str, Any]:
+    """Find posting dates for open jobs that have none, in the background (no AI).
+
+    Poll GET /status (dates_running, last_dates_result). STOP cancels it.
+    """
+    app_state = request.app.state
+    running: asyncio.Task | None = getattr(app_state, "dates_task", None)
+    if running is not None and not running.done():
+        return {"started": False, "busy": True}
+
+    async def _background() -> None:
+        try:
+            app_state.last_dates_result = await app_state.worker.backfill_posted_dates(
+                limit=max(1, min(int(limit), 2000))
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Posted-date backfill failed")
+            app_state.last_dates_result = {"error": str(exc)}
+
+    app_state.dates_task = asyncio.create_task(_background())
+    await asyncio.sleep(0)
+    return {"started": True}
+
+
 @router.post("/stop")
 async def stop_everything(request: Request) -> dict[str, Any]:
     """Stop button: cancel any running auto-fill, scan, grading or autopilot cycle.
@@ -200,7 +228,7 @@ async def stop_everything(request: Request) -> dict[str, Any]:
     orchestrator = getattr(app_state, "orchestrator", None)
     if orchestrator is not None and hasattr(orchestrator, "stop_all"):
         stopped += [f"fill:{job_id}" for job_id in orchestrator.stop_all()]
-    for name in ("scan_task", "grade_task", "autopilot_task"):
+    for name in ("scan_task", "grade_task", "autopilot_task", "dates_task"):
         task: asyncio.Task | None = getattr(app_state, name, None)
         if task is not None and not task.done():
             task.cancel()

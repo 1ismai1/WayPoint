@@ -1,0 +1,246 @@
+"""Find when a job was posted, for jobs whose scan source gave no date.
+
+Tries, in order, for each URL we have (employer posting first, then the
+job-board listing it came from):
+  1. the ATS's public JSON API (Greenhouse, Lever, Ashby, SmartRecruiters, Workday),
+  2. LinkedIn's public guest page ("2 weeks ago"),
+  3. the page itself: schema.org JobPosting "datePosted" (most career sites embed it
+     for Google Jobs), date meta tags, embedded JSON, or "Posted N days ago" text.
+
+Everything is best-effort: any failure just means "no date".
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections.abc import Iterable
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+_MAX_AGE_DAYS = 730
+_ISO_DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+_JSON_LD_RE = re.compile(
+    r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.I | re.S
+)
+_META_RE = re.compile(
+    r'<meta[^>]+(?:itemprop|property|name)=["\']'
+    r'(?:datePosted|article:published_time|og:published_time|published_time)["\']'
+    r'[^>]*content=["\']([^"\']+)["\']',
+    re.I,
+)
+_META_REV_RE = re.compile(
+    r'<meta[^>]+content=["\']([^"\']+)["\'][^>]*(?:itemprop|property|name)=["\']'
+    r'(?:datePosted|article:published_time|og:published_time)["\']',
+    re.I,
+)
+_EMBEDDED_JSON_RE = re.compile(
+    r'"(?:datePosted|postedDate|posted_date|postingDate|datePublished|publishedAt|'
+    r'firstPublished|first_published|releasedDate|t_create)"\s*:\s*"?([^",}]{8,40})',
+    re.I,
+)
+_LINKEDIN_AGO_RE = re.compile(r'posted-time-ago__text[^>]*>\s*([^<]+?)\s*<', re.I)
+_LINKEDIN_ID_RE = re.compile(r"/jobs/view/(?:[^/?#]*?-)?(\d{6,})")
+_RELATIVE_RE = re.compile(
+    r"\b(?:posted|reposted|published|active)\s*:?\s*(?:on\s+)?"
+    r"(today|just now|yesterday|\d+\+?\s*(?:minute|hour|day|week|month)s?\s+ago)",
+    re.I,
+)
+_AGO_RE = re.compile(r"(\d+)(\+?)\s*(minute|hour|day|week|month)s?\s+ago", re.I)
+
+
+def _today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+def _sane(d: date | None, today: date) -> str | None:
+    if d is None:
+        return None
+    if d > today + timedelta(days=1) or (today - d).days > _MAX_AGE_DAYS:
+        return None
+    return d.isoformat()
+
+
+def normalize_date(value: Any, today: date | None = None) -> str | None:
+    """ISO string / epoch seconds or ms / relative "3 days ago" → YYYY-MM-DD, or None."""
+    today = today or _today()
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            if value != value or value <= 0:
+                return None
+            secs = value / 1000 if value > 1e11 else value
+            return _sane(datetime.fromtimestamp(secs, tz=timezone.utc).date(), today)
+        text = str(value).strip()
+        if text.isdigit() and len(text) >= 9:
+            return normalize_date(int(text), today)
+        m = _ISO_DATE_RE.search(text)
+        if m:
+            return _sane(date(int(m.group(1)), int(m.group(2)), int(m.group(3))), today)
+        return relative_to_date(text, today)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def relative_to_date(text: str, today: date | None = None) -> str | None:
+    """'Posted 3 Days Ago' / 'yesterday' / '2 weeks ago' → date. '30+ days ago' → None."""
+    today = today or _today()
+    low = (text or "").strip().lower()
+    if not low:
+        return None
+    if "today" in low or "just now" in low:
+        return today.isoformat()
+    if "yesterday" in low:
+        return (today - timedelta(days=1)).isoformat()
+    m = _AGO_RE.search(low)
+    if not m:
+        return None
+    if m.group(2):  # "30+ days ago" only says "old", not when
+        return None
+    n, unit = int(m.group(1)), m.group(3)
+    days = {"minute": 0, "hour": 0, "day": n, "week": 7 * n, "month": 30 * n}[unit]
+    return _sane(today - timedelta(days=days), today)
+
+
+def _walk_json_ld(node: Any) -> Iterable[dict[str, Any]]:
+    if isinstance(node, list):
+        for item in node:
+            yield from _walk_json_ld(item)
+    elif isinstance(node, dict):
+        yield node
+        for key in ("@graph", "itemListElement", "item"):
+            if key in node:
+                yield from _walk_json_ld(node[key])
+
+
+def date_from_html(html_text: str, today: date | None = None) -> str | None:
+    """Posting date from a job page's HTML, or None."""
+    today = today or _today()
+    page = html_text[:800_000]
+    for block in _JSON_LD_RE.findall(page):
+        try:
+            data = json.loads(block.strip())
+        except (ValueError, TypeError):
+            continue
+        for node in _walk_json_ld(data):
+            kind = node.get("@type")
+            kinds = kind if isinstance(kind, list) else [kind]
+            if "JobPosting" in kinds and node.get("datePosted"):
+                found = normalize_date(node["datePosted"], today)
+                if found:
+                    return found
+    for rx in (_META_RE, _META_REV_RE):
+        m = rx.search(page)
+        if m:
+            found = normalize_date(m.group(1), today)
+            if found:
+                return found
+    m = _LINKEDIN_AGO_RE.search(page)
+    if m:
+        found = relative_to_date(m.group(1), today)
+        if found:
+            return found
+    for m in _EMBEDDED_JSON_RE.finditer(page):
+        found = normalize_date(m.group(1), today)
+        if found:
+            return found
+    text = re.sub(r"<[^>]+>", " ", page)
+    m = _RELATIVE_RE.search(text)
+    if m:
+        return relative_to_date(m.group(1), today)
+    return None
+
+
+def _segments(url: str) -> tuple[str, list[str]]:
+    parsed = urlparse(url)
+    return (parsed.hostname or "").lower(), [s for s in parsed.path.split("/") if s]
+
+
+_LOCALE_RE = re.compile(r"^[a-z]{2}(?:-[A-Za-z]{2})?$")
+
+
+async def _date_from_api(url: str, client: httpx.AsyncClient, today: date) -> str | None:
+    host, seg = _segments(url)
+    if host.endswith("greenhouse.io") and "jobs" in seg:
+        i = seg.index("jobs")
+        board = seg[i - 1] if i > 0 else ""
+        job_id = seg[i + 1] if len(seg) > i + 1 else ""
+        if board and job_id:
+            r = await client.get(f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{job_id}")
+            r.raise_for_status()
+            data = r.json()
+            return normalize_date(data.get("first_published") or data.get("updated_at"), today)
+    if host == "jobs.lever.co" and len(seg) >= 2:
+        r = await client.get(f"https://api.lever.co/v0/postings/{seg[0]}/{seg[1]}")
+        r.raise_for_status()
+        return normalize_date(r.json().get("createdAt"), today)
+    if host == "jobs.ashbyhq.com" and len(seg) >= 2:
+        r = await client.get(f"https://api.ashbyhq.com/posting-api/job-board/{seg[0]}")
+        r.raise_for_status()
+        for job in r.json().get("jobs") or []:
+            if str(job.get("id")) == seg[1] or str(job.get("jobUrl", "")).rstrip("/").endswith(seg[1]):
+                return normalize_date(job.get("publishedAt"), today)
+        return None
+    if host.endswith("smartrecruiters.com") and len(seg) >= 2:
+        posting_id = seg[1].split("-")[0]
+        r = await client.get(f"https://api.smartrecruiters.com/v1/companies/{seg[0]}/postings/{posting_id}")
+        r.raise_for_status()
+        return normalize_date(r.json().get("releasedDate"), today)
+    if (host.endswith("myworkdayjobs.com") or host.endswith("myworkdaysite.com")) and "job" in seg:
+        rest = [s for s in seg if not _LOCALE_RE.match(s)]
+        if rest and rest[0] == "recruiting" and len(rest) > 2:  # myworkdaysite.com/recruiting/<tenant>/<site>/...
+            tenant, rest = rest[1], rest[2:]
+        else:
+            tenant = host.split(".")[0]
+        if len(rest) >= 2 and "job" in rest:
+            site = rest[0]
+            tail = "/".join(rest[rest.index("job"):])
+            r = await client.get(
+                f"https://{host}/wday/cxs/{tenant}/{site}/{tail}", headers={"Accept": "application/json"}
+            )
+            r.raise_for_status()
+            info = r.json().get("jobPostingInfo") or {}
+            return normalize_date(info.get("startDate"), today) or relative_to_date(
+                str(info.get("postedOn") or ""), today
+            )
+    if host.endswith("linkedin.com"):
+        m = _LINKEDIN_ID_RE.search(urlparse(url).path)
+        if m:
+            r = await client.get(f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{m.group(1)}")
+            r.raise_for_status()
+            return date_from_html(r.text, today)
+    return None
+
+
+async def find_posted_date(
+    urls: Iterable[str | None], client: httpx.AsyncClient, today: date | None = None
+) -> str | None:
+    """Best-effort YYYY-MM-DD a job was posted, trying every URL we know for it."""
+    today = today or _today()
+    seen: set[str] = set()
+    for url in urls:
+        if not url or url in seen or not url.startswith("http"):
+            continue
+        seen.add(url)
+        try:
+            found = await _date_from_api(url, client, today)
+            if found:
+                return found
+        except Exception as exc:  # noqa: BLE001
+            logger.info("Posted-date API lookup failed for %s: %s", url, exc)
+        try:
+            r = await client.get(url, follow_redirects=True)
+            r.raise_for_status()
+            if "html" in r.headers.get("content-type", "html").lower():
+                found = date_from_html(r.text, today)
+                if found:
+                    return found
+        except Exception as exc:  # noqa: BLE001
+            logger.info("Posted-date page lookup failed for %s: %s", url, exc)
+    return None

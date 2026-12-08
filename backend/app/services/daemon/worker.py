@@ -17,6 +17,7 @@ from app.db.models import VALID_TRANSITIONS, DaemonState, Job, JobStatus
 from app.services.auto_apply import AutoApplyOrchestrator
 from app.services.gatekeeper import Gatekeeper, GatekeeperResult
 from app.services.jd_fetcher import fetch_job_description
+from app.services.posting_date_finder import find_posted_date
 
 if TYPE_CHECKING:
     from app.services.daemon.scout import ScoutService
@@ -222,6 +223,7 @@ class AutopilotWorker:
                             if job is not None and not (job.description or "").strip():
                                 job.description = fetched
                                 session.commit()
+                await self._fill_posted_date(job_id, jd_client)
                 scored = await self._score_one(job_id, title, company, description, counters)
                 if self.telemetry is not None:
                     self.telemetry.record_grade_tick(
@@ -239,6 +241,49 @@ class AutopilotWorker:
                 self.telemetry.finish_grading()
         logger.info("Grading done: %s", counters)
 
+        return counters
+
+    async def _fill_posted_date(self, job_id: int, client: httpx.AsyncClient) -> str | None:
+        """Look up when the job was posted if the scan source gave no date."""
+        with self.db_session_factory() as session:
+            job = session.get(Job, job_id)
+            if job is None or job.posted_at:
+                return None
+            urls = [job.url, job.listing_url]
+        try:
+            found = await find_posted_date(urls, client)
+        except Exception as exc:  # noqa: BLE001 - a date is a nice-to-have
+            logger.info("Posted-date lookup failed for job %s: %s", job_id, exc)
+            return None
+        if found:
+            with self.db_session_factory() as session:
+                job = session.get(Job, job_id)
+                if job is not None and not job.posted_at:
+                    job.posted_at = found
+                    session.commit()
+        return found
+
+    async def backfill_posted_dates(self, limit: int | None = None) -> dict[str, int]:
+        """Find posting dates for open jobs that have none (no AI, network only)."""
+        with self.db_session_factory() as session:
+            query = (
+                select(Job.id)
+                .where(Job.posted_at.is_(None), Job.status != JobStatus.REJECTED.value)
+                .order_by(Job.id.desc())
+            )
+            ids = list(session.scalars(query).all())
+        if limit is not None:
+            ids = ids[:limit]
+        counters = {"checked": 0, "found": 0}
+        client = self._jd_client_factory()
+        try:
+            for job_id in ids:
+                counters["checked"] += 1
+                if await self._fill_posted_date(job_id, client):
+                    counters["found"] += 1
+        finally:
+            await client.aclose()
+        logger.info("Posted-date backfill: %s", counters)
         return counters
 
     async def regrade_job(self, job_id: int) -> dict[str, Any]:
