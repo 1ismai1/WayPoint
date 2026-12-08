@@ -41,6 +41,7 @@ from app.services.gatekeeper import (
     is_student_role,
     rubric_fit_score,
 )
+from app.services.gemini_client import GeminiGrader
 from app.services.llm_client import OllamaClient
 from app.services.memory_store import MemoryStore
 from app.services.profile_store import ProfileStore
@@ -218,6 +219,10 @@ def create_app(
     )
     resolved_credential_store = credential_store or CredentialStore()
     llm_client = OllamaClient(settings=resolved_settings)
+    grade_with_gemini = str(resolved_settings.grading_provider).strip().lower() == "gemini"
+    grading_client = (
+        GeminiGrader(resolved_settings, resolved_credential_store) if grade_with_gemini else llm_client
+    )
 
     def _user_graded_examples() -> list[dict]:
         session_factory = app.state.db_session_factory
@@ -242,7 +247,7 @@ def create_app(
             ]
 
     resolved_gatekeeper = gatekeeper or Gatekeeper(
-        llm_client=llm_client,
+        llm_client=grading_client,
         profile_store=resolved_profile_store,
         threshold=resolved_settings.fit_score_threshold,
         examples_provider=_user_graded_examples,
@@ -295,7 +300,8 @@ def create_app(
         gatekeeper=resolved_gatekeeper,
         orchestrator=resolved_orchestrator,
         telemetry=telemetry,
-        ollama_lock=ollama_lock,
+        # Gemini grading doesn't touch the local GPU, so fills keep their local tiers.
+        ollama_lock=None if grade_with_gemini else ollama_lock,
     )
 
     autopilot_lock = asyncio.Lock()
@@ -391,7 +397,9 @@ def create_app(
     app.state.worker = resolved_worker
     # While the local model is busy grading, auto-fill goes straight to Gemini.
     if hasattr(resolved_orchestrator, "local_busy"):
-        resolved_orchestrator.local_busy = lambda: bool(getattr(resolved_worker, "grading", False))
+        resolved_orchestrator.local_busy = lambda: (
+            not grade_with_gemini and bool(getattr(resolved_worker, "grading", False))
+        )
     app.state.scheduler = scheduler
     app.state.autopilot_lock = autopilot_lock
     app.state.telemetry = telemetry

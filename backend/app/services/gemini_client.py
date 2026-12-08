@@ -163,3 +163,36 @@ class GeminiClient:
                     raise ValueError("Gemini returned an empty response.")
                 return extract_json_dict(text)
         raise RuntimeError("Gemini API kept failing")
+
+
+class GeminiGrader:
+    """Gatekeeper LLM client that grades jobs with Gemini (GRADING_PROVIDER=gemini).
+
+    Same chat_json() shape as OllamaClient. The key is looked up on every call, so
+    one saved after startup works without a restart. Shares GeminiClient's request
+    spacing (~15/min) and daily counter with auto-fill.
+    """
+
+    def __init__(self, settings: Any, credential_store: Any) -> None:
+        self._settings = settings  # not "settings": Gatekeeper reads an Ollama model name from that
+        self._credential_store = credential_store
+        self.model = str(getattr(settings, "gemini_model", "") or _FALLBACK_MODEL)
+
+    async def chat_json(
+        self,
+        prompt: str,
+        system: str,
+        model: str | None = None,  # an Ollama name from the caller; ignored
+        schema_hint: str | None = None,
+    ) -> dict[str, Any]:
+        key = gemini_api_key(self._credential_store, self._settings)
+        if not key:
+            raise RuntimeError(
+                "GRADING_PROVIDER=gemini but no Gemini key: add one in Profile -> Credentials "
+                "(scope gemini) or GEMINI_API_KEY in backend/.env."
+            )
+        client = GeminiClient(api_key=key, model=self.model)
+        try:
+            return await client.chat_json(prompt=prompt, system=system, schema_hint=schema_hint)
+        finally:
+            self.model = client.model  # keep a 404 fallback for the next job
