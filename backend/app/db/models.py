@@ -37,6 +37,7 @@ VALID_TRANSITIONS: dict[JobStatus, set[JobStatus]] = {
         JobStatus.SKIPPED,
     },
     JobStatus.AWAITING_SUBMIT: {
+        JobStatus.FILLING,  # "Continue filling" on the open tab
         JobStatus.SUBMITTED,
         JobStatus.SKIPPED,
         JobStatus.READY_FOR_REVIEW,

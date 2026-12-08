@@ -18,6 +18,7 @@ from app.services.auto_apply.browser_manager import BrowserManager
 from app.services.auto_apply.screening import (
     apply_screening_answers,
     list_empty_required,
+    page_wants_login,
     read_screening_answers,
 )
 from app.services.auto_apply.choice_answers import profile_for_job
@@ -152,6 +153,7 @@ class AutoApplyOrchestrator:
         self._resolve_apply_url = _find_direct_link
         self._read_screening_answers = read_screening_answers
         self._list_empty_required = list_empty_required
+        self._page_wants_login = page_wants_login
         self._llm_client: Any = None  # tests inject a fake; None = local Ollama
         self._apply_screening_answers = apply_screening_answers
         self.last_form_url: dict[int, str] = {}
@@ -543,14 +545,22 @@ class AutoApplyOrchestrator:
     async def resume_job(
         self, job_id: int, db_session_factory: sessionmaker
     ) -> JobStatus:
-        """Resume a job paused in NEEDS_HUMAN_AUTH after human sign-in / OTP / CAPTCHA."""
+        """Keep filling the open tab: after a human sign-in / OTP / CAPTCHA pause
+        (NEEDS_HUMAN_AUTH), or "Continue filling" on a finished fill (AWAITING_SUBMIT)
+        when the page moved on or was left empty."""
         if job_id in self._active_job_ids:
             raise ValueError(f"Auto-apply is already running for job {job_id}")
+        with db_session_factory() as session:
+            job = session.get(Job, job_id)
+            current = getattr(job.status, "value", job.status) if job is not None else None
+        expected = (
+            JobStatus.AWAITING_SUBMIT
+            if current == JobStatus.AWAITING_SUBMIT.value
+            else JobStatus.NEEDS_HUMAN_AUTH
+        )
         self._active_job_ids.add(job_id)
         try:
-            self._transition_job(
-                db_session_factory, job_id, JobStatus.FILLING, JobStatus.NEEDS_HUMAN_AUTH
-            )
+            self._transition_job(db_session_factory, job_id, JobStatus.FILLING, expected)
             return await self._run_stoppable(
                 job_id,
                 db_session_factory,
@@ -995,6 +1005,29 @@ class AutoApplyOrchestrator:
                     tier1_result.remaining_fields,
                     secrets,
                 )
+                try:
+                    login_wall = await self._page_wants_login(cdp_url, tier1_result.page_url)
+                except Exception as exc:  # noqa: BLE001 - check only
+                    logger.warning("Login check failed for job %s: %r", job_id, exc)
+                    login_wall = False
+                if login_wall:
+                    # Still on a sign-in / create-account page (e.g. the agent got as
+                    # far as Workday's Create Account): that's the human's, not "done".
+                    self._transition_job(
+                        db_session_factory, job_id, JobStatus.NEEDS_HUMAN_AUTH
+                    )
+                    await self._emit_event(
+                        job_id=job_id,
+                        stage="auth_paused",
+                        status=JobStatus.NEEDS_HUMAN_AUTH.value,
+                        message=(
+                            f"Still on a sign-in / create-account page for {job_company}. "
+                            "Sign in (or create the account) in Chrome, then press Resume."
+                        ),
+                        secrets=secrets,
+                        data={"reason": "sign_in"},
+                    )
+                    return JobStatus.NEEDS_HUMAN_AUTH
                 try:
                     still_empty = await self._list_empty_required(
                         cdp_url, tier1_result.page_url

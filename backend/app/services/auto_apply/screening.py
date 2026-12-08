@@ -207,3 +207,44 @@ async def list_empty_required(cdp_url: str, page_url: str | None) -> list[str]:
         finally:
             await browser.close()
     return missing
+
+
+_LOGIN_WALL_JS = r"""
+() => {
+  const vis = (el) => {
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  if (!Array.from(document.querySelectorAll('input[type="password"]')).some(vis)) return false;
+  // A real application form can carry an optional password/PIN box: only call it a
+  // login wall when the page is small and has no file upload or long-answer box.
+  if (Array.from(document.querySelectorAll('textarea, input[type="file"]')).some(vis)) return false;
+  const inputs = Array.from(document.querySelectorAll(
+    'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]), select'
+  )).filter(vis);
+  return inputs.length <= 6;
+}
+"""
+
+
+async def page_wants_login(cdp_url: str, page_url: str | None) -> bool:
+    """True when the open tab still shows a visible password box (sign-in or
+    create-account page), i.e. the fill is not really done."""
+    async with async_playwright() as p:
+        browser = await p.chromium.connect_over_cdp(cdp_url)
+        try:
+            pages = [pg for ctx in browser.contexts for pg in ctx.pages]
+            page = _pick_page(pages, page_url)
+            if page is None:
+                return False
+            for frame in page.frames:
+                try:
+                    if await frame.evaluate(_LOGIN_WALL_JS):
+                        return True
+                except PlaywrightError:
+                    continue
+        finally:
+            await browser.close()
+    return False

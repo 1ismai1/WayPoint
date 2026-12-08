@@ -108,7 +108,8 @@ export function LiveCdpStage({
         tone: "border-[var(--wp-done)]/40 bg-[var(--wp-done-mist)] text-[var(--wp-ink)]",
         body:
           "Check every field in the Chrome window (WayPoint can miss or mis-fill fields), " +
-          "submit there yourself, then click Mark Submitted.",
+          "submit there yourself, then click Mark Submitted. Page still empty or you moved " +
+          "to a new step? Click Continue Filling.",
       },
     };
     const p = panels[job.status] || {
@@ -143,6 +144,17 @@ export function LiveCdpStage({
             >
               {simRunning ? "RUNNING..." : "RUN AUTO-FILL ->"}
             </button>
+            {(job.status === "AWAITING_SUBMIT" || job.status === "NEEDS_HUMAN_AUTH") && (
+              <button
+                type="button"
+                onClick={onResumeAuth}
+                disabled={simRunning}
+                title="Keep filling the page that's open in Chrome now (e.g. after you signed in)"
+                className="tactile-btn px-3 py-1.5 rounded-[var(--wp-r-sm)] border border-[var(--wp-brand)] text-[var(--wp-brand)] hover:bg-[var(--wp-brand)] hover:text-white disabled:opacity-60 text-xs wp-mono font-semibold cursor-pointer"
+              >
+                CONTINUE FILLING ↻
+              </button>
+            )}
             <button
               type="button"
               onClick={onMarkSubmitted}
