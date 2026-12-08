@@ -42,7 +42,9 @@ def test_applied_materials_questions():
 
 
 def test_unknown_questions_left_for_tier2():
-    assert ask("How did you hear about us?", ["LinkedIn", "Referral", "Other"]) is None
+    assert ask("What is your favourite colour?", ["Red", "Blue"]) is None
+    # "How did you hear" now prefers the company site, then LinkedIn.
+    assert ask("How did you hear about us?", ["LinkedIn", "Referral", "Other"]) == "LinkedIn"
     assert ask("Are you willing to relocate?", ["Maybe"]) is None
 
 

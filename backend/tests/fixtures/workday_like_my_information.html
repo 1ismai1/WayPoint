@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html><head><title>My Information</title>
+<style>.list { position: absolute; background: #fff; border: 1px solid #999; z-index: 5; } .hidden { display: none; }</style></head>
+<body>
+  <h2 data-automation-id="stepTitle">My Information</h2>
+  <form onsubmit="event.preventDefault(); window.__submitted = true;">
+    <div data-automation-id="formField-source">
+      <label for="source--source">How Did You Hear About Us?<abbr title="required">*</abbr></label>
+      <div data-automation-id="multiSelectContainer" id="srcBox">
+        <div id="chips"></div>
+        <input type="text" data-automation-id="searchBox" id="source--source" placeholder="Search" autocomplete="off">
+      </div>
+    </div>
+    <div data-automation-id="formField-country">
+      <label for="country--country">Country<abbr title="required">*</abbr></label>
+      <button type="button" aria-haspopup="listbox" id="country--country" aria-label="Country Select One Required">Select One</button>
+    </div>
+    <div data-automation-id="formField-legalNameSection_firstName">
+      <label for="name--legalName--firstName">First Name<abbr title="required">*</abbr></label>
+      <input type="text" id="name--legalName--firstName" data-automation-id="legalNameSection_firstName" aria-required="true">
+    </div>
+    <div data-automation-id="formField-legalNameSection_lastName">
+      <label for="name--legalName--lastName">Last Name<abbr title="required">*</abbr></label>
+      <input type="text" id="name--legalName--lastName" data-automation-id="legalNameSection_lastName" aria-required="true">
+    </div>
+    <div>
+      <label for="address--countryRegion">Province or Territory</label>
+      <button type="button" aria-haspopup="listbox" id="address--countryRegion" aria-label="Province or Territory Select One">Select One</button>
+    </div>
+    <div>
+      <label for="phoneNumber--phoneType">Phone Device Type<abbr title="required">*</abbr></label>
+      <button type="button" aria-haspopup="listbox" id="phoneNumber--phoneType" aria-label="Phone Device Type Select One Required">Select One</button>
+    </div>
+    <div>
+      <label for="phoneNumber--phoneNumber">Phone Number<abbr title="required">*</abbr></label>
+      <input type="text" id="phoneNumber--phoneNumber" data-automation-id="phone-number" aria-required="true">
+    </div>
+    <button type="button" data-automation-id="bottom-navigation-next-button" onclick="window.__next = true">Save and Continue</button>
+  </form>
+  <script>
+    window.__submitted = false; window.__next = false;
+    const LISTS = {
+      'country--country': ['Bolivia', 'Brazil', 'Cameroon', 'Canada', 'Chile', 'United States of America'],
+      'address--countryRegion': ['Alberta', 'British Columbia', 'Ontario', 'Quebec'],
+      'phoneNumber--phoneType': ['Home', 'Mobile', 'Work'],
+    };
+    const PROMPT = { 'Company Website': null, 'Job Board': ['Indeed', 'LinkedIn'], 'Referral': null };
+    function closeLists() { document.querySelectorAll('.list').forEach((n) => n.remove()); }
+    function openList(anchor, items, onPick) {
+      closeLists();
+      const box = document.createElement('div');
+      box.className = 'list'; box.setAttribute('data-automation-id', 'activeListContainer');
+      const ul = document.createElement('ul'); ul.setAttribute('role', 'listbox');
+      for (const it of items) {
+        const li = document.createElement('li'); li.setAttribute('role', 'option');
+        li.setAttribute('data-automation-id', 'promptOption');
+        li.innerHTML = '<div>' + it + '</div>';
+        li.onclick = () => onPick(it);
+        ul.appendChild(li);
+      }
+      box.appendChild(ul);
+      const r = anchor.getBoundingClientRect();
+      box.style.left = r.left + 'px'; box.style.top = (r.bottom + window.scrollY) + 'px';
+      document.body.appendChild(box);
+    }
+    for (const id of Object.keys(LISTS)) {
+      const btn = document.getElementById(id);
+      btn.addEventListener('click', () => {
+        if (document.querySelector('.list')) { closeLists(); return; }
+        openList(btn, LISTS[id], (v) => { btn.textContent = v; closeLists(); });
+      });
+      btn.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLists(); });
+    }
+    const search = document.getElementById('source--source');
+    function pickSource(v) {
+      if (PROMPT[v]) { openList(search, PROMPT[v], pickSource); return; }
+      const chip = document.createElement('div'); chip.setAttribute('data-automation-id', 'selectedItem');
+      chip.textContent = v; document.getElementById('chips').appendChild(chip);
+      search.value = ''; closeLists();
+    }
+    search.addEventListener('click', () => openList(search, Object.keys(PROMPT), pickSource));
+    search.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLists(); });
+  </script>
+</body></html>

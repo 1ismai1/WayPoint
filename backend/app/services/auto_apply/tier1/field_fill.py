@@ -14,6 +14,7 @@ from playwright.async_api import Frame, Page, async_playwright
 from app.services.ats_detector import ATSType
 from app.services.auto_apply.choice_answers import answer_choice, match_option
 from app.services.auto_apply.tier1.page_inspect import _INSPECT_CONTROLS_JS
+from app.services.auto_apply.tier1.successfactors import upload_resume_via_widget
 from app.services.auto_apply.tier1.profile_values import (
     _is_current_job_end,
     _is_non_resume_file_slot,
@@ -101,9 +102,31 @@ class FieldFillMixin:
         await loc.fill(value, timeout=3000)
         return True
 
-    async def _visible_options(self, root: Any) -> tuple[Any, list[str]]:
-        options = root.locator('[role="option"]:visible')
-        n = min(await options.count(), 80)
+    async def _visible_options(
+        self, root: Any, locator: Any | None = None, wait_ms: int = 0
+    ) -> tuple[Any, list[str]]:
+        """Visible [role=option]s. With a locator: only the list the field
+        controls (aria-controls / aria-owns), so another dropdown's late popup
+        (SuccessFactors draws them asynchronously) is never read by mistake.
+        wait_ms: keep looking that long for the list to render."""
+        scope = root
+        if locator is not None:
+            try:
+                list_id = await locator.evaluate(
+                    "(el) => el.getAttribute('aria-controls') || el.getAttribute('aria-owns') || ''"
+                )
+            except PlaywrightError:
+                list_id = ""
+            if list_id and " " not in list_id:
+                scope = root.locator(f'[id="{list_id}"]')
+        options = scope.locator('[role="option"]:visible')
+        waited = 0
+        while True:
+            n = min(await options.count(), 80)
+            if n or waited >= wait_ms:
+                break
+            await (locator.page if locator is not None else root).wait_for_timeout(150)
+            waited += 150
         texts = [re.sub(r"\s+", " ", (await options.nth(k).inner_text()) or "").strip() for k in range(n)]
         return options, texts
 
@@ -111,16 +134,25 @@ class FieldFillMixin:
         """Open a custom dropdown, read its options, close it. [] for search-as-you-type lists."""
         try:
             await locator.click(timeout=2000)
-            await locator.page.wait_for_timeout(400)
-            _, texts = await self._visible_options(root)
+            await locator.page.wait_for_timeout(300)
+            _, texts = await self._visible_options(root, locator, wait_ms=2500)
             await locator.press("Escape")
         except PlaywrightError:
             return []
-        return [t for t in texts if t and not re.match(r"^(no options|loading)", t, re.I)]
+        return [
+            t for t in texts
+            if t and not re.match(r"^(no options|loading|no selection|select one|please select)", t, re.I)
+        ]
 
     async def _shown_choice(self, locator: Any) -> str:
         return str(await locator.evaluate(
             """(el) => {
+              if (el.tagName === 'BUTTON') return (el.innerText || '').replace(/\\s+/g, ' ').trim();
+              const ms = el.closest('[data-automation-id="multiSelectContainer"]');
+              if (ms) {
+                return Array.from(ms.querySelectorAll('[data-automation-id="selectedItem"]'))
+                  .map((c) => (c.textContent || '').replace(/\\s+/g, ' ').trim()).join(', ');
+              }
               const ctl = el.closest('[class*="__control"], [class*="-control"], .v-field, .v-select, .select2-container');
               if (!ctl) return el.value || '';
               const sv = ctl.querySelector('[class*="single-value"], [class*="singleValue"], .v-select__selection, .select2-selection__rendered');
@@ -129,30 +161,55 @@ class FieldFillMixin:
         ) or "")
 
     async def _choose_dropdown(self, root: Any, locator: Any, value: str) -> bool:
-        """Open, pick the matching option (typing to search if needed), and check it stuck."""
+        """Open, pick the matching option (typing to search if needed), and check it stuck.
+
+        Works for input comboboxes (react-select, SuccessFactors), Workday's
+        <button> listboxes (type-ahead) and Workday search prompts (Enter to
+        search; a category like "Job Board" opens a second list)."""
         try:
+            page = locator.page
+            kind = await locator.evaluate(
+                "(el) => el.tagName === 'BUTTON' ? 'button' : (el.getAttribute('data-automation-id') === 'searchBox' ? 'prompt' : 'input')"
+            )
             await locator.click(timeout=3000)
-            await locator.page.wait_for_timeout(400)
-            options, texts = await self._visible_options(root)
+            await page.wait_for_timeout(300)
+            options, texts = await self._visible_options(root, locator, wait_ms=2500)
             hit = match_option(texts, value)
             if hit is None:
-                # Long or async lists (schools): type to filter, then match again.
-                await locator.fill("")
-                await locator.type(value[:30], delay=25)
-                await locator.page.wait_for_timeout(1000)
-                options, texts = await self._visible_options(root)
+                # Long or async lists (countries, schools): type to filter, then match again.
+                if kind == "button":
+                    await page.keyboard.type(value[:4], delay=60)  # listbox type-ahead
+                else:
+                    await locator.fill("")
+                    await locator.type(value[:30], delay=25)
+                await page.wait_for_timeout(600)
+                options, texts = await self._visible_options(root, locator, wait_ms=3000)
                 hit = match_option(texts, value)
+                if hit is None and kind == "prompt":
+                    await locator.press("Enter")  # Workday prompts search on Enter
+                    await page.wait_for_timeout(600)
+                    options, texts = await self._visible_options(root, locator, wait_ms=3000)
+                    hit = match_option(texts, value)
             if hit is None:
-                await locator.fill("")
+                if kind != "button":
+                    await locator.fill("")
                 await locator.press("Escape")
                 return False
-            await options.nth(texts.index(hit)).click(timeout=3000)
-            await locator.page.wait_for_timeout(250)
-            shown = _norm(await self._shown_choice(locator))
-            ok = bool(shown) and (_norm(hit) in shown or shown in _norm(hit))
-            if not ok:
-                logger.info("Dropdown %r: picked %r but it shows %r", value, hit, shown)
-            return ok
+            want = _norm(value)
+            shown = ""
+            for _level in range(2):
+                await options.nth(texts.index(hit)).click(timeout=3000)
+                await page.wait_for_timeout(350)
+                shown = _norm(await self._shown_choice(locator))
+                if shown and (_norm(hit) in shown or shown in _norm(hit) or want in shown):
+                    return True
+                options, texts = await self._visible_options(root, locator)
+                nxt = match_option(texts, value)
+                if nxt is None or nxt == hit:
+                    break
+                hit = nxt  # a category opened its own list
+            logger.info("Dropdown %r: picked %r but it shows %r", value, hit, shown)
+            return False
         except PlaywrightError as exc:
             logger.debug("Dropdown pick %r failed: %r", value, exc)
             return False
@@ -189,6 +246,7 @@ class FieldFillMixin:
         Legal Name / Address only after earlier questions are answered)."""
         total = 0
         remaining: list[dict[str, Any]] = []
+        total += await self._upload_resume_without_file_box(root, resume_path)
         for _ in range(3):
             filled, remaining = await self._fill_visible_fields_once(
                 root, ats_type, resume_path, profile, tenant_host
@@ -198,6 +256,26 @@ class FieldFillMixin:
                 break
             await asyncio.sleep(0.4)  # let the page render what the answers revealed
         return total, remaining
+
+    async def _upload_resume_without_file_box(self, root: Page | Frame, resume_path: Path) -> int:
+        """SuccessFactors and others: no <input type=file> until an "Upload a
+        Resume" control (and its "from my device" menu) opens the file picker."""
+        if not resume_path or not resume_path.is_file():
+            return 0
+        try:
+            has_box = await root.evaluate(
+                "() => document.querySelectorAll('input[type=\"file\"]').length > 0"
+            )
+        except PlaywrightError:
+            return 0
+        if has_box:
+            return 0
+        page = root if isinstance(root, Page) else root.page
+        note = await upload_resume_via_widget(root, page, resume_path)
+        if note:
+            self._note(note)
+            return 1
+        return 0
 
     async def _fill_visible_fields_once(
         self,
@@ -252,7 +330,7 @@ class FieldFillMixin:
                     options = await self._dropdown_options(root, locator)
                     pick = answer_choice(question, options, profile) if options else None
                     if pick is None and hint:
-                        pick = match_option(options, str(hint)) if options else str(hint)
+                        pick = (match_option(options, str(hint)) if options else None) or str(hint)
                     if pick and await self._choose_dropdown(root, locator, pick):
                         filled_count += 1
                         continue

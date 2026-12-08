@@ -29,6 +29,9 @@ backend/*.db*
 *.sqlite*
 *.log
 
+# Page dumps from scripts/dump_open_tabs.py (contain form data)
+debug_dumps/
+
 # Browser profiles (cookies, saved logins)
 browser_profile/
 chrome_profile/
