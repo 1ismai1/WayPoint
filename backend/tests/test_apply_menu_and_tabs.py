@@ -249,3 +249,21 @@ async def test_orchestrator_passes_last_tab_on_resume_only():
 
 def test_detects_generic_for_successfactors_posting():
     assert detect_ats("https://careers.celestica.com/job/Austin-Student-Intern/1450863433/") == "generic"
+
+
+@pytest.mark.asyncio
+async def test_workday_start_your_application_popup_takes_apply_manually(
+    tmp_path, base_url, stores, resume, profile
+):
+    """Marvell: Apply opens a popup; the posting's Apply button stays visible under
+    its glass and was clicked again and again instead of Apply Manually."""
+    manager, port, result = await _run_fill(
+        tmp_path, stores, resume, profile, f"{base_url}/workday_like_popup_posting.html"
+    )
+    try:
+        notes = " | ".join(result.notes)
+        assert "clicking 'Apply Manually'" in notes, notes
+        assert result.page_url and "generic_apply_step2.html" in result.page_url
+        assert result.filled_count >= 4
+    finally:
+        await manager.close()

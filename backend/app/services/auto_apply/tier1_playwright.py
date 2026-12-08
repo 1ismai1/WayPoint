@@ -625,6 +625,15 @@ _PAGE_STATE_JS = """
   )).filter(isVisible).map((n) => norm(n.textContent)).join(' | ').toLowerCase();
   const review = /(review (your|my|and|&) ?(application|submit)?|^review$|\\| review|review \\||application summary|confirm (your )?submission|review & submit|review and submit)/.test(headingText);
 
+  // Something else (a popup's glass, an overlay) is on top of the control.
+  const isCovered = (el) => {
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return false;
+    const hit = document.elementFromPoint(x, y);
+    return Boolean(hit) && hit !== el && !el.contains(hit) && !hit.contains(el);
+  };
   const controls = [];
   let idx = 0;
   for (const el of document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')) {
@@ -653,6 +662,10 @@ _PAGE_STATE_JS = """
       menu_toggle: ['true', 'menu'].includes((el.getAttribute('aria-haspopup') || '').toLowerCase())
         || /dropdown/i.test(el.getAttribute('data-toggle') || el.getAttribute('data-bs-toggle') || ''),
       in_menu: Boolean(el.closest('[role="menu"], .dropdown-menu')) || el.getAttribute('role') === 'menuitem',
+      // Workday "Start Your Application" popup: the posting's Apply button stays
+      // visible under the popup's glass, so it must not be clicked again.
+      in_dialog: Boolean(el.closest('[role="dialog"], [aria-modal="true"], [data-automation-activepopup="true"]')),
+      covered: isCovered(el),
     });
   }
   return { fieldCount, hasFile, hasTextarea, review, headingText: headingText.slice(0, 300), controls };
@@ -1531,7 +1544,11 @@ class Tier1PlaywrightFiller:
                     controls = state.get("controls", [])
                 entry = next(
                     (
-                        c for c in controls
+                        # A popup's own buttons first, anything under an overlay last.
+                        c for c in sorted(
+                            controls,
+                            key=lambda c: (bool(c.get("covered")), not c.get("in_dialog")),
+                        )
                         if c["kind"] == "entry"
                         and not c.get("external_oauth")
                         and is_entry_apply_control(

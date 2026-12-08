@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import re
 from typing import Literal
 
@@ -292,8 +294,10 @@ async def detect_otp_or_captcha(page: Page) -> Literal["otp", "captcha"] | None:
             if frame == page.main_frame:
                 continue
             try:
-                frame_res = await frame.evaluate(_DETECT_AUTH_GATE_JS)
-            except PlaywrightError:
+                # A cross-site widget frame (Workday's Apply-with-LinkedIn) may never
+                # give an execution context: don't let it hang the whole fill.
+                frame_res = await asyncio.wait_for(frame.evaluate(_DETECT_AUTH_GATE_JS), 3)
+            except (PlaywrightError, asyncio.TimeoutError):
                 continue
             if frame_res in ("otp", "captcha"):
                 return frame_res

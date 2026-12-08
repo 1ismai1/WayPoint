@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html><head><title>Hardware Intern</title>
+<style>
+  .glass { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: none; }
+  .glass.on { display: flex; align-items: center; justify-content: center; }
+  .popup { background: #fff; padding: 24px; width: 320px; }
+</style></head>
+<body>
+  <h2>Hardware &amp; Design Verification Intern</h2>
+  <a href="#" data-automation-id="adventureButton" role="button"
+     onclick="window.__applyClicks = (window.__applyClicks || 0) + 1; document.getElementById('glass').classList.add('on'); return false;">Apply</a>
+  <p>Work on silicon bring-up and validation.</p>
+  <div class="glass" id="glass" data-automation-id="wd-popup-glass">
+    <div class="popup" role="dialog" aria-label="Start Your Application" data-automation-activepopup="true">
+      <button data-automation-id="closeButton" aria-label="Close" onclick="document.getElementById('glass').classList.remove('on')">x</button>
+      <h2>Start Your Application</h2>
+      <a href="generic_apply_step1.html" role="button" data-automation-id="applyManually">Apply Manually</a>
+      <a href="#" role="button" data-automation-id="useMyLastApplication" onclick="window.__lastApp = 'used'; return false;">Use My Last Application</a>
+    </div>
+  </div>
+</body></html>
