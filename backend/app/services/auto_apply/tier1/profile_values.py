@@ -73,7 +73,7 @@ def _is_employment_field(field: dict[str, Any], meta: str) -> bool:
     section = _norm(field.get("section", ""))
     return bool(
         re.search(r"employ|experience|work history|current job|professional", section)
-        or re.search(r"\b(employer|company name|job title|current (role|job|employer))\b", meta)
+        or re.search(r"\b(employer|company name|job title|current (role|job|employer)|work ?experience)\b", meta)
     )
 
 
@@ -91,7 +91,7 @@ def _employment_value(field: dict[str, Any], meta: str, profile: CandidateProfil
         return _NOT_JOB
     if field.get("field_type") == "checkbox" and re.search(r"current|present|still work", meta):
         return "Yes" if profile.currently_employed else None
-    if re.search(r"describ|responsibilit|duties|summary|what did you do|accomplish", meta):
+    if re.search(r"descri(b|p)|responsibilit|duties|summary|what did you do|accomplish", meta):
         return profile.current_job_description or None
     if re.search(r"company|employer|organi[sz]ation", meta):
         return profile.current_employer
@@ -101,12 +101,46 @@ def _employment_value(field: dict[str, Any], meta: str, profile: CandidateProfil
     if m and re.search(r"\b(start|from)\b", meta):
         year, month = m.group(1), int(m.group(2))
         if "month" in meta:
-            return _MONTH_NAMES[month - 1]
+            # Workday's date parts are typed number boxes, not month menus.
+            if field.get("field_type") in ("dropdown", "select") or field.get("tag") == "select":
+                return _MONTH_NAMES[month - 1]
+            return f"{month:02d}"
         if "year" in meta:
             return year
         return f"{month:02d}/{year}"
     if re.search(r"\b(end|to)\b", meta) and profile.currently_employed:
         return None
+    return _NOT_JOB
+
+
+def _education_value(field: dict[str, Any], meta: str, profile: CandidateProfile) -> Any:
+    """Education / Languages rows (Workday My Experience). _NOT_JOB when not one."""
+    section = _norm(field.get("section", ""))
+    if re.search(r"\blanguage", section) or re.search(r"\blanguages?\b", meta):
+        if re.search(r"fluent", meta) and field.get("field_type") == "checkbox":
+            return "Yes"
+        if re.search(r"proficien|comprehension|reading|speaking|writing|overall|level", meta):
+            return "Fluent"
+        if re.search(r"\blanguage\b", meta):
+            return (profile.languages or "English").split(",")[0].strip() or None
+    is_edu = bool(re.search(r"educat", section) or re.search(r"\byears? attended\b|education", meta))
+    if not is_edu:
+        return _NOT_JOB
+    grad = re.match(r"(\d{4})-(\d{1,2})", profile.graduation_date or "")
+    if re.search(r"last year attended|\bto\b|\bend\b|expected|graduat", meta) and re.search(r"year|date", meta):
+        if not grad:
+            return None
+        if "month" in meta:
+            return f"{int(grad.group(2)):02d}"
+        return grad.group(1)
+    if re.search(r"first year attended|\bfrom\b|\bstart\b", meta):
+        return None
+    if re.search(r"field of study|major|discipline|area of study", meta):
+        return profile.major or None
+    if re.search(r"\bdegree\b", meta):
+        return profile.degree or None
+    if re.search(r"\bgpa\b|grade average", meta):
+        return profile.gpa or None
     return _NOT_JOB
 
 
@@ -120,6 +154,9 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
         + [_norm(field.get("placeholder", ""))]
     )
 
+    edu = _education_value(field, meta, profile)
+    if edu is not _NOT_JOB:
+        return edu
     # School/company "name" questions are not your name (ids like ...SchoolName
     # used to match "lname").
     if any(tok in meta for tok in ("school", "university", "college", "institution")):

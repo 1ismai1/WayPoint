@@ -127,6 +127,7 @@ class CandidateProfile(BaseModel):
     current_job_start: str = ""  # YYYY-MM
     currently_employed: bool = False
     current_job_description: str = ""
+    languages: str = "English"  # comma-separated, first = main language
     core_stack: list[str] = Field(
         default_factory=lambda: [
             "Bare-metal C/C++ (register-level, no HAL)",

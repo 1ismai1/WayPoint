@@ -334,3 +334,52 @@ async def test_successfactors_application_form_is_filled(
             await p.stop()
     finally:
         await manager.close()
+
+
+# ---- Workday My Experience: Add rows for Work / Education / Languages --------
+
+
+@pytest.mark.asyncio
+async def test_workday_my_experience_adds_and_fills_rows(
+    tmp_path, base_url, stores, resume, profile
+):
+    profile.current_employer = "Example Bistro"
+    profile.current_job_title = "Line Cook"
+    profile.current_job_start = "2025-09"
+    profile.currently_employed = True
+    profile.current_job_description = "Prep and plate dishes during service."
+    profile.university = "Example University"
+    profile.degree = "B.Eng. Computer Engineering"
+    profile.major = "Computer Engineering"
+    profile.graduation_date = "2029-04"
+    profile.languages = "English"
+    manager, port, result = await _run_fill(
+        tmp_path, stores, resume, profile, f"{base_url}/workday_like_my_experience.html"
+    )
+    try:
+        p, browser, page = await _page_with(port, "workday_like_my_experience.html")
+        try:
+            val = lambda sel: page.locator(sel).input_value()  # noqa: E731
+            txt = lambda sel: page.locator(sel).inner_text()  # noqa: E731
+            assert await val("#workExperience-1--jobTitle") == "Line Cook"
+            assert await val("#workExperience-1--roleDescription") == "Prep and plate dishes during service."
+            assert await val("#workExperience-1--startDate-dateSectionMonth-input") == "09"
+            assert await val("#workExperience-1--startDate-dateSectionYear-input") == "2025"
+            assert await val("#education-1--schoolName") == "Example University"
+            assert (await txt("#education-1--degree")).strip() == "Bachelor's Degree"
+            assert await val("#education-1--fieldOfStudy") == "Computer Engineering"
+            assert await val("#education-1--lastYearAttended-dateSectionYear-input") == "2029"
+            assert (await txt("#language-1--language")).strip() == "English"
+            assert await page.locator("#language-1--native").is_checked()
+            assert (await txt("#language-1--overall")).strip() == "4 - Fluent"
+            # No row added where the profile has nothing to put in it.
+            assert await page.locator("#webAddress-1--url").count() == 0
+            assert await page.evaluate("() => window.__submitted") is False
+            # Next didn't change the step: clicked once, not looped.
+            assert await page.evaluate("() => window.__next") <= 1
+        finally:
+            await browser.close()
+            await p.stop()
+        assert result.remaining_fields == [], result.remaining_fields
+    finally:
+        await manager.close()

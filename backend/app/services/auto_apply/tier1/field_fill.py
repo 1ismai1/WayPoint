@@ -247,6 +247,7 @@ class FieldFillMixin:
         total = 0
         remaining: list[dict[str, Any]] = []
         total += await self._upload_resume_without_file_box(root, resume_path)
+        await self._add_empty_rows(root, profile)
         for _ in range(3):
             filled, remaining = await self._fill_visible_fields_once(
                 root, ats_type, resume_path, profile, tenant_host

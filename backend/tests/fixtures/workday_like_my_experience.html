@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html><head><title>My Experience</title>
+<style>.list { position: absolute; background: #fff; border: 1px solid #999; z-index: 5; }</style></head>
+<body>
+  <h2 data-automation-id="stepTitle">My Experience</h2>
+  <form onsubmit="event.preventDefault(); window.__submitted = true;">
+    <div role="group" aria-labelledby="Work-Experience-section">
+      <h3 id="Work-Experience-section">Work Experience</h3>
+      <div class="rows" id="workRows"></div>
+      <button type="button" data-automation-id="add-button" aria-label="Add Work Experience" data-tpl="work">Add</button>
+    </div>
+    <div role="group" aria-labelledby="Education-section">
+      <h3 id="Education-section">Education</h3>
+      <div class="rows" id="educationRows"></div>
+      <button type="button" data-automation-id="add-button" aria-label="Add Education" data-tpl="education">Add</button>
+    </div>
+    <div role="group" aria-labelledby="Languages-section">
+      <h3 id="Languages-section">Languages</h3>
+      <div class="rows" id="languagesRows"></div>
+      <button type="button" data-automation-id="add-button" aria-label="Add Languages" data-tpl="languages">Add</button>
+    </div>
+    <div role="group" aria-labelledby="Websites-section">
+      <h3 id="Websites-section">Websites</h3>
+      <div class="rows" id="websitesRows"></div>
+      <button type="button" data-automation-id="add-button" aria-label="Add Websites" data-tpl="websites">Add</button>
+    </div>
+    <button type="button" data-automation-id="bottom-navigation-next-button" onclick="window.__next = (window.__next || 0) + 1">Save and Continue</button>
+  </form>
+  <script>
+    window.__submitted = false; window.__next = 0;
+    const TPL = {
+      work: `<h4>Work Experience 1</h4>
+        <label for="workExperience-1--jobTitle">Job Title*</label><input type="text" id="workExperience-1--jobTitle" aria-required="true">
+        <label for="workExperience-1--companyName">Company*</label><input type="text" id="workExperience-1--companyName" aria-required="true">
+        <label for="workExperience-1--currentlyWorkHere">I currently work here</label><input type="checkbox" id="workExperience-1--currentlyWorkHere">
+        <fieldset><legend>From*</legend>
+          <label for="workExperience-1--startDate-dateSectionMonth-input">Month</label><input type="text" id="workExperience-1--startDate-dateSectionMonth-input" aria-required="true">
+          <label for="workExperience-1--startDate-dateSectionYear-input">Year</label><input type="text" id="workExperience-1--startDate-dateSectionYear-input" aria-required="true">
+        </fieldset>
+        <label for="workExperience-1--roleDescription">Role Description</label><textarea id="workExperience-1--roleDescription"></textarea>`,
+      education: `<h4>Education 1</h4>
+        <label for="education-1--schoolName">School or University*</label><input type="text" id="education-1--schoolName" aria-required="true">
+        <label for="education-1--degree">Degree*</label><button type="button" aria-haspopup="listbox" id="education-1--degree" aria-label="Degree Select One Required">Select One</button>
+        <label for="education-1--fieldOfStudy">Field of Study</label><input type="text" id="education-1--fieldOfStudy">
+        <fieldset><legend>To (Actual or Expected)</legend>
+          <label for="education-1--lastYearAttended-dateSectionYear-input">Year</label><input type="text" id="education-1--lastYearAttended-dateSectionYear-input">
+        </fieldset>`,
+      languages: `<h4>Languages 1</h4>
+        <label for="language-1--language">Language*</label><button type="button" aria-haspopup="listbox" id="language-1--language" aria-label="Language Select One Required">Select One</button>
+        <label for="language-1--native">I am fluent in this language.</label><input type="checkbox" id="language-1--native">
+        <label for="language-1--overall">Overall*</label><button type="button" aria-haspopup="listbox" id="language-1--overall" aria-label="Overall Select One Required">Select One</button>`,
+      websites: `<label for="webAddress-1--url">URL*</label><input type="text" id="webAddress-1--url" aria-required="true">`,
+    };
+    const LISTS = {
+      'education-1--degree': ['High School Diploma', "Associate's Degree", "Bachelor's Degree", "Master's Degree"],
+      'language-1--language': ['Arabic', 'English', 'French', 'German'],
+      'language-1--overall': ['1 - Beginner', '2 - Intermediate', '3 - Advanced', '4 - Fluent'],
+    };
+    function closeLists() { document.querySelectorAll('.list').forEach((n) => n.remove()); }
+    function openList(anchor, items, onPick) {
+      closeLists();
+      const box = document.createElement('div'); box.className = 'list';
+      const ul = document.createElement('ul'); ul.setAttribute('role', 'listbox');
+      for (const it of items) {
+        const li = document.createElement('li'); li.setAttribute('role', 'option');
+        li.innerHTML = '<div>' + it + '</div>'; li.onclick = () => onPick(it); ul.appendChild(li);
+      }
+      box.appendChild(ul);
+      const r = anchor.getBoundingClientRect();
+      box.style.left = r.left + 'px'; box.style.top = (r.bottom + window.scrollY) + 'px';
+      document.body.appendChild(box);
+    }
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLists(); });
+    document.addEventListener('click', (e) => {
+      const add = e.target.closest('[data-tpl]');
+      if (add) {
+        const rows = document.getElementById(add.dataset.tpl + 'Rows');
+        rows.innerHTML = TPL[add.dataset.tpl];
+        add.textContent = 'Add Another'; add.setAttribute('aria-label', 'Add Another');
+        return;
+      }
+      const btn = e.target.closest('button[aria-haspopup="listbox"]');
+      if (btn) {
+        if (document.querySelector('.list')) { closeLists(); return; }
+        openList(btn, LISTS[btn.id], (v) => { btn.textContent = v; closeLists(); });
+      }
+    });
+  </script>
+</body></html>

@@ -15,9 +15,11 @@ modules and tests import from here.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from playwright.async_api import async_playwright
 from pydantic import BaseModel, Field
@@ -162,6 +164,16 @@ class Tier1PlaywrightFiller(AccountFlowMixin, NavigationMixin, WorkdayMixin, Fie
                     page = blank if blank is not None else await context.new_page()
                     await page.goto(job_url, wait_until="domcontentloaded")
 
+                if ats_type != "workday" and not reuse_open_page:
+                    # Company career pages (asml.com) that hand off to Workday:
+                    # go straight to the Workday posting and use its wizard.
+                    wd_url = await _workday_link_on(page)
+                    if wd_url:
+                        self._note(f"company page links to Workday: {wd_url[:100]}")
+                        await page.goto(wd_url, wait_until="domcontentloaded")
+                        ats_type = "workday"
+                        tenant_host = urlparse(wd_url).hostname or tenant_host
+
                 if ats_type != "workday":
                     (
                         page,
@@ -181,6 +193,19 @@ class Tier1PlaywrightFiller(AccountFlowMixin, NavigationMixin, WorkdayMixin, Fie
                         job_url=job_url, stop_at_form=True,
                     )
 
+                if (
+                    ats_type != "workday"
+                    and auth_pause_reason is None
+                    and not reached_review_step
+                    and _is_workday_url(page.url)
+                ):
+                    # The generic flow followed an Apply link onto Workday.
+                    self._note("landed on Workday; running its step loop")
+                    ats_type = "workday"
+                    tenant_host = urlparse(page.url).hostname or tenant_host
+                    filled_before = filled_total
+                else:
+                    filled_before = 0
                 if ats_type == "workday" and auth_pause_reason is None:
                     (
                         filled_total,
@@ -190,6 +215,7 @@ class Tier1PlaywrightFiller(AccountFlowMixin, NavigationMixin, WorkdayMixin, Fie
                     ) = await self._fill_workday_steps(
                         page, ats_type, resume_path, profile, tenant_host
                     )
+                    filled_total += filled_before
                 final_page_url = page.url
                 final_target_id = await page_target_id(page)
             finally:
@@ -207,3 +233,28 @@ class Tier1PlaywrightFiller(AccountFlowMixin, NavigationMixin, WorkdayMixin, Fie
             target_id=final_target_id,
             notes=list(self._notes),
         )
+
+
+_WORKDAY_HOST_RE = re.compile(r"(^|\.)(myworkdayjobs|myworkdaysite|workday)\.com$", re.I)
+
+
+def _is_workday_url(url: str) -> bool:
+    return bool(_WORKDAY_HOST_RE.search(urlparse(url or "").hostname or ""))
+
+
+async def _workday_link_on(page: Any) -> str | None:
+    """The Workday posting/apply URL a company careers page links to, if any."""
+    try:
+        hrefs = await page.evaluate(
+            """() => Array.from(document.querySelectorAll('a[href]'))
+                 .map(a => a.href)
+                 .filter(h => /myworkdayjobs\\.com|myworkdaysite\\.com/i.test(h))"""
+        )
+    except Exception:  # noqa: BLE001 - a page that can't be read just keeps the old flow
+        return None
+    hrefs = [h for h in hrefs or [] if "/job/" in h or "/apply" in h]
+    if not hrefs:
+        return None
+    # Prefer the posting's own Apply link.
+    hrefs.sort(key=lambda h: (0 if h.rstrip("/").endswith("/apply") else 1, len(h)))
+    return hrefs[0]

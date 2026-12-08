@@ -123,6 +123,29 @@ def answer_choice(question: str, options: list[str], profile: Any, today: date |
                 return hit
         return None
 
+    # Degree menus ("Bachelor's Degree", "Bachelor of Engineering") never list
+    # "B.Eng. Computer Engineering" word for word.
+    if re.search(r"\bdegree\b", q) and not re.search(r"\b(do|are|have|will)\b", q):
+        deg = _norm(str(getattr(profile, "degree", "") or ""))
+        wants = []
+        if re.search(r"\bb\.?\s?eng|engineering", deg):
+            wants += ["bachelor of engineering", "b.eng", "beng", "bachelor of applied science", "basc"]
+        if re.search(r"\bb\.?\s?sc|science", deg):
+            wants += ["bachelor of science", "b.sc", "bsc"]
+        if re.search(r"\bb\.?|bachelor", deg):
+            wants += ["bachelor's degree", "bachelors degree", "bachelor's", "bachelor", "undergraduate"]
+        for want in wants:
+            hit = _pick_containing(opts, want)
+            if hit:
+                return hit
+
+    # Language proficiency menus: pick the highest level short of "native" unless offered.
+    if re.search(r"proficien|comprehension|\breading\b|\bspeaking\b|\bwriting\b|fluency", q):
+        for want in ("native", "fluent", "bilingual", "expert", "advanced", "proficient", "excellent"):
+            hit = _pick_containing(opts, want)
+            if hit:
+                return hit
+
     # Voluntary self-ID questions answered "prefer not to say" in the profile:
     # sites word the decline option differently ("Decline to state", "I don't wish to answer").
     if re.search(r"gender|\bsex\b|race|ethnic|veteran|disabilit|sexual orientation|pronoun", q):

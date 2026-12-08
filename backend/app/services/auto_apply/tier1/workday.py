@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,40 @@ _DETECT_WORKDAY_STEP_JS = """
     }
   }
   return '';
+}
+"""
+
+
+# My Experience: sections with only an "Add" button and no rows yet.
+# Returns [{key, heading}] for each one (button marked data-wp-add=key).
+_EMPTY_ADD_SECTIONS_JS = """
+() => {
+  const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const out = [];
+  const buttons = Array.from(document.querySelectorAll('button, [role="button"]')).filter(vis);
+  for (const b of buttons) {
+    const text = (b.innerText || '').replace(/\\s+/g, ' ').trim();
+    const aria = (b.getAttribute('aria-label') || '').trim();
+    if (!/^add$/i.test(text) && !/^add\\b/i.test(aria)) continue;
+    if (/another/i.test(text + ' ' + aria)) continue;
+    let heading = '';
+    let box = null;
+    for (let n = b.parentElement, i = 0; n && n !== document.body && i < 6; n = n.parentElement, i++) {
+      const h = n.querySelector('h2, h3, h4, legend');
+      if (h) { heading = h.textContent.replace(/\\s+/g, ' ').trim(); box = n; break; }
+    }
+    const label = (heading + ' ' + aria).toLowerCase();
+    let key = '';
+    if (/educat/.test(label)) key = 'education';
+    else if (/language/.test(label)) key = 'languages';
+    else if (/work experience|employment|work history/.test(label)) key = 'work';
+    if (!key || !box) continue;
+    const rows = Array.from(box.querySelectorAll('input:not([type=hidden]), textarea, button[aria-haspopup="listbox"]')).filter(vis);
+    if (rows.length) continue;
+    b.setAttribute('data-wp-add', key);
+    out.push({key, heading});
+  }
+  return out;
 }
 """
 
@@ -106,6 +141,7 @@ class WorkdayMixin:
             # Workday swaps steps asynchronously: wait (max ~5s) for the
             # step title to change so the next pass never re-reads the
             # previous step's DOM.
+            moved = False
             for _ in range(50):
                 await page.wait_for_timeout(100)
                 try:
@@ -114,9 +150,39 @@ class WorkdayMixin:
                 except PlaywrightError:
                     continue
                 if new_step != step_name:
+                    moved = True
                     break
+            if not moved:
+                # Still on the same step: Workday rejected it (an error banner),
+                # so stop here for the human / next tier instead of looping.
+                self._note(f"Workday stayed on '{step_name}' after Next; stopping")
+                break
 
             auth_pause_reason = await detect_otp_or_captcha(page)
             if auth_pause_reason is not None:
                 break
         return filled_total, remaining_fields, reached_review_step, auth_pause_reason
+
+    async def _add_empty_rows(self, root: Any, profile: CandidateProfile) -> None:
+        """Click "Add" on empty Work Experience / Education / Languages sections
+        (Workday My Experience, SuccessFactors). Never "Add Another"."""
+        wanted = {
+            "work": bool(profile.current_employer),
+            "education": bool(profile.university),
+            "languages": bool((profile.languages or "").strip()),
+        }
+        try:
+            sections = await root.evaluate(_EMPTY_ADD_SECTIONS_JS)
+        except PlaywrightError:
+            return
+        for sec in sections or []:
+            key = sec.get("key", "")
+            if not wanted.get(key):
+                continue
+            btn = root.locator(f'[data-wp-add="{key}"]').first
+            try:
+                await btn.click(timeout=3000)
+                await asyncio.sleep(0.7)
+                self._note(f"added a row in '{sec.get('heading') or key}'")
+            except PlaywrightError:
+                continue
