@@ -29,6 +29,9 @@ backend/*.db*
 *.sqlite*
 *.log
 
+# Downloaded job-database files (AIHawk feed state)
+backend/.cache/
+
 # Browser profiles (cookies, saved logins)
 browser_profile/
 chrome_profile/

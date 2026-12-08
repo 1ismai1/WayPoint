@@ -21,6 +21,18 @@ def _no_live_jd_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr(worker, "fetch_job_description", _none)
+    monkeypatch.setattr(worker, "closed_reason", _none)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_closed_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fills check whether the posting closed over HTTP; keep unit tests offline."""
+    from app.services.auto_apply import orchestrator
+
+    async def _open(_url, _client):
+        return None
+
+    monkeypatch.setattr(orchestrator, "closed_reason", _open)
 
 
 @pytest.fixture(autouse=True)
@@ -43,3 +55,16 @@ def _no_live_ollama_in_orchestrator(
 
     monkeypatch.setattr(AutoApplyOrchestrator, "_pick_answers", _empty_pick)
     monkeypatch.setattr(Tier2BrowserUseRunner, "unload_model", _noop_unload)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_job_database(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Scans read AIHawk's job database from Hugging Face; keep unit tests offline."""
+    if request.node.get_closest_marker("job_database_live_ok") is not None:
+        return
+    from app.services.job_database import JobDatabaseSource
+
+    async def _nothing(self, errors):
+        return []
+
+    monkeypatch.setattr(JobDatabaseSource, "fetch", _nothing)

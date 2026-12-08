@@ -28,6 +28,7 @@ from app.services.direct_link_finder import (
     load_portal_boards,
 )
 from app.services.jd_fetcher import is_job_board_url
+from app.services.job_database import SOURCE_NAME as JOB_DATABASE_SOURCE, JobDatabaseSource
 from app.services.url_utils import _canonicalize_url, unwrap_and_canonicalize
 
 logger = logging.getLogger(__name__)
@@ -136,9 +137,11 @@ class ScoutService:
         direct_link_finder_factory: Callable[[httpx.AsyncClient], DirectLinkFinder] | None = None,
         direct_links_per_cycle: int = 100,
         telemetry: Any = None,
+        job_database: JobDatabaseSource | None = None,
     ) -> None:
         self.db_session_factory = db_session_factory
         self.telemetry = telemetry
+        self.job_database = job_database
         portal_boards = load_portal_boards(
             default_portal_paths(career_ops_bridge.settings.career_ops_dir)
         )
@@ -282,6 +285,28 @@ class ScoutService:
 
         return collected
 
+    async def _poll_job_database(self, errors: list[str]) -> list[_RawPosting]:
+        """New CA/US intern postings from AIHawk's job database (direct employer links)."""
+        if self.job_database is None:
+            return []
+        try:
+            found = await self.job_database.fetch(errors)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{JOB_DATABASE_SOURCE}: {exc!r}")
+            return []
+        return [
+            _RawPosting(
+                title=p.title,
+                company=p.company,
+                url=p.url,
+                location=p.location,
+                source=JOB_DATABASE_SOURCE,
+                description=p.description,
+                posted_at=p.posted_at,
+            )
+            for p in found
+        ]
+
     async def _poll_jobspy(self, errors: list[str]) -> list[_RawPosting]:
         postings: list[_RawPosting] = []
         seen_urls: set[str] = set()
@@ -379,6 +404,12 @@ class ScoutService:
         if self.telemetry is not None and ats_items:
             self.telemetry.record_scout_source("ats-feeds", len(ats_items))
         await self._store_postings(career_ops_postings, summary)
+
+        if self.job_database is not None:
+            db_items = await self._poll_job_database(summary.errors)
+            if self.telemetry is not None and db_items:
+                self.telemetry.record_scout_source(JOB_DATABASE_SOURCE, len(db_items))
+            await self._store_postings(db_items, summary)
 
         if enable_jobspy:
             jobspy_items = await self._poll_jobspy(summary.errors)

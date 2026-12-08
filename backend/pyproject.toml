@@ -20,6 +20,7 @@ dependencies = [
     "pytest",
     "pytest-asyncio",
     "pytest-xdist>=3.8.0",
+    "pyarrow>=26.0.1",
 ]
 
 [tool.pytest.ini_options]
@@ -28,4 +29,5 @@ asyncio_default_fixture_loop_scope = "function"
 addopts = "-n 4 --dist loadgroup"
 markers = [
     "live_local: live local Ollama + Chromium CDP end-to-end verification tests",
+    "job_database_live_ok: test drives JobDatabaseSource.fetch itself (with a fake HTTP transport)",
 ]
