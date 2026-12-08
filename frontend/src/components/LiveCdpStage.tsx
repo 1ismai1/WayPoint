@@ -72,7 +72,7 @@ export function LiveCdpStage({
       href={safeUrl}
       target="_blank"
       rel="noopener noreferrer"
-      className="tactile-btn inline-block px-3 py-1.5 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] text-[var(--wp-ink)] text-xs wp-mono hover:border-[var(--wp-brand)]"
+      className="tactile-btn inline-block px-3 py-1.5 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] text-[var(--wp-ink)] text-xs wp-mono hover:border-[var(--wp-brand)]"
     >
       OPEN POSTING ↗
     </a>
@@ -118,7 +118,7 @@ export function LiveCdpStage({
     };
     statusPanel = (
       <div className="p-3.5">
-        <div className={`p-3.5 rounded-[5px] border space-y-2 ${p.tone}`}>
+        <div className={`p-3.5 rounded-[var(--wp-r-md)] border space-y-2 ${p.tone}`}>
           <div className="text-xs wp-mono font-semibold">{p.title}</div>
           <p className="text-xs leading-relaxed">{p.body}</p>
           <div className="flex flex-wrap gap-2">{openPostingLink}</div>
@@ -129,7 +129,7 @@ export function LiveCdpStage({
 
   if (!demoMode) {
     return (
-      <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden shadow-card">
+      <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden shadow-card">
         <div className="px-4 py-2.5 bg-[var(--wp-stone)] border-b border-[var(--wp-border)] flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs wp-mono mono-eyebrow font-semibold text-[var(--wp-ink)]">
             AUTO-FILL STAGE · LIVE CHROME CDP
@@ -139,14 +139,14 @@ export function LiveCdpStage({
               type="button"
               onClick={onRunAutoFill}
               disabled={simRunning}
-              className="tactile-btn px-3 py-1.5 rounded-[4px] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] disabled:opacity-60 text-white text-xs wp-mono font-semibold cursor-pointer"
+              className="tactile-btn px-3 py-1.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] disabled:opacity-60 text-white text-xs wp-mono font-semibold cursor-pointer"
             >
               {simRunning ? "RUNNING..." : "RUN AUTO-FILL ->"}
             </button>
             <button
               type="button"
               onClick={onMarkSubmitted}
-              className="tactile-btn px-3 py-1.5 rounded-[4px] bg-[var(--wp-done)] hover:opacity-90 text-white font-semibold text-xs wp-mono cursor-pointer"
+              className="tactile-btn px-3 py-1.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-done)] hover:opacity-90 text-white font-semibold text-xs wp-mono cursor-pointer"
             >
               {filledByWaypoint ? "MARK SUBMITTED" : "I APPLIED MANUALLY"}
             </button>
@@ -154,13 +154,13 @@ export function LiveCdpStage({
         </div>
 
         {runError && !simRunning && (
-          <div className="m-3.5 mb-0 p-3 rounded-[5px] border border-[var(--wp-danger)]/40 bg-[var(--wp-danger-mist)] text-[var(--wp-danger)] text-xs space-y-2">
+          <div className="m-3.5 mb-0 p-3 rounded-[var(--wp-r-md)] border border-[var(--wp-danger)]/40 bg-[var(--wp-danger-mist)] text-[var(--wp-danger)] text-xs space-y-2">
             <div className="wp-mono font-semibold">COULDN'T START</div>
             <p className="leading-relaxed">{runError}</p>
             <button
               type="button"
               onClick={onRunAutoFill}
-              className="tactile-btn px-3 py-1.5 rounded-[4px] bg-[var(--wp-brand)] text-white wp-mono cursor-pointer"
+              className="tactile-btn px-3 py-1.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand)] text-white wp-mono cursor-pointer"
             >
               TRY AGAIN
             </button>
@@ -169,7 +169,7 @@ export function LiveCdpStage({
 
         {isAuth ? (
           <div className="p-3.5">
-            <div className="p-3.5 rounded-[5px] border border-[var(--wp-warn)]/40 bg-[var(--wp-warn-mist)] text-[var(--wp-ink)] space-y-2">
+            <div className="p-3.5 rounded-[var(--wp-r-md)] border border-[var(--wp-warn)]/40 bg-[var(--wp-warn-mist)] text-[var(--wp-ink)] space-y-2">
               <div className="text-xs wp-mono font-semibold text-[var(--wp-warn)]">
                 YOUR TURN IN CHROME
               </div>
@@ -180,7 +180,7 @@ export function LiveCdpStage({
                 <button
                   type="button"
                   onClick={onResumeAuth}
-                  className="tactile-btn px-3 py-1.5 rounded-[4px] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white text-xs wp-mono font-semibold cursor-pointer"
+                  className="tactile-btn px-3 py-1.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white text-xs wp-mono font-semibold cursor-pointer"
                 >
                   RESUME -&gt;
                 </button>
@@ -198,7 +198,7 @@ export function LiveCdpStage({
         )}
 
         {jobEvents.length > 0 && (
-          <div className="m-3.5 mt-0 rounded-[5px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3 space-y-1.5 text-xs wp-mono">
+          <div className="m-3.5 mt-0 rounded-[var(--wp-r-md)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3 space-y-1.5 text-xs wp-mono">
             <div className="text-[var(--wp-muted)] mono-eyebrow font-semibold">
               SSE EXECUTION TRACE
             </div>
@@ -217,7 +217,7 @@ export function LiveCdpStage({
   }
 
   return (
-    <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden shadow-card">
+    <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden shadow-card">
       <div className="px-4 py-2.5 border-b border-[var(--wp-border)] bg-[var(--wp-stone)] flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs wp-mono mono-eyebrow font-semibold text-[var(--wp-ink)]">
           [→] LIVE CDP STAGE · TWO-TIER AUTOMATION
@@ -227,21 +227,21 @@ export function LiveCdpStage({
             type="button"
             onClick={onRunAutoFill}
             disabled={simRunning}
-            className="tactile-btn px-3 py-1.5 rounded-[4px] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] disabled:opacity-60 text-white text-xs wp-mono font-semibold cursor-pointer"
+            className="tactile-btn px-3 py-1.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] disabled:opacity-60 text-white text-xs wp-mono font-semibold cursor-pointer"
           >
             {simRunning ? "RUNNING CDP..." : "RUN AUTO-FILL ->"}
           </button>
           <button
             type="button"
             onClick={onPreviewAuthPause}
-            className="tactile-btn px-2.5 py-1.5 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] hover:border-[var(--wp-brand)] text-[var(--wp-ink)] text-xs wp-mono cursor-pointer"
+            className="tactile-btn px-2.5 py-1.5 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] hover:border-[var(--wp-brand)] text-[var(--wp-ink)] text-xs wp-mono cursor-pointer"
           >
             PREVIEW OTP PAUSE
           </button>
           <button
             type="button"
             onClick={onMarkSubmitted}
-            className="tactile-btn px-3 py-1.5 rounded-[4px] bg-[var(--wp-done)] hover:opacity-90 text-white font-semibold text-xs wp-mono cursor-pointer"
+            className="tactile-btn px-3 py-1.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-done)] hover:opacity-90 text-white font-semibold text-xs wp-mono cursor-pointer"
           >
             MARK SUBMITTED
           </button>
@@ -257,7 +257,7 @@ export function LiveCdpStage({
                 key={sb.n}
                 type="button"
                 onClick={() => onSetStageStep(sb.n)}
-                className={`tactile-btn w-full text-left p-2.5 rounded-[5px] border cursor-pointer ${
+                className={`tactile-btn w-full text-left p-2.5 rounded-[var(--wp-r-md)] border cursor-pointer ${
                   active
                     ? "bg-[var(--wp-canvas)] border-[var(--wp-brand)]"
                     : "bg-[var(--wp-surface)] border-[var(--wp-border)] hover:border-[var(--wp-border-strong)]"
@@ -265,7 +265,7 @@ export function LiveCdpStage({
               >
                 <div className="flex items-center gap-2">
                   <span
-                    className={`px-1.5 py-0.5 rounded-[3px] wp-mono text-xs font-semibold ${
+                    className={`px-1.5 py-0.5 rounded-full wp-mono text-xs font-semibold ${
                       active
                         ? "bg-[var(--wp-brand)] text-white"
                         : "bg-[var(--wp-stone)] text-[var(--wp-muted)]"
@@ -294,7 +294,7 @@ export function LiveCdpStage({
         </div>
 
         <div className="xl:col-span-7 p-4 hero-wash space-y-3">
-          <div className="rounded-[6px] border border-[#E0D9D0] bg-white text-[#211A16] shadow-lg overflow-hidden">
+          <div className="rounded-[var(--wp-r-lg)] border border-[#E0D9D0] bg-white text-[#211A16] shadow-lg overflow-hidden">
             <div className="px-3 py-2 border-b border-[#E0D9D0] bg-[#FAF7F2] flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 shrink-0">
                 <span className="w-2.5 h-2.5 rounded-full bg-[#211A16]/25" />
@@ -312,7 +312,7 @@ export function LiveCdpStage({
 
             {isAuth ? (
               <div className="p-3.5 space-y-3">
-                <div className="p-3 rounded-[5px] border border-[#C47D1A]/40 bg-[#FCF2E1] text-[#211A16] space-y-2">
+                <div className="p-3 rounded-[var(--wp-r-md)] border border-[#C47D1A]/40 bg-[#FCF2E1] text-[#211A16] space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs wp-mono font-semibold text-[#C47D1A]">
                       NEEDS_HUMAN_AUTH · EMAIL OTP GATE
@@ -328,7 +328,7 @@ export function LiveCdpStage({
                   <button
                     type="button"
                     onClick={onResumeAuth}
-                    className="tactile-btn px-3 py-1.5 rounded-[4px] bg-[var(--wp-brand)] text-white text-xs wp-mono font-semibold cursor-pointer hover:bg-[var(--wp-brand-deep)]"
+                    className="tactile-btn px-3 py-1.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand)] text-white text-xs wp-mono font-semibold cursor-pointer hover:bg-[var(--wp-brand-deep)]"
                   >
                     RESUME AFTER SIGN-IN -&gt;
                   </button>
@@ -340,25 +340,25 @@ export function LiveCdpStage({
                   <span className="wp-mono text-[var(--wp-brand)] font-semibold">
                     STEP 1 OF 4 · MY INFORMATION
                   </span>
-                  <span className="px-2 py-0.5 rounded-[3px] bg-[#E6F3F1] wp-mono text-[#14635C] font-semibold">
+                  <span className="px-2 py-0.5 rounded-full bg-[#E6F3F1] wp-mono text-[#14635C] font-semibold">
                     TIER 1 · 1.7s · 0 LLM
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <div className="p-2 rounded-[4px] border border-[#E0D9D0] bg-[#FAF7F2]">
+                  <div className="p-2 rounded-[var(--wp-r-sm)] border border-[#E0D9D0] bg-[#FAF7F2]">
                     <div className="text-xs wp-mono text-[#7E7368]">Legal First / Last</div>
                     <div className="font-semibold text-[#211A16]">
                       {candidateName || "Candidate (set in Profile)"}
                     </div>
                   </div>
-                  <div className="p-2 rounded-[4px] border border-[#E0D9D0] bg-white">
+                  <div className="p-2 rounded-[var(--wp-r-sm)] border border-[#E0D9D0] bg-white">
                     <div className="text-xs wp-mono text-[#7E7368]">GitHub &amp; Portfolio</div>
                     <div className="wp-mono text-[#211A16] truncate">
                       {githubUrl.replace(/^https?:\/\//, "") || "—"}
                     </div>
                   </div>
                 </div>
-                <div className="p-2 rounded-[4px] border border-[#14635C]/30 bg-[#E6F3F1] flex items-center justify-between gap-2">
+                <div className="p-2 rounded-[var(--wp-r-sm)] border border-[#14635C]/30 bg-[#E6F3F1] flex items-center justify-between gap-2">
                   <span className="wp-mono text-[#14635C] truncate">
                     input[type=&quot;file&quot;] -&gt; {resumeLabel}
                   </span>
@@ -371,11 +371,11 @@ export function LiveCdpStage({
                   <span className="wp-mono text-[var(--wp-brand)] font-semibold">
                     STEP 3 OF 4 · SCREENING QUESTIONS
                   </span>
-                  <span className="px-2 py-0.5 rounded-[3px] bg-[var(--wp-brand-mist)] text-[var(--wp-brand)] wp-mono font-semibold">
+                  <span className="px-2 py-0.5 rounded-full bg-[var(--wp-brand-mist)] text-[var(--wp-brand)] wp-mono font-semibold">
                     TIER 2 · qwen3:8b
                   </span>
                 </div>
-                <div className="p-2.5 rounded-[4px] border border-[#E0D9D0] bg-[#FAF7F2] space-y-1">
+                <div className="p-2.5 rounded-[var(--wp-r-sm)] border border-[#E0D9D0] bg-[#FAF7F2] space-y-1">
                   <div className="wp-mono text-[#14635C] font-semibold">
                     Playwright disconnected -&gt; CDP :9222 -&gt; browser-use (max_actions=5)
                   </div>
@@ -391,11 +391,11 @@ export function LiveCdpStage({
                   <span className="wp-mono text-[var(--wp-brand)] font-semibold">
                     FINAL PAGE · REVIEW BEFORE SUBMIT
                   </span>
-                  <span className="px-2 py-0.5 rounded-[3px] bg-[#E6F3F1] wp-mono text-[#14635C] font-semibold">
+                  <span className="px-2 py-0.5 rounded-full bg-[#E6F3F1] wp-mono text-[#14635C] font-semibold">
                     6 / 6 VERIFIED
                   </span>
                 </div>
-                <div className="rounded-[4px] border border-[#E0D9D0] divide-y divide-[#E0D9D0] bg-white">
+                <div className="rounded-[var(--wp-r-sm)] border border-[#E0D9D0] divide-y divide-[#E0D9D0] bg-white">
                   <div className="px-2.5 py-1.5 flex justify-between">
                     <span className="text-[#5D534B]">Contact &amp; Links</span>
                     <span className="wp-mono text-[#14635C] font-semibold">COMPLETE</span>
@@ -409,7 +409,7 @@ export function LiveCdpStage({
                     <span className="wp-mono text-[#14635C] font-semibold">FILLED</span>
                   </div>
                 </div>
-                <div className="p-2.5 rounded-[4px] bg-[var(--wp-brand-mist)] border border-[#8A1862]/25 text-[#211A16] flex flex-wrap items-center justify-between gap-2">
+                <div className="p-2.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand-mist)] border border-[#8A1862]/25 text-[#211A16] flex flex-wrap items-center justify-between gap-2">
                   <span className="wp-mono text-[var(--wp-brand)] font-semibold">
                     HARD GUARDRAIL: SUBMIT BLOCKED
                   </span>
@@ -422,7 +422,7 @@ export function LiveCdpStage({
           </div>
 
           {jobEvents.length > 0 && (
-            <div className="rounded-[5px] border border-white/25 bg-[#211A16]/85 p-2.5 space-y-1 text-xs wp-mono text-white">
+            <div className="rounded-[var(--wp-r-md)] border border-white/25 bg-[#211A16]/85 p-2.5 space-y-1 text-xs wp-mono text-white">
               <div className="text-white/75 mono-eyebrow">SSE EXECUTION TRACE</div>
               {jobEvents.map((ev, idx) => (
                 <div key={`${ev.timestamp}-${idx}`} className="flex items-start gap-2 text-white/95">

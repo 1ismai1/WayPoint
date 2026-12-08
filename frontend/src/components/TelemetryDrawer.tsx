@@ -66,10 +66,10 @@ export function TelemetryDrawer({
           <span className="wp-mono text-xs font-semibold uppercase tracking-wider text-[var(--wp-ink)]">
             Behind-the-Scenes Live Console
           </span>
-          <span className="wp-mono text-xs px-2 py-0.5 rounded-[3px] border border-[var(--wp-border)] bg-[var(--wp-surface)] text-[var(--wp-smoke)]">
+          <span className="wp-mono text-xs px-2 py-0.5 rounded-full border border-[var(--wp-border)] bg-[var(--wp-surface)] text-[var(--wp-smoke)]">
             {demoMode ? "DEMO TELEMETRY" : "SSE /api/events"}
           </span>
-          <span className="wp-mono text-xs px-2 py-0.5 rounded-[3px] bg-[var(--wp-brand-mist)] text-[var(--wp-brand)] font-semibold uppercase">
+          <span className="wp-mono text-xs px-2 py-0.5 rounded-full bg-[var(--wp-brand-mist)] text-[var(--wp-brand)] font-semibold uppercase">
             {phase}
           </span>
         </div>
@@ -79,7 +79,7 @@ export function TelemetryDrawer({
             <button
               type="button"
               onClick={onRefreshProbe}
-              className="tactile-btn px-2.5 py-1 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] text-xs wp-mono text-[var(--wp-smoke)] hover:text-[var(--wp-ink)] cursor-pointer"
+              className="tactile-btn px-2.5 py-1 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] text-xs wp-mono text-[var(--wp-smoke)] hover:text-[var(--wp-ink)] cursor-pointer"
             >
               Probe Ollama
             </button>
@@ -87,7 +87,7 @@ export function TelemetryDrawer({
           <button
             type="button"
             onClick={onToggle}
-            className="tactile-btn px-2.5 py-1 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] text-xs wp-mono text-[var(--wp-smoke)] hover:text-[var(--wp-ink)] cursor-pointer"
+            className="tactile-btn px-2.5 py-1 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] text-xs wp-mono text-[var(--wp-smoke)] hover:text-[var(--wp-ink)] cursor-pointer"
           >
             Hide
           </button>
@@ -97,7 +97,7 @@ export function TelemetryDrawer({
       {fill?.stalled && (
         <div
           role="alert"
-          className="rounded-[6px] border border-[var(--wp-border-strong)] bg-[var(--wp-warn-mist)] p-3 flex flex-wrap items-center justify-between gap-3"
+          className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border-strong)] bg-[var(--wp-warn-mist)] p-3 flex flex-wrap items-center justify-between gap-3"
         >
           <div className="space-y-0.5">
             <div className="text-xs font-semibold text-[var(--wp-ink)]">
@@ -111,7 +111,7 @@ export function TelemetryDrawer({
           <button
             type="button"
             onClick={onStopAll}
-            className="tactile-btn px-3 py-1.5 rounded-[4px] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white text-xs wp-mono font-semibold cursor-pointer"
+            className="tactile-btn px-3 py-1.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white text-xs wp-mono font-semibold cursor-pointer"
           >
             Stop Safely
           </button>
@@ -119,7 +119,7 @@ export function TelemetryDrawer({
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
-        <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] p-3 space-y-1">
+        <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-surface)] p-3 space-y-1">
           <div className="flex items-center justify-between text-xs">
             <span className="wp-mono uppercase text-[var(--wp-muted)]">Scout</span>
             <span className="wp-mono font-semibold text-[var(--wp-done)]">
@@ -132,7 +132,7 @@ export function TelemetryDrawer({
           <div className="text-xs text-[var(--wp-smoke)] truncate">{scout?.message || "Ready"}</div>
         </div>
 
-        <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] p-3 space-y-1.5">
+        <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-surface)] p-3 space-y-1.5">
           <div className="flex items-center justify-between text-xs">
             <span className="wp-mono uppercase text-[var(--wp-muted)]">Grader ETA</span>
             <span className="wp-mono font-semibold text-[var(--wp-brand)]">
@@ -155,7 +155,7 @@ export function TelemetryDrawer({
           </div>
         </div>
 
-        <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] p-3 space-y-1">
+        <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-surface)] p-3 space-y-1">
           <div className="flex items-center justify-between text-xs">
             <span className="wp-mono uppercase text-[var(--wp-muted)]">Ollama &amp; Gemini</span>
             <span
@@ -173,7 +173,7 @@ export function TelemetryDrawer({
           </div>
         </div>
 
-        <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] p-3 space-y-1">
+        <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-surface)] p-3 space-y-1">
           <div className="flex items-center justify-between text-xs">
             <span className="wp-mono uppercase text-[var(--wp-muted)]">Auto-Fill Waterfall</span>
             <span className="wp-mono font-semibold text-[var(--wp-brand)]">
@@ -193,7 +193,7 @@ export function TelemetryDrawer({
         </div>
       </div>
 
-      <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden">
+      <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden">
         <div className="px-3 py-2 border-b border-[var(--wp-border)] bg-[var(--wp-canvas)] flex flex-wrap items-center justify-between gap-2">
           <span className="wp-mono text-xs font-semibold uppercase text-[var(--wp-smoke)]">
             Live Event Stream ({events.length})
@@ -206,7 +206,7 @@ export function TelemetryDrawer({
                   key={cat}
                   type="button"
                   onClick={() => setFilterCat(cat)}
-                  className={`px-2 py-0.5 rounded-[3px] text-xs wp-mono cursor-pointer transition ${
+                  className={`px-2 py-0.5 rounded-full text-xs wp-mono cursor-pointer transition ${
                     active
                       ? "bg-[var(--wp-ink)] text-[var(--wp-canvas)] font-semibold"
                       : "text-[var(--wp-muted)] hover:text-[var(--wp-ink)]"
@@ -227,12 +227,12 @@ export function TelemetryDrawer({
             events.slice(0, 25).map((ev) => (
               <div
                 key={`${ev.id}-${ev.timestamp}`}
-                className="flex items-start gap-2 px-2 py-1 rounded-[4px] bg-[var(--wp-canvas)] border border-[var(--wp-border)]"
+                className="flex items-start gap-2 px-2 py-1 rounded-[var(--wp-r-sm)] bg-[var(--wp-canvas)] border border-[var(--wp-border)]"
               >
                 <span className="text-[var(--wp-muted)] shrink-0">
                   {ev.timestamp ? ev.timestamp.slice(11, 19) : "--:--:--"}
                 </span>
-                <span className="px-1.5 py-0.5 rounded-[2px] bg-[var(--wp-brand-mist)] text-[var(--wp-brand)] font-semibold shrink-0 uppercase">
+                <span className="px-1.5 py-0.5 rounded-full bg-[var(--wp-brand-mist)] text-[var(--wp-brand)] font-semibold shrink-0 uppercase">
                   {ev.category}
                 </span>
                 <span className="text-[var(--wp-ink)] break-words">{ev.message}</span>

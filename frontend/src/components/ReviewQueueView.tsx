@@ -198,10 +198,10 @@ export function ReviewQueueView({
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Filter by company, role, ATS..."
             aria-label="Filter staged jobs"
-            className="w-full px-3 py-1.5 rounded-[5px] border border-[var(--wp-border)] bg-[var(--wp-surface)] text-xs text-[var(--wp-ink)] placeholder-[var(--wp-muted)] focus:border-[var(--wp-brand)] focus:outline-none"
+            className="w-full px-3 py-1.5 rounded-[var(--wp-r-md)] border border-[var(--wp-border)] bg-[var(--wp-surface)] text-xs text-[var(--wp-ink)] placeholder-[var(--wp-muted)] focus:border-[var(--wp-brand)] focus:outline-none"
           />
 
-          <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] divide-y divide-[var(--wp-border)] overflow-hidden shadow-card">
+          <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-surface)] divide-y divide-[var(--wp-border)] overflow-hidden shadow-card">
             {queueJobs.length === 0 ? (
               <div className="p-6 text-center text-xs wp-mono text-[var(--wp-muted)]">
                 No jobs in this filter. Paste a URL above to stage one.
@@ -250,24 +250,24 @@ export function ReviewQueueView({
                         {j.title}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                        <span className="px-1.5 py-0.5 rounded-[3px] bg-[var(--wp-stone)] border border-[var(--wp-border)] wp-mono text-xs text-[var(--wp-smoke)]">
+                        <span className="px-1.5 py-0.5 rounded-full bg-[var(--wp-stone)] border border-[var(--wp-border)] wp-mono text-xs text-[var(--wp-smoke)]">
                           {formatAtsBadge(j.ats_type)}
                         </span>
                         <span className="text-xs text-[var(--wp-muted)] truncate max-w-[110px]">
                           {termLabel}
                         </span>
                         {j.status === "NEEDS_HUMAN_AUTH" && (
-                          <span className="px-1.5 py-0.5 rounded-[3px] bg-[var(--wp-warn-mist)] font-mono text-xs text-[var(--wp-warn)] font-semibold">
+                          <span className="px-1.5 py-0.5 rounded-full bg-[var(--wp-warn-mist)] font-mono text-xs text-[var(--wp-warn)] font-semibold">
                             OTP
                           </span>
                         )}
                         {j.status === "SKIPPED" && (
-                          <span className="px-1.5 py-0.5 rounded-[3px] bg-[var(--wp-warn-mist)] font-mono text-xs text-[var(--wp-warn)] font-semibold">
+                          <span className="px-1.5 py-0.5 rounded-full bg-[var(--wp-warn-mist)] font-mono text-xs text-[var(--wp-warn)] font-semibold">
                             APPLY YOURSELF
                           </span>
                         )}
                         {j.status === "AWAITING_SUBMIT" && (
-                          <span className="px-1.5 py-0.5 rounded-[3px] bg-[var(--wp-done-mist)] font-mono text-xs text-[var(--wp-done)] font-semibold">
+                          <span className="px-1.5 py-0.5 rounded-full bg-[var(--wp-done-mist)] font-mono text-xs text-[var(--wp-done)] font-semibold">
                             GUARDRAIL
                           </span>
                         )}
@@ -281,7 +281,7 @@ export function ReviewQueueView({
                           title="Reject: not for me"
                           aria-label="Reject job"
                           onClick={() => onRejectJob?.(j.id)}
-                          className="tactile-btn px-2 py-1 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] text-[var(--wp-muted)] hover:bg-[var(--wp-danger-mist)] hover:border-[var(--wp-danger)] hover:text-[var(--wp-danger)] wp-mono text-xs cursor-pointer"
+                          className="tactile-btn px-2 py-1 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] text-[var(--wp-muted)] hover:bg-[var(--wp-danger-mist)] hover:border-[var(--wp-danger)] hover:text-[var(--wp-danger)] wp-mono text-xs cursor-pointer"
                         >
                           ✕ REJECT
                         </button>
@@ -297,7 +297,7 @@ export function ReviewQueueView({
         <div className="lg:col-span-8 space-y-4 min-w-0 anim-enter">
           {displayJob ? (
             <>
-              <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden shadow-card">
+              <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden shadow-card">
                 <div
                   data-plum-header="true"
                   className="p-4 sm:p-5 hero-wash text-white flex flex-wrap items-start justify-between gap-3"
@@ -324,7 +324,7 @@ export function ReviewQueueView({
                           <button
                             type="button"
                             onClick={() => onRejectJob(displayJob.id)}
-                            className="tactile-btn px-2 py-0.5 rounded-[4px] border border-white/40 bg-white/10 text-xs wp-mono text-white hover:bg-[var(--wp-danger)] hover:border-[var(--wp-danger)] cursor-pointer"
+                            className="tactile-btn px-2 py-0.5 rounded-[var(--wp-r-sm)] border border-white/40 bg-white/10 text-xs wp-mono text-white hover:bg-[var(--wp-danger)] hover:border-[var(--wp-danger)] cursor-pointer"
                           >
                             ✕ REJECT
                           </button>
@@ -351,7 +351,7 @@ export function ReviewQueueView({
 
                 <div className="p-4 space-y-4">
                   {displayJob.dealbreaker_reason && (
-                    <div className="p-3 rounded-[5px] border border-[var(--wp-danger)]/30 bg-[var(--wp-danger-mist)] text-[var(--wp-danger)] text-xs wp-mono">
+                    <div className="p-3 rounded-[var(--wp-r-md)] border border-[var(--wp-danger)]/30 bg-[var(--wp-danger-mist)] text-[var(--wp-danger)] text-xs wp-mono">
                       {displayJob.dealbreaker_reason}
                     </div>
                   )}
@@ -360,7 +360,7 @@ export function ReviewQueueView({
                     {displayJob.matched_keywords.map((kw, i) => (
                       <span
                         key={`m-${kw}-${i}`}
-                        className="px-2 py-0.5 rounded-[3px] bg-[var(--wp-done-mist)] text-xs wp-mono text-[var(--wp-done)] font-medium"
+                        className="px-2 py-0.5 rounded-full bg-[var(--wp-done-mist)] text-xs wp-mono text-[var(--wp-done)] font-medium"
                       >
                         + {kw}
                       </span>
@@ -368,7 +368,7 @@ export function ReviewQueueView({
                     {displayJob.missing_keywords.map((kw, i) => (
                       <span
                         key={`g-${kw}-${i}`}
-                        className="px-2 py-0.5 rounded-[3px] bg-[var(--wp-warn-mist)] text-xs wp-mono text-[var(--wp-warn)] font-medium"
+                        className="px-2 py-0.5 rounded-full bg-[var(--wp-warn-mist)] text-xs wp-mono text-[var(--wp-warn)] font-medium"
                       >
                         gap: {kw}
                       </span>
@@ -378,7 +378,7 @@ export function ReviewQueueView({
                   {(displayJob.rubric.length > 0 || displayJob.description) && (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {displayJob.rubric.length > 0 && (
-                        <details className="rounded-[5px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3 space-y-2">
+                        <details className="rounded-[var(--wp-r-md)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3 space-y-2">
                           <summary className="cursor-pointer text-xs font-semibold text-[var(--wp-ink)] flex items-center justify-between">
                             <span>AI Rubric Breakdown ({displayJob.rubric.length})</span>
                             <span className="wp-mono text-[var(--wp-done)]">
@@ -418,7 +418,7 @@ export function ReviewQueueView({
                       )}
 
                       {displayJob.description && (
-                        <details className="rounded-[5px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3 space-y-2">
+                        <details className="rounded-[var(--wp-r-md)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3 space-y-2">
                           <summary className="cursor-pointer text-xs font-semibold text-[var(--wp-ink)] flex items-center justify-between">
                             <span>Job Description</span>
                             <span className="wp-mono text-[var(--wp-muted)]">
@@ -442,7 +442,7 @@ export function ReviewQueueView({
                     />
                   )}
 
-                  <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-stone)] p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                  <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-stone)] p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
                     <div className="space-y-1 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <label
@@ -455,7 +455,7 @@ export function ReviewQueueView({
                           id="resume-select"
                           value={displayJob.resume_path || defaultResumeName}
                           onChange={(e) => onSelectResume(displayJob.id, e.target.value)}
-                          className="rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1 text-xs wp-mono text-[var(--wp-ink)] focus:border-[var(--wp-brand)] focus:outline-none"
+                          className="rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1 text-xs wp-mono text-[var(--wp-ink)] focus:border-[var(--wp-brand)] focus:outline-none"
                         >
                           {resumeOptions.map((opt) => (
                             <option key={opt} value={opt}>
@@ -481,7 +481,7 @@ export function ReviewQueueView({
                       type="button"
                       onClick={handleGeneratePdf}
                       disabled={generatingPdf}
-                      className="tactile-btn px-3.5 py-1.5 rounded-[4px] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] disabled:opacity-60 text-white text-xs wp-mono font-semibold cursor-pointer shrink-0"
+                      className="tactile-btn px-3.5 py-1.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] disabled:opacity-60 text-white text-xs wp-mono font-semibold cursor-pointer shrink-0"
                     >
                       {generatingPdf
                         ? "GENERATING..."
@@ -492,7 +492,7 @@ export function ReviewQueueView({
                   </div>
 
                   {formAnswers.length > 0 && (
-                    <div className="rounded-[6px] border border-[var(--wp-border)] divide-y divide-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden">
+                    <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] divide-y divide-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden">
                       <div className="px-3.5 py-2.5 bg-[var(--wp-stone)] flex items-center justify-between gap-2 text-xs wp-mono">
                         <span className="font-semibold text-[var(--wp-ink)]">
                           QUESTIONS FROM THE FORM
@@ -502,7 +502,7 @@ export function ReviewQueueView({
                           onClick={handleApplyAnswers}
                           disabled={!canUpdateForm || applyingAnswers}
                           title={canUpdateForm ? "" : "Run auto-fill to open the form first"}
-                          className="tactile-btn px-2.5 py-1 rounded-[4px] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white font-semibold disabled:opacity-50 cursor-pointer"
+                          className="tactile-btn px-2.5 py-1 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white font-semibold disabled:opacity-50 cursor-pointer"
                         >
                           {applyingAnswers ? "UPDATING..." : "UPDATE IN FORM"}
                         </button>
@@ -521,7 +521,7 @@ export function ReviewQueueView({
                             value={item.answer}
                             onChange={(e) => handleAnswerChange(idx, e.target.value)}
                             onBlur={() => onFlushDraftedAnswers(displayJob.id)}
-                            className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] focus:bg-[var(--wp-surface)] focus:border-[var(--wp-brand)] p-2 text-xs text-[var(--wp-ink)] leading-relaxed focus:outline-none"
+                            className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] focus:bg-[var(--wp-surface)] focus:border-[var(--wp-brand)] p-2 text-xs text-[var(--wp-ink)] leading-relaxed focus:outline-none"
                           />
                         </div>
                       ))}
@@ -548,7 +548,7 @@ export function ReviewQueueView({
               />
             </>
           ) : (
-            <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] p-8 text-center text-xs wp-mono text-[var(--wp-muted)]">
+            <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-surface)] p-8 text-center text-xs wp-mono text-[var(--wp-muted)]">
               Select a staged job from the queue or stage a new URL above.
             </div>
           )}

@@ -39,28 +39,25 @@ export function Sidebar({
   const phaseLabel = (telemetry?.phase || "idle").toUpperCase();
 
   return (
-    <aside className="md:w-[244px] shrink-0 border-b md:border-b-0 md:border-r border-[var(--wp-border)] bg-[var(--wp-surface)] text-[var(--wp-ink)] p-4 flex flex-col justify-between gap-5">
+    <aside className="wp-rail md:w-[248px] shrink-0 md:sticky md:top-3 md:h-[calc(100vh-1.5rem)] m-3 md:m-0 text-[var(--wp-ink)] p-4 flex flex-col justify-between gap-5">
       <div className="space-y-6">
         <div className="flex items-center justify-between gap-2 px-1">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-[5px] bg-[var(--wp-brand)] flex items-center justify-center wp-mono font-bold text-sm text-white relative shadow-card">
-              W
-              <span className="w-2 h-2 rounded-full bg-white/90 absolute top-1 right-1" />
-            </div>
+            <span className="wp-eclipse shrink-0 mx-1" aria-hidden="true" />
             <div>
-              <div className="wp-display text-base font-semibold tracking-tight text-[var(--wp-ink)] leading-none">
+              <div className="wp-display text-lg text-[var(--wp-ink)] leading-none">
                 WayPoint
               </div>
-              <div className="text-xs wp-mono text-[var(--wp-muted)] mt-1">LOCAL · CDP :9222</div>
+              <div className="text-[11px] wp-mono text-[var(--wp-muted)] mt-1 whitespace-nowrap">LOCAL · CDP :9222</div>
             </div>
           </div>
-          <span className="px-1.5 py-0.5 rounded-[3px] bg-[var(--wp-done-mist)] text-[var(--wp-done)] text-xs wp-mono font-semibold">
+          <span className="px-2 py-0.5 rounded-full bg-[var(--wp-done-mist)] text-[var(--wp-done)] text-[11px] wp-mono font-semibold tracking-wider">
             {demoMode ? "DEMO" : "LIVE"}
           </span>
         </div>
 
         <div className="space-y-2">
-          <div className="px-2 text-xs wp-mono mono-eyebrow text-[var(--wp-muted)]">WORKSPACE</div>
+          <div className="px-2 text-[11px] mono-eyebrow text-[var(--wp-muted)]">WORKSPACE</div>
           <nav className="space-y-1" aria-label="Primary Workspace Navigation">
             {navItems.map((item) => {
               const active = activeView === item.id;
@@ -69,16 +66,16 @@ export function Sidebar({
                   key={item.id}
                   type="button"
                   onClick={() => onSelectView(item.id)}
-                  className={`tactile-btn w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-[5px] text-xs font-medium cursor-pointer border ${
+                  className={`tactile-btn w-full flex items-center justify-between gap-2 px-3.5 py-3 rounded-full text-[13px] font-medium cursor-pointer ${
                     active
-                      ? "bg-[var(--wp-ink)] text-[var(--wp-canvas)] border-[var(--wp-ink)]"
-                      : "bg-transparent text-[var(--wp-smoke)] hover:text-[var(--wp-ink)] hover:bg-[var(--wp-stone)] border-transparent"
+                      ? "wp-pill-active"
+                      : "bg-transparent text-[var(--wp-smoke)] hover:text-[var(--wp-ink)] hover:bg-[var(--wp-stone)]"
                   }`}
                 >
                   <span className="flex items-center gap-2 min-w-0">
                     <span
                       className={`wp-mono text-xs ${
-                        active ? "text-[var(--wp-canvas)]/75" : "text-[var(--wp-muted)]"
+                        active ? "text-white/70" : "text-[var(--wp-muted)]"
                       }`}
                     >
                       [{item.code}]
@@ -86,9 +83,9 @@ export function Sidebar({
                     <span className="truncate">{item.label}</span>
                   </span>
                   <span
-                    className={`px-1.5 py-0.5 rounded-[3px] text-xs wp-mono shrink-0 ${
+                    className={`px-1.5 py-0.5 rounded-full text-xs wp-mono shrink-0 ${
                       active
-                        ? "bg-[var(--wp-brand)] text-white font-semibold"
+                        ? "bg-white/20 text-white font-semibold"
                         : "bg-[var(--wp-stone)] text-[var(--wp-muted)]"
                     }`}
                   >
@@ -101,23 +98,23 @@ export function Sidebar({
         </div>
 
         <div className="space-y-2">
-          <div className="px-2 text-xs wp-mono mono-eyebrow text-[var(--wp-muted)]">
+          <div className="px-2 text-[11px] mono-eyebrow text-[var(--wp-muted)]">
             IDENTITY &amp; MEMORY
           </div>
           <button
             type="button"
             onClick={onOpenProfileModal}
-            className="tactile-btn w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-[5px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] hover:border-[var(--wp-brand)] text-xs wp-mono text-[var(--wp-ink)] cursor-pointer"
+            className="tactile-btn w-full flex items-center justify-between gap-2 px-3.5 py-3 rounded-full border border-[var(--wp-border)] bg-[var(--wp-stone)] hover:border-[var(--wp-brand)] text-[13px] font-medium text-[var(--wp-ink)] cursor-pointer"
           >
             <span>Profile &amp; Memory</span>
-            <span className="text-[var(--wp-brand)] font-semibold">VAULT</span>
+            <span className="text-[11px] wp-mono tracking-wider text-[var(--wp-brand)] font-semibold">VAULT</span>
           </button>
         </div>
       </div>
 
-      <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3.5 space-y-2.5">
+      <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-stone)] p-4 space-y-2.5">
         <div className="flex items-center justify-between text-xs wp-mono">
-          <span className="text-[var(--wp-muted)] font-semibold uppercase">Engine Health</span>
+          <span className="text-[11px] mono-eyebrow text-[var(--wp-muted)]">Engine Health</span>
           <span className="text-[var(--wp-done)] font-semibold">{phaseLabel}</span>
         </div>
 
@@ -143,7 +140,7 @@ export function Sidebar({
         <button
           type="button"
           onClick={onToggleDemoMode}
-          className="tactile-btn w-full py-1.5 px-2.5 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] hover:border-[var(--wp-brand)] text-xs wp-mono flex items-center justify-between cursor-pointer"
+          className="tactile-btn w-full py-2 px-3 rounded-full border border-[var(--wp-border)] bg-[var(--wp-surface)] hover:border-[var(--wp-brand)] text-xs wp-mono flex items-center justify-between cursor-pointer"
         >
           <span className="text-[var(--wp-ink)]">Demo Mode</span>
           <span

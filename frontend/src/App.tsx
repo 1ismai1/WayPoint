@@ -49,7 +49,7 @@ function getErrorMessage(err: unknown, fallback: string): string {
 
 function loadDarkThemePref(): boolean {
   try {
-    return window.localStorage.getItem("wp-theme") === "dark";
+    return window.localStorage.getItem("wp-theme") !== "light";
   } catch {
     return false;
   }
@@ -1117,11 +1117,11 @@ export function App() {
 
   return (
     <div
-      className={`min-h-screen bg-[var(--wp-canvas)] text-[var(--wp-ink)] transition-colors ${
+      className={`wp-app min-h-screen text-[var(--wp-ink)] transition-colors ${
         darkTheme ? "wp-dark" : ""
       }`}
     >
-      <div className="min-h-screen flex flex-col md:flex-row min-w-0">
+      <div className="min-h-screen flex flex-col md:flex-row min-w-0 md:p-3 md:gap-1">
         <Sidebar
           activeView={activeView}
           onSelectView={setActiveView}

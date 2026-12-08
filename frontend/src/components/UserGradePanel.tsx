@@ -65,7 +65,7 @@ export function UserGradePanel({
   }
 
   return (
-    <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3 space-y-2">
+    <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label htmlFor="user-grade" className="text-xs wp-mono font-semibold text-[var(--wp-ink)]">
           YOUR GRADE (0-100)
@@ -95,7 +95,7 @@ export function UserGradePanel({
             setSaved(false);
           }}
           placeholder="e.g. 85"
-          className="w-24 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 text-sm wp-mono text-[var(--wp-ink)] focus:border-[var(--wp-brand)] focus:outline-none"
+          className="w-24 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 text-sm wp-mono text-[var(--wp-ink)] focus:border-[var(--wp-brand)] focus:outline-none"
         />
         <input
           aria-label="Why this grade"
@@ -106,13 +106,13 @@ export function UserGradePanel({
             setSaved(false);
           }}
           placeholder="Why? e.g. great STM32 match but needs US citizenship"
-          className="flex-1 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 text-sm text-[var(--wp-ink)] focus:border-[var(--wp-brand)] focus:outline-none"
+          className="flex-1 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 text-sm text-[var(--wp-ink)] focus:border-[var(--wp-brand)] focus:outline-none"
         />
         <button
           type="button"
           onClick={handleSave}
           disabled={!valid || saving}
-          className="tactile-btn px-3.5 py-1.5 rounded-[4px] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white text-xs wp-mono font-semibold disabled:opacity-50 cursor-pointer"
+          className="tactile-btn px-3.5 py-1.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white text-xs wp-mono font-semibold disabled:opacity-50 cursor-pointer"
         >
           {saving ? "SAVING..." : saved ? "SAVED" : "SAVE GRADE"}
         </button>

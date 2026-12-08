@@ -136,12 +136,12 @@ export function ProfileMemoryModal({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 bg-[#211A16]/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-[#07060c]/60 backdrop-blur-[6px] flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Profile and Memory Vault"
     >
-      <div className="w-full max-w-3xl rounded-[8px] border border-[var(--wp-border)] bg-[var(--wp-surface)] shadow-focal overflow-hidden max-h-[90vh] flex flex-col">
+      <div className="w-full max-w-3xl rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-surface)] shadow-focal overflow-hidden max-h-[90vh] flex flex-col">
         <div className="px-5 py-3.5 hero-wash text-white flex items-center justify-between gap-3">
           <div>
             <div className="text-xs wp-mono mono-eyebrow text-white/85">
@@ -154,7 +154,7 @@ export function ProfileMemoryModal({
           <button
             type="button"
             onClick={onClose}
-            className="tactile-btn px-3 py-1 rounded-[4px] border border-white/30 bg-white/15 hover:bg-white/25 text-xs wp-mono text-white cursor-pointer"
+            className="tactile-btn px-3 py-1 rounded-[var(--wp-r-sm)] border border-white/30 bg-white/15 hover:bg-white/25 text-xs wp-mono text-white cursor-pointer"
           >
             CLOSE
           </button>
@@ -167,7 +167,7 @@ export function ProfileMemoryModal({
               setTab("profile");
               onClearError?.();
             }}
-            className={`tactile-btn px-3 py-1.5 rounded-[4px] text-xs wp-mono cursor-pointer ${
+            className={`tactile-btn px-3 py-1.5 rounded-[var(--wp-r-sm)] text-xs wp-mono cursor-pointer ${
               tab === "profile"
                 ? "bg-[var(--wp-brand)] text-white font-semibold"
                 : "bg-[var(--wp-surface)] border border-[var(--wp-border)] text-[var(--wp-ink)]"
@@ -181,7 +181,7 @@ export function ProfileMemoryModal({
               setTab("credentials");
               onClearError?.();
             }}
-            className={`tactile-btn px-3 py-1.5 rounded-[4px] text-xs wp-mono cursor-pointer ${
+            className={`tactile-btn px-3 py-1.5 rounded-[var(--wp-r-sm)] text-xs wp-mono cursor-pointer ${
               tab === "credentials"
                 ? "bg-[var(--wp-brand)] text-white font-semibold"
                 : "bg-[var(--wp-surface)] border border-[var(--wp-border)] text-[var(--wp-ink)]"
@@ -195,7 +195,7 @@ export function ProfileMemoryModal({
               setTab("memory");
               onClearError?.();
             }}
-            className={`tactile-btn px-3 py-1.5 rounded-[4px] text-xs wp-mono cursor-pointer ${
+            className={`tactile-btn px-3 py-1.5 rounded-[var(--wp-r-sm)] text-xs wp-mono cursor-pointer ${
               tab === "memory"
                 ? "bg-[var(--wp-brand)] text-white font-semibold"
                 : "bg-[var(--wp-surface)] border border-[var(--wp-border)] text-[var(--wp-ink)]"
@@ -209,7 +209,7 @@ export function ProfileMemoryModal({
           {errorMessage && (
             <div
               role="alert"
-              className="p-2.5 rounded-[5px] border border-[var(--wp-danger)]/40 bg-[var(--wp-danger-mist)] text-[var(--wp-danger)] wp-mono"
+              className="p-2.5 rounded-[var(--wp-r-md)] border border-[var(--wp-danger)]/40 bg-[var(--wp-danger-mist)] text-[var(--wp-danger)] wp-mono"
             >
               {errorMessage}
             </div>
@@ -218,7 +218,7 @@ export function ProfileMemoryModal({
           {tab === "profile" && (
             <form onSubmit={handleProfileSubmit} className="space-y-4">
               {profileNotice && (
-                <div className="p-2.5 rounded-[5px] border border-[var(--wp-done)]/40 bg-[var(--wp-done-mist)] text-[var(--wp-done)] wp-mono font-medium">
+                <div className="p-2.5 rounded-[var(--wp-r-md)] border border-[var(--wp-done)]/40 bg-[var(--wp-done-mist)] text-[var(--wp-done)] wp-mono font-medium">
                   {profileNotice}
                 </div>
               )}
@@ -235,7 +235,7 @@ export function ProfileMemoryModal({
                     onChange={(e) =>
                       setDraftProfile({ ...draftProfile, full_name: e.target.value })
                     }
-                    className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-2.5 py-1.5 text-[var(--wp-ink)]"
+                    className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-2.5 py-1.5 text-[var(--wp-ink)]"
                   />
                 </div>
                 <div>
@@ -247,7 +247,7 @@ export function ProfileMemoryModal({
                     type="email"
                     value={draftProfile.email}
                     onChange={(e) => setDraftProfile({ ...draftProfile, email: e.target.value })}
-                    className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-2.5 py-1.5 text-[var(--wp-ink)]"
+                    className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-2.5 py-1.5 text-[var(--wp-ink)]"
                   />
                 </div>
                 <div>
@@ -261,7 +261,7 @@ export function ProfileMemoryModal({
                     onChange={(e) =>
                       setDraftProfile({ ...draftProfile, location: e.target.value })
                     }
-                    className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-2.5 py-1.5 text-[var(--wp-ink)]"
+                    className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-2.5 py-1.5 text-[var(--wp-ink)]"
                   />
                 </div>
                 <div>
@@ -273,7 +273,7 @@ export function ProfileMemoryModal({
                     type="text"
                     value={draftProfile.degree}
                     onChange={(e) => setDraftProfile({ ...draftProfile, degree: e.target.value })}
-                    className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-2.5 py-1.5 text-[var(--wp-ink)]"
+                    className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-2.5 py-1.5 text-[var(--wp-ink)]"
                   />
                 </div>
                 <div>
@@ -287,7 +287,7 @@ export function ProfileMemoryModal({
                     onChange={(e) =>
                       setDraftProfile({ ...draftProfile, github_url: e.target.value })
                     }
-                    className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-2.5 py-1.5 text-[var(--wp-ink)] wp-mono"
+                    className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-2.5 py-1.5 text-[var(--wp-ink)] wp-mono"
                   />
                 </div>
                 <div>
@@ -301,64 +301,64 @@ export function ProfileMemoryModal({
                     onChange={(e) =>
                       setDraftProfile({ ...draftProfile, portfolio_url: e.target.value })
                     }
-                    className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-2.5 py-1.5 text-[var(--wp-ink)] wp-mono"
+                    className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-2.5 py-1.5 text-[var(--wp-ink)] wp-mono"
                   />
                 </div>
               </div>
 
-              <details className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3 space-y-3">
+              <details className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3 space-y-3">
                 <summary className="cursor-pointer wp-mono font-semibold text-[var(--wp-brand)]">
                   MORE IDENTITY, EDUCATION &amp; ADDRESS FIELDS
                 </summary>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2">
                   <div>
                     <label htmlFor="prof-first" className="block wp-mono text-[var(--wp-muted)] mb-1">First Name</label>
-                    <input id="prof-first" type="text" value={draftProfile.first_name} onChange={(e) => setDraftProfile({ ...draftProfile, first_name: e.target.value })} className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
+                    <input id="prof-first" type="text" value={draftProfile.first_name} onChange={(e) => setDraftProfile({ ...draftProfile, first_name: e.target.value })} className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
                   </div>
                   <div>
                     <label htmlFor="prof-last" className="block wp-mono text-[var(--wp-muted)] mb-1">Last Name</label>
-                    <input id="prof-last" type="text" value={draftProfile.last_name} onChange={(e) => setDraftProfile({ ...draftProfile, last_name: e.target.value })} className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
+                    <input id="prof-last" type="text" value={draftProfile.last_name} onChange={(e) => setDraftProfile({ ...draftProfile, last_name: e.target.value })} className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
                   </div>
                   <div>
                     <label htmlFor="prof-phone" className="block wp-mono text-[var(--wp-muted)] mb-1">Phone</label>
-                    <input id="prof-phone" type="text" value={draftProfile.phone} onChange={(e) => setDraftProfile({ ...draftProfile, phone: e.target.value })} className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
+                    <input id="prof-phone" type="text" value={draftProfile.phone} onChange={(e) => setDraftProfile({ ...draftProfile, phone: e.target.value })} className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
                   </div>
                   <div>
                     <label htmlFor="prof-uni" className="block wp-mono text-[var(--wp-muted)] mb-1">University</label>
-                    <input id="prof-uni" type="text" value={draftProfile.university} onChange={(e) => setDraftProfile({ ...draftProfile, university: e.target.value })} className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
+                    <input id="prof-uni" type="text" value={draftProfile.university} onChange={(e) => setDraftProfile({ ...draftProfile, university: e.target.value })} className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
                   </div>
                   <div>
                     <label htmlFor="prof-major" className="block wp-mono text-[var(--wp-muted)] mb-1">Major</label>
-                    <input id="prof-major" type="text" value={draftProfile.major} onChange={(e) => setDraftProfile({ ...draftProfile, major: e.target.value })} className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
+                    <input id="prof-major" type="text" value={draftProfile.major} onChange={(e) => setDraftProfile({ ...draftProfile, major: e.target.value })} className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
                   </div>
                   <div>
                     <label htmlFor="prof-grad" className="block wp-mono text-[var(--wp-muted)] mb-1">Graduation (YYYY-MM)</label>
-                    <input id="prof-grad" type="text" value={draftProfile.graduation_date} onChange={(e) => setDraftProfile({ ...draftProfile, graduation_date: e.target.value })} className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
+                    <input id="prof-grad" type="text" value={draftProfile.graduation_date} onChange={(e) => setDraftProfile({ ...draftProfile, graduation_date: e.target.value })} className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
                   </div>
                   <div>
                     <label htmlFor="prof-city" className="block wp-mono text-[var(--wp-muted)] mb-1">City</label>
-                    <input id="prof-city" type="text" value={draftProfile.city} onChange={(e) => setDraftProfile({ ...draftProfile, city: e.target.value })} className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
+                    <input id="prof-city" type="text" value={draftProfile.city} onChange={(e) => setDraftProfile({ ...draftProfile, city: e.target.value })} className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
                   </div>
                   <div>
                     <label htmlFor="prof-prov" className="block wp-mono text-[var(--wp-muted)] mb-1">Province / State</label>
-                    <input id="prof-prov" type="text" value={draftProfile.province_state} onChange={(e) => setDraftProfile({ ...draftProfile, province_state: e.target.value })} className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
+                    <input id="prof-prov" type="text" value={draftProfile.province_state} onChange={(e) => setDraftProfile({ ...draftProfile, province_state: e.target.value })} className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
                   </div>
                   <div>
                     <label htmlFor="prof-postal" className="block wp-mono text-[var(--wp-muted)] mb-1">Postal / ZIP</label>
-                    <input id="prof-postal" type="text" value={draftProfile.postal_code} onChange={(e) => setDraftProfile({ ...draftProfile, postal_code: e.target.value })} className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
+                    <input id="prof-postal" type="text" value={draftProfile.postal_code} onChange={(e) => setDraftProfile({ ...draftProfile, postal_code: e.target.value })} className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)]" />
                   </div>
                   <div className="sm:col-span-2">
                     <label htmlFor="prof-linkedin" className="block wp-mono text-[var(--wp-muted)] mb-1">LinkedIn URL</label>
-                    <input id="prof-linkedin" type="text" value={draftProfile.linkedin_url} onChange={(e) => setDraftProfile({ ...draftProfile, linkedin_url: e.target.value })} className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)] wp-mono" />
+                    <input id="prof-linkedin" type="text" value={draftProfile.linkedin_url} onChange={(e) => setDraftProfile({ ...draftProfile, linkedin_url: e.target.value })} className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)] wp-mono" />
                   </div>
                   <div>
                     <label htmlFor="prof-defpdf" className="block wp-mono text-[var(--wp-muted)] mb-1">Default Resume PDF</label>
-                    <input id="prof-defpdf" type="text" value={draftProfile.default_resume_filename ?? ""} onChange={(e) => setDraftProfile({ ...draftProfile, default_resume_filename: e.target.value || null })} className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)] wp-mono" />
+                    <input id="prof-defpdf" type="text" value={draftProfile.default_resume_filename ?? ""} onChange={(e) => setDraftProfile({ ...draftProfile, default_resume_filename: e.target.value || null })} className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2 py-1 text-[var(--wp-ink)] wp-mono" />
                   </div>
                 </div>
               </details>
 
-              <div className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3 space-y-2">
+              <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3 space-y-2">
                 <div className="wp-mono text-[var(--wp-brand)] font-semibold">
                   WORK AUTHORIZATION &amp; CO-OP COMPLIANCE
                 </div>
@@ -415,7 +415,7 @@ export function ProfileMemoryModal({
               <div className="flex justify-end">
                 <button
                   type="submit"
-                  className="tactile-btn px-4 py-2 rounded-[4px] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white wp-mono font-semibold cursor-pointer"
+                  className="tactile-btn px-4 py-2 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white wp-mono font-semibold cursor-pointer"
                 >
                   Save Profile
                 </button>
@@ -425,7 +425,7 @@ export function ProfileMemoryModal({
 
           {tab === "credentials" && (
             <div className="space-y-4">
-              <div className="p-3 rounded-[5px] border border-[var(--wp-done)]/40 bg-[var(--wp-done-mist)] text-[var(--wp-done)] wp-mono">
+              <div className="p-3 rounded-[var(--wp-r-md)] border border-[var(--wp-done)]/40 bg-[var(--wp-done-mist)] text-[var(--wp-done)] wp-mono">
                 Write-Only OS Keyring — stored passwords are never returned by FastAPI or held in
                 frontend state.
               </div>
@@ -435,12 +435,12 @@ export function ProfileMemoryModal({
               </div>
 
               {credNotice && (
-                <div className="p-2.5 rounded-[5px] border border-[var(--wp-border-strong)] bg-[var(--wp-canvas)] text-[var(--wp-ink)] wp-mono">
+                <div className="p-2.5 rounded-[var(--wp-r-md)] border border-[var(--wp-border-strong)] bg-[var(--wp-canvas)] text-[var(--wp-ink)] wp-mono">
                   {credNotice}
                 </div>
               )}
 
-              <div className="rounded-[6px] border border-[var(--wp-border)] divide-y divide-[var(--wp-border)]">
+              <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] divide-y divide-[var(--wp-border)]">
                 {credentials.length === 0 ? (
                   <div className="p-4 text-center text-[var(--wp-muted)] wp-mono">
                     No credential scopes saved yet.
@@ -458,14 +458,14 @@ export function ProfileMemoryModal({
                         <span className="text-[var(--wp-muted)] ml-2 wp-mono">{cred.email}</span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <span className="px-2 py-0.5 rounded-[3px] bg-[var(--wp-done-mist)] wp-mono text-[var(--wp-done)] font-semibold">
+                        <span className="px-2 py-0.5 rounded-full bg-[var(--wp-done-mist)] wp-mono text-[var(--wp-done)] font-semibold">
                           {cred.configured ? "CONFIGURED" : "UNSET"}
                         </span>
                         {onDeleteCredentials && (
                           <button
                             type="button"
                             onClick={() => onDeleteCredentials(cred.scope)}
-                            className="px-2 py-0.5 rounded-[3px] border border-[var(--wp-danger)]/35 bg-[var(--wp-danger-mist)] text-[var(--wp-danger)] wp-mono cursor-pointer"
+                            className="px-2 py-0.5 rounded-full border border-[var(--wp-danger)]/35 bg-[var(--wp-danger-mist)] text-[var(--wp-danger)] wp-mono cursor-pointer"
                           >
                             Remove
                           </button>
@@ -478,7 +478,7 @@ export function ProfileMemoryModal({
 
               <form
                 onSubmit={handleCredSubmit}
-                className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3.5 space-y-3"
+                className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3.5 space-y-3"
               >
                 <div className="wp-mono font-semibold text-[var(--wp-ink)]">
                   ADD / ROTATE ATS CREDENTIAL
@@ -493,7 +493,7 @@ export function ProfileMemoryModal({
                       type="text"
                       value={credScope}
                       onChange={(e) => setCredScope(e.target.value)}
-                      className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 wp-mono text-[var(--wp-ink)]"
+                      className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 wp-mono text-[var(--wp-ink)]"
                     />
                   </div>
                   <div>
@@ -506,7 +506,7 @@ export function ProfileMemoryModal({
                       value={credEmail}
                       onChange={(e) => setCredEmail(e.target.value)}
                       placeholder="candidate@example.com"
-                      className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 wp-mono text-[var(--wp-ink)]"
+                      className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 wp-mono text-[var(--wp-ink)]"
                     />
                   </div>
                   <div>
@@ -520,14 +520,14 @@ export function ProfileMemoryModal({
                       value={credPassword}
                       onChange={(e) => setCredPassword(e.target.value)}
                       placeholder="Write-only"
-                      className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 wp-mono text-[var(--wp-ink)]"
+                      className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 wp-mono text-[var(--wp-ink)]"
                     />
                   </div>
                 </div>
                 <div className="flex justify-end">
                   <button
                     type="submit"
-                    className="tactile-btn px-4 py-1.5 rounded-[4px] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white wp-mono font-semibold cursor-pointer"
+                    className="tactile-btn px-4 py-1.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white wp-mono font-semibold cursor-pointer"
                   >
                     Save to Keyring
                   </button>
@@ -540,7 +540,7 @@ export function ProfileMemoryModal({
             <div className="space-y-4">
               <form
                 onSubmit={handleAddMemory}
-                className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3.5 space-y-2.5"
+                className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-canvas)] p-3.5 space-y-2.5"
               >
                 <div className="wp-mono font-semibold text-[var(--wp-ink)]">
                   MEMORIZE SCREENING ANSWER
@@ -551,7 +551,7 @@ export function ProfileMemoryModal({
                   value={newQuestion}
                   onChange={(e) => setNewQuestion(e.target.value)}
                   placeholder="Screening question text..."
-                  className="w-full rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 text-[var(--wp-ink)]"
+                  className="w-full rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 text-[var(--wp-ink)]"
                 />
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                   <input
@@ -560,7 +560,7 @@ export function ProfileMemoryModal({
                     value={newAnswer}
                     onChange={(e) => setNewAnswer(e.target.value)}
                     placeholder="Preferred answer..."
-                    className="sm:col-span-3 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 text-[var(--wp-ink)]"
+                    className="sm:col-span-3 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 text-[var(--wp-ink)]"
                   />
                   <input
                     type="text"
@@ -568,20 +568,20 @@ export function ProfileMemoryModal({
                     value={newScope}
                     onChange={(e) => setNewScope(e.target.value)}
                     placeholder="Scope (* or workday)"
-                    className="rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 wp-mono text-[var(--wp-ink)]"
+                    className="rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] px-2.5 py-1.5 wp-mono text-[var(--wp-ink)]"
                   />
                 </div>
                 <div className="flex justify-end">
                   <button
                     type="submit"
-                    className="tactile-btn px-3.5 py-1.5 rounded-[4px] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white wp-mono font-semibold cursor-pointer"
+                    className="tactile-btn px-3.5 py-1.5 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white wp-mono font-semibold cursor-pointer"
                   >
                     Add Answer
                   </button>
                 </div>
               </form>
 
-              <div className="rounded-[6px] border border-[var(--wp-border)] divide-y divide-[var(--wp-border)]">
+              <div className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] divide-y divide-[var(--wp-border)]">
                 {learnedAnswers.length === 0 ? (
                   <div className="p-4 text-center text-[var(--wp-muted)] wp-mono">
                     No learned answers saved yet.
@@ -602,7 +602,7 @@ export function ProfileMemoryModal({
                       <button
                         type="button"
                         onClick={() => onDeleteLearnedAnswer(item.id)}
-                        className="px-2.5 py-1 rounded-[4px] border border-[var(--wp-danger)]/35 bg-[var(--wp-danger-mist)] hover:bg-[var(--wp-danger)] hover:text-white text-[var(--wp-danger)] wp-mono cursor-pointer shrink-0 transition"
+                        className="px-2.5 py-1 rounded-[var(--wp-r-sm)] border border-[var(--wp-danger)]/35 bg-[var(--wp-danger-mist)] hover:bg-[var(--wp-danger)] hover:text-white text-[var(--wp-danger)] wp-mono cursor-pointer shrink-0 transition"
                       >
                         Delete
                       </button>

@@ -57,7 +57,7 @@ export function KanbanView({
       {errorMessage && (
         <div
           role="alert"
-          className="p-2.5 rounded-[5px] border border-[var(--wp-danger)]/40 bg-[var(--wp-danger-mist)] text-[var(--wp-danger)] text-xs wp-mono"
+          className="p-2.5 rounded-[var(--wp-r-md)] border border-[var(--wp-danger)]/40 bg-[var(--wp-danger-mist)] text-[var(--wp-danger)] text-xs wp-mono"
         >
           {errorMessage}
         </div>
@@ -71,12 +71,12 @@ export function KanbanView({
               <div
                 key={col.key}
                 data-testid={`kanban-col-${col.key}`}
-                className="rounded-[6px] border border-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden shadow-card flex flex-col"
+                className="rounded-[var(--wp-r-lg)] border border-[var(--wp-border)] bg-[var(--wp-surface)] overflow-hidden shadow-card flex flex-col"
                 style={{ borderTopWidth: "3px", borderTopColor: col.accentVar }}
               >
                 <div className="px-3.5 py-2.5 border-b border-[var(--wp-border)] bg-[var(--wp-surface)] flex items-center justify-between">
                   <span className="text-xs font-semibold text-[var(--wp-ink)]">{col.title}</span>
-                  <span className="px-2 py-0.5 rounded-[3px] bg-[var(--wp-stone)] text-xs wp-mono text-[var(--wp-smoke)] font-semibold">
+                  <span className="px-2 py-0.5 rounded-full bg-[var(--wp-stone)] text-xs wp-mono text-[var(--wp-smoke)] font-semibold">
                     {items.length}
                   </span>
                 </div>
@@ -95,7 +95,7 @@ export function KanbanView({
                       return (
                         <div
                           key={j.id}
-                          className="rounded-[5px] border border-[var(--wp-border)] bg-[var(--wp-surface)] hover:border-[var(--wp-brand)] transition overflow-hidden"
+                          className="rounded-[var(--wp-r-md)] border border-[var(--wp-border)] bg-[var(--wp-surface)] hover:border-[var(--wp-brand)] transition overflow-hidden"
                         >
                           <button
                             type="button"
@@ -136,7 +136,7 @@ export function KanbanView({
                               <button
                                 type="button"
                                 onClick={() => onTransitionStatus(j.id, "READY_FOR_REVIEW")}
-                                className="tactile-btn flex-1 py-1 px-2 rounded-[4px] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white text-xs wp-mono font-medium cursor-pointer"
+                                className="tactile-btn flex-1 py-1 px-2 rounded-[var(--wp-r-sm)] bg-[var(--wp-brand)] hover:bg-[var(--wp-brand-deep)] text-white text-xs wp-mono font-medium cursor-pointer"
                               >
                                 Promote -&gt; Review
                               </button>
@@ -146,7 +146,7 @@ export function KanbanView({
                                   onClick={() => onRejectJob(j.id)}
                                   title="Reject this job"
                                   aria-label={`Reject ${j.company} ${j.title}`}
-                                  className="tactile-btn px-2.5 py-1 rounded-[4px] border border-[var(--wp-border)] bg-[var(--wp-surface)] text-[var(--wp-muted)] text-xs wp-mono cursor-pointer hover:bg-[var(--wp-danger)] hover:border-[var(--wp-danger)] hover:text-white"
+                                  className="tactile-btn px-2.5 py-1 rounded-[var(--wp-r-sm)] border border-[var(--wp-border)] bg-[var(--wp-surface)] text-[var(--wp-muted)] text-xs wp-mono cursor-pointer hover:bg-[var(--wp-danger)] hover:border-[var(--wp-danger)] hover:text-white"
                                 >
                                   ✕
                                 </button>
@@ -159,7 +159,7 @@ export function KanbanView({
                               <button
                                 type="button"
                                 onClick={() => onTransitionStatus(j.id, "INTERVIEW")}
-                                className="tactile-btn w-full py-1 px-2 rounded-[4px] border border-[var(--wp-done)] bg-[var(--wp-surface)] hover:bg-[var(--wp-done)] hover:text-white text-[var(--wp-done)] text-xs wp-mono font-medium cursor-pointer"
+                                className="tactile-btn w-full py-1 px-2 rounded-[var(--wp-r-sm)] border border-[var(--wp-done)] bg-[var(--wp-surface)] hover:bg-[var(--wp-done)] hover:text-white text-[var(--wp-done)] text-xs wp-mono font-medium cursor-pointer"
                               >
                                 Mark Interview -&gt;
                               </button>

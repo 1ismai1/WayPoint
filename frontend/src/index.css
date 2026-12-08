@@ -2,66 +2,97 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ──────────────────────────────────────────────────────────────
+   WayPoint × Eclipse theme
+   Warm ember/rose glows (WayPoint) + violet eclipse halo (Eclipse).
+   Every colour, radius and font lives here as a token.
+   :root = "Dawn" (light, lavender + peach). .wp-dark = "Eclipse" (night).
+   ────────────────────────────────────────────────────────────── */
 :root {
-  --wp-canvas: #faf7f2;
-  --wp-surface: #ffffff;
-  --wp-stone: #f2ece4;
-  --wp-stone-hover: #eae2d7;
-  --wp-border: #e0d9d0;
-  --wp-border-strong: #cec4b7;
-  --wp-ink: #211a16;
-  --wp-smoke: #5d534b;
-  --wp-muted: #7e7368;
+  /* type */
+  --wp-font-display: "Space Grotesk", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --wp-font-body: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --wp-font-code: "DM Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  --wp-brand: #8a1862;
-  --wp-brand-deep: #6e114d;
-  --wp-brand-mist: #f8eaf3;
+  /* shape */
+  --wp-r-sm: 12px;   /* inputs, buttons */
+  --wp-r-md: 16px;   /* nav items, small cards */
+  --wp-r-lg: 26px;   /* panels, cards */
+  --wp-r-xl: 32px;   /* modals, floating rails */
 
-  --wp-done: #14635c;
-  --wp-done-mist: #e6f3f1;
+  /* surfaces */
+  --wp-canvas: #f4f0f6;
+  --wp-surface: rgba(255, 255, 255, 0.78);
+  --wp-surface-solid: #fdfcfe;
+  --wp-stone: rgba(110, 91, 240, 0.06);
+  --wp-stone-hover: rgba(110, 91, 240, 0.11);
+  --wp-border: rgba(60, 40, 110, 0.1);
+  --wp-border-strong: rgba(60, 40, 110, 0.18);
+  --wp-ink: #17131f;
+  --wp-smoke: #4f4862;
+  --wp-muted: #807894;
 
-  --wp-warn: #c47d1a;
-  --wp-warn-mist: #fcf2e1;
+  /* accent: eclipse violet */
+  --wp-brand: #6e5bf0;
+  --wp-brand-deep: #5844e0;
+  --wp-brand-mist: rgba(110, 91, 240, 0.12);
+  --wp-brand-grad: linear-gradient(100deg, #6458f0 0%, #8c63f2 55%, #b36cef 100%);
+  --wp-halo: rgba(124, 106, 245, 0.55);
 
-  --wp-danger: #b42318;
-  --wp-danger-mist: #fef3f2;
+  /* status: green ok, ember "soon", rose "this week" */
+  --wp-done: #1e9a5e;
+  --wp-done-mist: rgba(30, 154, 94, 0.12);
+  --wp-warn: #d2672a;
+  --wp-warn-mist: rgba(232, 128, 64, 0.14);
+  --wp-danger: #d23f5c;
+  --wp-danger-mist: rgba(226, 72, 104, 0.12);
 
-  --wash-base: linear-gradient(145deg, #3d082d 0%, #8a1862 48%, #4d0b39 100%);
-  --wash-r1: rgba(214, 78, 164, 0.68);
-  --wash-r2: rgba(148, 24, 104, 0.74);
-  --wash-r3: rgba(78, 10, 56, 0.84);
-  --wash-r4: rgba(232, 134, 196, 0.38);
+  /* page glows: violet up top, ember + rose low (the warmth) */
+  --wp-glow-1: rgba(140, 120, 255, 0.32);
+  --wp-glow-2: rgba(255, 160, 110, 0.26);
+  --wp-glow-3: rgba(236, 120, 170, 0.18);
 
-  --wp-shadow: 0 18px 48px rgba(47, 28, 19, 0.08);
-  --wp-shadow-sm: 0 4px 16px rgba(47, 28, 19, 0.05);
+  /* the eclipse card: always night, even in Dawn mode */
+  --wash-base: linear-gradient(150deg, #0d0b17 0%, #161128 55%, #0b0913 100%);
+  --wash-r1: rgba(118, 98, 245, 0.55);
+  --wash-r2: rgba(255, 122, 92, 0.3);
+  --wash-r3: rgba(226, 86, 150, 0.32);
+  --wash-r4: rgba(170, 150, 255, 0.22);
+
+  --wp-shadow: 0 30px 70px -20px rgba(60, 40, 120, 0.28);
+  --wp-shadow-sm: 0 10px 30px -12px rgba(60, 40, 120, 0.16);
 }
 
 .wp-dark {
-  --wp-canvas: #151210;
-  --wp-surface: #1e1916;
-  --wp-stone: #2b241f;
-  --wp-stone-hover: #352c26;
-  --wp-border: #3a312b;
-  --wp-border-strong: #4f433b;
-  --wp-ink: #f7f2ec;
-  --wp-smoke: #bdb2a7;
-  --wp-muted: #8e8277;
+  --wp-canvas: #09080f;
+  --wp-surface: rgba(22, 19, 34, 0.82);
+  --wp-surface-solid: #15121f;
+  --wp-stone: rgba(255, 255, 255, 0.05);
+  --wp-stone-hover: rgba(255, 255, 255, 0.09);
+  --wp-border: rgba(255, 255, 255, 0.08);
+  --wp-border-strong: rgba(255, 255, 255, 0.15);
+  --wp-ink: #f5f2fb;
+  --wp-smoke: #bcb5cf;
+  --wp-muted: #8a83a2;
 
-  --wp-brand: #d955aa;
-  --wp-brand-deep: #e976c0;
-  --wp-brand-mist: rgba(217, 85, 170, 0.18);
+  --wp-brand: #8b7cf8;
+  --wp-brand-deep: #a89dff;
+  --wp-brand-mist: rgba(139, 124, 248, 0.16);
+  --wp-halo: rgba(124, 106, 245, 0.7);
 
-  --wp-done: #35b0a4;
-  --wp-done-mist: rgba(53, 176, 164, 0.16);
+  --wp-done: #5fd296;
+  --wp-done-mist: rgba(95, 210, 150, 0.13);
+  --wp-warn: #f39a5c;
+  --wp-warn-mist: rgba(243, 154, 92, 0.15);
+  --wp-danger: #f2708a;
+  --wp-danger-mist: rgba(242, 112, 138, 0.14);
 
-  --wp-warn: #e8a23a;
-  --wp-warn-mist: rgba(232, 162, 58, 0.16);
+  --wp-glow-1: rgba(100, 80, 230, 0.34);
+  --wp-glow-2: rgba(220, 110, 50, 0.2);
+  --wp-glow-3: rgba(190, 70, 130, 0.14);
 
-  --wp-danger: #f97066;
-  --wp-danger-mist: rgba(249, 112, 102, 0.16);
-
-  --wp-shadow: 0 22px 54px rgba(0, 0, 0, 0.45);
-  --wp-shadow-sm: 0 6px 18px rgba(0, 0, 0, 0.28);
+  --wp-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.7);
+  --wp-shadow-sm: 0 12px 32px -14px rgba(0, 0, 0, 0.6);
 }
 
 * {
@@ -73,17 +104,30 @@ body {
   padding: 0;
   background-color: var(--wp-canvas);
   color: var(--wp-ink);
-  font-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-    Roboto, sans-serif;
+  font-family: var(--wp-font-body);
+}
+
+/* App backdrop: soft violet / ember / rose glows behind everything */
+.wp-app {
+  background-color: var(--wp-canvas);
+  background-image: radial-gradient(60rem 38rem at 12% -8%, var(--wp-glow-1), transparent 62%),
+    radial-gradient(48rem 34rem at 96% 18%, var(--wp-glow-2), transparent 60%),
+    radial-gradient(52rem 36rem at 60% 108%, var(--wp-glow-3), transparent 62%);
+  background-attachment: fixed;
 }
 
 code,
 pre,
-.font-mono,
-.wp-mono {
-  font-family: "DM Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
-    monospace;
+.font-mono {
+  font-family: var(--wp-font-code);
   font-variant-numeric: tabular-nums;
+}
+
+/* Small labels, chips, numbers: clean geometric face (Eclipse) instead of a terminal mono */
+.wp-mono {
+  font-family: var(--wp-font-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
 }
 
 .tabular-nums {
@@ -92,13 +136,16 @@ pre,
 
 .wp-display,
 .editorial-display {
-  font-family: "Inter Tight", "Inter", ui-sans-serif, system-ui, sans-serif;
-  letter-spacing: -0.03em;
+  font-family: var(--wp-font-display);
+  font-weight: 700;
+  letter-spacing: -0.025em;
   line-height: 1.08;
 }
 
 .mono-eyebrow {
-  letter-spacing: 0.08em;
+  font-family: var(--wp-font-display);
+  font-weight: 600;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
 }
 
@@ -106,6 +153,7 @@ pre,
   position: relative;
   overflow: hidden;
   background: var(--wash-base);
+  color: #f5f2fb;
 }
 
 .hero-wash::before {
@@ -140,17 +188,93 @@ pre,
   box-shadow: var(--wp-shadow);
 }
 
+/* Modals sit on a solid surface so text never fights the glow */
+.shadow-focal.bg-\[var\(--wp-surface\)\] {
+  background-color: var(--wp-surface-solid);
+}
+
 .shadow-card {
   box-shadow: var(--wp-shadow-sm);
 }
 
+/* Primary actions: violet → orchid gradient (Eclipse "Begin" button) */
+.bg-\[var\(--wp-brand\)\] {
+  background-image: var(--wp-brand-grad);
+}
+button.bg-\[var\(--wp-brand\)\] {
+  box-shadow: 0 8px 24px -10px var(--wp-halo);
+}
+button.bg-\[var\(--wp-brand\)\]:hover {
+  filter: brightness(1.08) saturate(1.05);
+}
+
+/* The eclipse: black disc, violet halo ring */
+.wp-eclipse {
+  position: relative;
+  display: inline-block;
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 42% 40%, #15121f, #000 70%);
+  box-shadow: 0 0 0 1.5px rgba(200, 190, 255, 0.85), 0 0 14px 3px var(--wp-halo),
+    0 0 34px 8px rgba(240, 140, 90, 0.18);
+}
+.wp-eclipse::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: #fff;
+  filter: blur(1.5px);
+  opacity: 0.9;
+}
+
+/* Floating glass rail (sidebar) */
+.wp-rail {
+  background: var(--wp-surface);
+  border: 1px solid var(--wp-border);
+  border-radius: var(--wp-r-xl);
+  box-shadow: var(--wp-shadow-sm);
+  backdrop-filter: blur(18px) saturate(1.2);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+}
+
+/* Active nav pill */
+.wp-pill-active {
+  background-image: var(--wp-brand-grad);
+  color: #fff;
+  box-shadow: 0 10px 26px -12px var(--wp-halo);
+}
+
+/* Big page title, Eclipse style */
+.wp-page-title {
+  font-family: var(--wp-font-display);
+  font-weight: 700;
+  font-size: 30px;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+input[type="checkbox"],
+input[type="radio"],
+progress {
+  accent-color: var(--wp-brand);
+}
+
+::selection {
+  background: var(--wp-brand-mist);
+}
+
 .tactile-btn {
   transition: transform 120ms ease, background-color 150ms ease, border-color 150ms ease,
-    color 150ms ease, box-shadow 150ms ease;
+    color 150ms ease, box-shadow 150ms ease, filter 150ms ease;
 }
 
 .tactile-btn:active {
-  transform: translateY(1px);
+  transform: translateY(1px) scale(0.99);
 }
 
 .tactile-btn:focus-visible,
