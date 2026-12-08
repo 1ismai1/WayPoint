@@ -360,13 +360,13 @@ async def test_gatekeeper_parses_fenced_json_and_defaults_unknown_term(
     assert res_ready.term_unknown is False
     assert res_ready.fit_score == 74
 
-    # 3. fit_score=65 + term_months="4" -> SCOUTED
+    # 3. fit_score=65 + term_months="4" -> REJECTED (anything under 70 is rejected)
     res_below = await gatekeeper.evaluate(
         job_title="Validation Intern (4-Month)",
         company="AMD",
         jd_text="4-month co-op in post-silicon validation.",
     )
-    assert res_below.decision == "SCOUTED"
+    assert res_below.decision == "REJECTED"
     assert res_below.term_months == "4"
     assert res_below.term_unknown is False
     assert res_below.fit_score == 65

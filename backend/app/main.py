@@ -120,6 +120,8 @@ def _reject_stale_scored_jobs(session: Session) -> None:
         )
     ).all()
     for job in stale:
+        if job.user_fit_score is not None and job.user_fit_score >= LOW_FIT_REJECT_BELOW:
+            continue  # your own grade beats the AI's
         if not is_student_role(job.title or "", job.description or ""):
             reason = "Not an intern/co-op/student role."
         elif job.fit_score < LOW_FIT_REJECT_BELOW:

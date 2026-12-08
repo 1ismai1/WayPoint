@@ -119,7 +119,7 @@ export function UserGradePanel({
       </div>
       <p className="text-xs text-[var(--wp-muted)]">
         {valid
-          ? "Your recent grades are shown to the AI as examples. Under 50 rejects the job."
+          ? "Your recent grades are shown to the AI as examples. Under 70 rejects the job."
           : "Enter a whole number from 0 to 100."}
       </p>
     </div>

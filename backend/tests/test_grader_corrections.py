@@ -76,7 +76,7 @@ async def test_capped_b_lowers_fit_score(tmp_path: Path):
     gk = Gatekeeper(llm_client=llm, profile_store=_store(tmp_path), threshold=70)
     result = await gk.evaluate("Medical Device Intern", "Hospital", "Intern. SolidWorks prototyping.")
     assert result.fit_score == 65
-    assert result.decision == "SCOUTED"
+    assert result.decision == "REJECTED"  # under 70 is rejected
 
 
 def test_posting_key_ignores_legal_suffix_and_country():

@@ -18,7 +18,7 @@ from app.db.models import Job, JobStatus
 from app.services.ats_detector import detect_ats
 from app.services.career_ops_bridge import CareerOpsBridge
 from app.services.daemon.worker import apply_gatekeeper_result
-from app.services.gatekeeper import Gatekeeper
+from app.services.gatekeeper import LOW_FIT_REJECT_BELOW, Gatekeeper
 from app.services.profile_store import ProfileStore
 from app.services.url_utils import _canonicalize_url, unwrap_and_canonicalize
 
@@ -63,7 +63,7 @@ _USER_REJECTABLE = {
     JobStatus.SKIPPED.value,
 }
 # Saving your own grade below this rejects the job for you.
-USER_GRADE_REJECT_BELOW = 50
+USER_GRADE_REJECT_BELOW = LOW_FIT_REJECT_BELOW
 
 
 def reject_by_user(job: Job, reason: str) -> bool:

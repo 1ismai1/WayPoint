@@ -775,7 +775,7 @@ export function App() {
                 ...j,
                 user_fit_score: grade,
                 user_grade_note: note || null,
-                status: grade !== null && grade < 50 ? ("REJECTED" as JobStatus) : j.status,
+                status: grade !== null && grade < 70 ? ("REJECTED" as JobStatus) : j.status,
               }
             : j
         )
@@ -1005,7 +1005,7 @@ export function App() {
               ? `Grading failed: ${status.last_grade_error}`
               : `Graded ${res?.evaluated ?? 0}: ${res?.promoted ?? 0} to review, ${
                   res?.kept_scouted ?? 0
-                } maybe, ${res?.rejected ?? 0} rejected · ${status.unscored_count ?? 0} left`
+                } term unknown, ${res?.rejected ?? 0} rejected · ${status.unscored_count ?? 0} left`
           );
           break;
         }

@@ -39,9 +39,9 @@ _STUDENT_ROLE_RE = re.compile(
     r"\bintern(?:s|ship|ships)?\b|\bco-?op\b|\bcoop\b|\bstudent\b|\bwork\s*term\b|\bplacement\b",
     re.IGNORECASE,
 )
-# Scores under this are clear mismatches: reject them instead of leaving them
-# mixed in with unscored jobs. 50-69 stays SCOUTED as a "maybe".
-LOW_FIT_REJECT_BELOW = 50
+# Anything under this is rejected (user, 2026-12-08: "any company below 70 should
+# automatically be rejected"). There is no 50-69 "maybe" band any more.
+LOW_FIT_REJECT_BELOW = 70
 
 
 # French (Quebec) and common typos: only trusted in the title, since "stage" is an
@@ -294,7 +294,7 @@ _TERM_VALUE_RE = re.compile(
     re.IGNORECASE,
 )
 # A known term the candidate doesn't take (e.g. 6 months; 3, 4 and 8 are fine) is
-# never auto-queued: it stays a "maybe" (Scouted) at most.
+# never auto-queued: capped under the bar, so it's rejected as low fit.
 TERM_MISMATCH_MAX_SCORE = 69
 
 
