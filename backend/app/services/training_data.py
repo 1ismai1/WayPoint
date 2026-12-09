@@ -15,6 +15,7 @@ import contextvars
 import json
 import logging
 import os
+import re
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -117,8 +118,8 @@ def log_field(
     field_type = str(field.get("field_type") or field.get("type") or "text")
     if field_type in _SKIP_TYPES or answer in (None, ""):
         return
-    label = " ".join(str(field.get("label") or "").split())
-    question = " ".join(str(field.get("question") or "").split())
+    label = clean_label(field.get("label"))
+    question = clean_label(field.get("question"))
     if not (label or question):
         return
     _append(
@@ -143,8 +144,26 @@ def log_field(
     )
 
 
+_NOISE = re.compile(
+    r"^(one or more results available|\d+ results? available|no results( found)?|loading\.*|searching\.*)\.?$",
+    re.I,
+)
+
+
+def is_noise_answer(text: str) -> bool:
+    """Not an answer: an icon-font glyph (SuccessFactors' empty dropdown caret)
+    or a screen-reader status line a typeahead puts in the box."""
+    real = [ch for ch in text or "" if not 0xE000 <= ord(ch) <= 0xF8FF]
+    return not any(ch.isalnum() for ch in real) or bool(_NOISE.match((text or "").strip()))
+
+
+def clean_label(text: Any) -> str:
+    """'* Primary Phone' / 'First Name:' -> 'Primary Phone' / 'First Name'."""
+    return re.sub(r"^[\s*]+|[\s*:]+$", "", " ".join(str(text or "").split()))
+
+
 def _key(text: str) -> str:
-    return " ".join((text or "").lower().split())
+    return clean_label(text).lower()
 
 
 def log_final_answers(job_id: int, finals: Iterable[dict[str, Any]], how: str = "submitted") -> dict[str, int]:
@@ -159,9 +178,9 @@ def log_final_answers(job_id: int, finals: Iterable[dict[str, Any]], how: str = 
     job = current_job() or {}
     counts = {"confirmed": 0, "corrected": 0, "human_only": 0}
     for f in finals:
-        label = " ".join(str(f.get("label") or "").split())
+        label = clean_label(f.get("label"))
         answer = str(f.get("answer") or "").strip()
-        if not label or not answer or str(f.get("field_type") or "") in _SKIP_TYPES:
+        if not label or not answer or is_noise_answer(answer) or str(f.get("field_type") or "") in _SKIP_TYPES:
             continue
         ours = filled.get(_key(label))
         if ours is None and str(f.get("field_type")) == "checkbox" and answer.lower() == "no":
@@ -200,6 +219,8 @@ def field_examples() -> list[dict[str, Any]]:
     finals: dict[tuple[Any, str], dict[str, Any]] = {}
     for row in read_jsonl("fields.jsonl"):
         k = (row.get("job_id"), _key(row.get("label") or row.get("question") or ""))
+        if is_noise_answer(str(row.get("answer") or "")):
+            continue  # junk read before this filter existed
         if row.get("kind") == "fill":
             by_key[k] = row
         elif row.get("kind") == "final":

@@ -9,6 +9,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Frame, Page, async_playwright
 
 from app.db.models import LearnedAnswer
+from app.services.training_data import is_noise_answer as _is_noise
 from app.services.auto_apply.tier1.page_inspect import _INSPECT_CONTROLS_JS
 from app.services.memory_store import MemoryStore
 
@@ -41,7 +42,7 @@ def answered_field(field: dict[str, Any]) -> dict[str, Any] | None:
         answer = "Yes" if field.get("checked") else "No"
     else:
         answer = (field.get("value") or "").strip()
-    if not answer:
+    if not answer or _is_noise(answer):
         return None
     by_question = field_type == "radio" and bool(field.get("question"))
     return {

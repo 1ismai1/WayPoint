@@ -127,3 +127,17 @@ def test_workday_chip_box_reads_the_picked_chips():
     answers = {v["label"]: v["answer"] for v in snap.values()}
     assert answers.get("How Did You Hear About Us?") == "Job Board"
     assert answers.get("I agree") == "No"
+
+
+def test_glyphs_screen_reader_text_and_star_labels():
+    from app.services.auto_apply.tier1.interventions import answered_field
+
+    assert td.is_noise_answer("") and td.is_noise_answer("One or more results available.")
+    assert not td.is_noise_answer("CAN (+1)")
+    assert answered_field({"label": "Degree", "field_type": "dropdown", "value": ""}) is None
+    td.set_current_job(12, "successfactors", "jobs.example.com")
+    td.log_field({"label": "* Primary Phone", "field_type": "text"}, "5550109999", tier=1, source="profile")
+    counts = td.log_final_answers(12, [{"label": "Primary Phone:", "answer": "5550109999"}])
+    assert counts["confirmed"] == 1
+    td.log_final_answers(12, [{"label": "Type of Business", "answer": ""}])  # old junk row
+    assert "Type of Business" not in {e["label"] for e in td.field_examples()}
