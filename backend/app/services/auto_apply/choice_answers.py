@@ -96,6 +96,30 @@ def _best_major(options: list[str], profile: Any) -> str | None:
     return scored[0][1]
 
 
+# "How did you hear about us?": LinkedIn first (user's choice, 2026-12-08),
+# then the employer's own site, then generic job boards.
+SOURCE_PREFERENCE = (
+    "LinkedIn", "Company Website", "Career Site", "Job Board", "Internet", "Other",
+)
+SOURCE_PREFERENCE_LOWER = (
+    "linkedin", "company website", "career site", "careers site", "careers website",
+    "corporate website", "company career", "website", "job board", "internet", "online", "other",
+)
+
+_CA_PROVINCE_NAMES = {
+    "AB": "Alberta", "BC": "British Columbia", "MB": "Manitoba", "NB": "New Brunswick",
+    "NL": "Newfoundland and Labrador", "NS": "Nova Scotia", "NT": "Northwest Territories",
+    "NU": "Nunavut", "ON": "Ontario", "PE": "Prince Edward Island", "QC": "Quebec",
+    "SK": "Saskatchewan", "YT": "Yukon",
+}
+
+
+def expand_region(value: Any) -> Any:
+    """"ON" -> "Ontario" for dropdowns that list full province names."""
+    text = str(value or "").strip()
+    return _CA_PROVINCE_NAMES.get(text.upper(), value) if len(text) == 2 else value
+
+
 def answer_choice(question: str, options: list[str], profile: Any, today: date | None = None) -> str | None:
     """The option (exact label from `options`) the profile answers, or None."""
     q = _norm(question)
@@ -116,8 +140,7 @@ def answer_choice(question: str, options: list[str], profile: Any, today: date |
 
     if re.search(r"how did you (first )?(hear|learn|find out)|where did you (hear|find|learn)|source of (application|referral)"
                  r"|how did you find (this|the|our)", q):
-        for want in ("company website", "career site", "careers site", "careers website", "corporate website",
-                     "company career", "website", "linkedin", "job board", "internet", "online", "other"):
+        for want in SOURCE_PREFERENCE_LOWER:
             hit = _pick_containing(opts, want)
             if hit:
                 return hit

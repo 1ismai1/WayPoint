@@ -277,7 +277,7 @@ async def test_workday_button_dropdowns_and_source_prompt_are_filled(
     tmp_path, base_url, stores, resume, profile
 ):
     profile.country = "Canada"
-    profile.province_state = "Ontario"
+    profile.province_state = "ON"  # the list says "Ontario"
     manager, port, result = await _run_fill(
         tmp_path, stores, resume, profile, f"{base_url}/workday_like_my_information.html"
     )
@@ -288,7 +288,7 @@ async def test_workday_button_dropdowns_and_source_prompt_are_filled(
             assert (await page.locator("#address--countryRegion").inner_text()).strip() == "Ontario"
             assert (await page.locator("#phoneNumber--phoneType").inner_text()).strip() == "Mobile"
             chips = await page.locator('[data-automation-id="selectedItem"]').all_inner_texts()
-            assert chips == ["Company Website"]
+            assert chips == ["LinkedIn"]  # found by searching; a stale popup was ignored
             assert await page.locator("#name--legalName--firstName").input_value() == "Alex"
             assert await page.evaluate("() => window.__submitted") is False
         finally:
@@ -321,7 +321,7 @@ async def test_successfactors_application_form_is_filled(
             assert await val('[id="109:_input"]') == "Canada"  # was Bolivia
             assert await val('[id="81:_input"]') == "I prefer not to disclose"
             assert await val('[id="95:_write"]') == "Canada"
-            assert await val('[id="142:_input"]') == "CNH Website"
+            assert await val('[id="142:_input"]') == "LinkedIn"
             assert await val('[id="149:_input"]') == "No"
             assert await val('[id="229:_txtFld"]') == "Alex Test"  # e-signature = full name
             assert await val('[id="155:_txtFld"]') == ""  # nobody referred you

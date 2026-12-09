@@ -35,6 +35,10 @@
       <label for="phoneNumber--phoneNumber">Phone Number<abbr title="required">*</abbr></label>
       <input type="text" id="phoneNumber--phoneNumber" data-automation-id="phone-number" aria-required="true">
     </div>
+    <!-- A popup the previous field left open (ADI: the phone-code list): must never be read as another field's options -->
+    <div id="stale" style="position:absolute; left:600px; top:40px; background:#fff; border:1px solid #999">
+      <ul role="listbox"><li role="option">Canada (+1)</li><li role="option">United States of America (+1)</li></ul>
+    </div>
     <button type="button" data-automation-id="bottom-navigation-next-button" onclick="window.__next = true">Save and Continue</button>
   </form>
   <script>
@@ -79,6 +83,12 @@
       search.value = ''; closeLists();
     }
     search.addEventListener('click', () => openList(search, Object.keys(PROMPT), pickSource));
+    // Typing searches every leaf (Workday shows a flat result list).
+    const LEAVES = ['Company Website', 'Indeed', 'LinkedIn', 'Referral'];
+    search.addEventListener('input', () => {
+      const q = search.value.toLowerCase();
+      openList(search, LEAVES.filter((l) => l.toLowerCase().includes(q)), pickSource);
+    });
     search.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLists(); });
   </script>
 </body></html>

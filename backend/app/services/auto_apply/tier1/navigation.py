@@ -31,6 +31,16 @@ from app.services.profile_store import CandidateProfile
 logger = logging.getLogger(__name__)
 
 
+_LOOKS_LIKE_AUTH_PAGE_JS = """
+() => {
+  const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const head = Array.from(document.querySelectorAll('h1, h2, [data-automation-id="pageHeader"]'))
+    .filter(vis).map((h) => h.textContent || '').join(' ').toLowerCase();
+  const pws = Array.from(document.querySelectorAll('input[type="password"]')).filter(vis).length;
+  return pws === 1 || /(create account|sign in|log ?in|register)/.test(head);
+}
+"""
+
 GENERIC_MAX_STEPS = 12
 ENTRY_MAX_HOPS = 3
 
@@ -165,6 +175,7 @@ class NavigationMixin:
         guest_clicked = False
         email_signin_clicked = False
         google_signin_tried = False
+        auth_waits = 0
         cookie_dismissed = False
 
         for _ in range(GENERIC_MAX_STEPS):
@@ -340,6 +351,15 @@ class NavigationMixin:
                 # Nothing we recognise as Apply: fill whatever is on the page.
 
             if stop_at_form:
+                # Workday draws its Create Account page in pieces: the email box
+                # shows before the password boxes. Give a page that looks like
+                # a sign-in / create-account page a moment to finish, so the
+                # account step sees both passwords instead of filling the email
+                # only (ADI, 2026-12-08).
+                if auth_waits < 5 and await root.evaluate(_LOOKS_LIKE_AUTH_PAGE_JS):
+                    auth_waits += 1
+                    await page.wait_for_timeout(1000)
+                    continue
                 break
 
             step_filled, remaining = await self._fill_visible_fields(

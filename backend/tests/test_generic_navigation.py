@@ -575,3 +575,47 @@ async def test_fields_revealed_by_earlier_answers_get_filled(tmp_path, base_url,
             await p.stop()
     finally:
         await manager.close()
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["Create Account", "Sign In", "Log in", "Register", "Sign up", "Continue with Google",
+     "Next", "Save and Continue", "Continue", "Verify"],
+)
+def test_guard_never_blocks_signin_account_or_next_buttons(label):
+    from app.services.auto_apply.guardrails import is_submit_control
+
+    assert not is_submit_control(label, control_type="submit")
+    assert not is_submit_control(label, control_type="submit", step_name="My Information")
+
+
+def test_guard_still_blocks_the_final_submit():
+    from app.services.auto_apply.guardrails import is_submit_control
+
+    assert is_submit_control("Submit application", control_type="submit")
+    assert is_submit_control("Submit", control_type="submit", step_name="Review")
+    assert is_submit_control("Send application")
+    assert is_submit_control("Next", automation_id="bottom-navigation-next-button", step_name="Review")
+
+
+@pytest.mark.asyncio
+async def test_dom_guard_lets_create_account_click_through(base_url):
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(args=["--no-sandbox"])
+        try:
+            page = await browser.new_page()
+            await page.set_content(
+                "<h2>Create Account</h2><form onsubmit=\"event.preventDefault(); window.__made = true;\">"
+                "<input type=password><button type=submit>Create Account</button></form>"
+                "<button type=submit id=final onclick=\"window.__final = true\">Submit application</button>"
+            )
+            await install_dom_submit_guard(page)
+            await page.click("text=Create Account >> nth=1")
+            assert await page.evaluate("() => window.__made") is True
+            await check_dom_guard_triggered(page)  # no raise
+            await page.click("#final")
+            assert await page.evaluate("() => !!window.__final") is False
+            with pytest.raises(SubmitGuardrailTriggered):
+                await check_dom_guard_triggered(page)
+        finally:
+            await browser.close()

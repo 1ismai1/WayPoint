@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html><head><title>Create Account</title></head>
+<body>
+  <h2>Create Account</h2>
+  <label for="em">Email Address *</label><input id="em" type="email" data-automation-id="email">
+  <div id="pws"></div>
+  <script>
+    // Workday draws the page in pieces: the password boxes arrive ~2s after the email box.
+    setTimeout(() => {
+      document.getElementById('pws').innerHTML =
+        '<label for="pw">Password *</label><input id="pw" type="password" data-automation-id="password">' +
+        '<label for="pw2">Verify New Password *</label><input id="pw2" type="password" data-automation-id="verifyPassword">' +
+        '<label><input type="checkbox" id="tos"> Yes, I confirm that I have read the privacy notice.</label>' +
+        '<button type="submit" id="go" data-automation-id="createAccountSubmitButton" onclick="create(event)">Create Account</button>';
+    }, 2000);
+    function create(e) {
+      e.preventDefault();
+      const g = (id) => document.getElementById(id);
+      if (!g('tos').checked || !g('pw').value || g('pw').value !== g('pw2').value) return;
+      window.__created = { email: g('em').value, pw: g('pw').value };
+      location.href = 'acct_check_email.html';
+    }
+  </script>
+</body></html>

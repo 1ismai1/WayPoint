@@ -220,7 +220,16 @@ _DOM_SUBMIT_GUARD_JS = """
     'sign in',
     'log in',
     'login',
+    'create account',
+    'create an account',
+    'sign up',
+    'register',
+    'join',
+    'verify',
+    'save',
+    'get started',
   ]);
+  const finalishRe = /\\b(apply|send|finish|finali[sz]e|confirm|complete|done|submit|agree\\s+and)\\b/;
   const reviewTokens = ['review', 'summary', 'confirm submission'];
 
   const norm = (s) => (s || '').trim().toLowerCase().replace(/\\s+/g, ' ');
@@ -296,7 +305,8 @@ _DOM_SUBMIT_GUARD_JS = """
     const allowEntry = Boolean(window.__wpAllowEntryApply);
     if (allowEntry && isEntryApplyJS(label)) return false;
     const nLabel = norm(label);
-    // Signing in with Google sends nothing (user allowed it).
+    // Signing in / creating an account / Google sign-in send no application.
+    if (/^(?:create (?:an )?account|(?:sign|log) ?in|login|sign ?up|register|(?:sign in|continue) with email)$/.test(nLabel)) return false;
     if (/^(?:(?:sign|log) ?in|login|continue|sign ?up|register|create (?:an )?account)? ?(?:with|using|via) google$/.test(nLabel)) return false;
     const nAutoId = (autoId || '').trim().toLowerCase();
     const nStep = norm(stepName);
@@ -307,7 +317,9 @@ _DOM_SUBMIT_GUARD_JS = """
     if (nAutoId === 'bottom-navigation-next-button') return isReview;
     if (nType === 'submit') {
       if (isReview) return true;
-      return !nonFinalLabels.has(nLabel);
+      // Only a final-sounding label is the Submit; Create Account / Sign In /
+      // Next / Save and Continue are never blocked.
+      return !nonFinalLabels.has(nLabel) && finalishRe.test(nLabel);
     }
     return false;
   };

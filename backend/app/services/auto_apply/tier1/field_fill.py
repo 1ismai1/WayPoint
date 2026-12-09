@@ -12,7 +12,12 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Frame, Page, async_playwright
 
 from app.services.ats_detector import ATSType
-from app.services.auto_apply.choice_answers import answer_choice, match_option
+from app.services.auto_apply.choice_answers import (
+    SOURCE_PREFERENCE,
+    answer_choice,
+    expand_region,
+    match_option,
+)
 from app.services.auto_apply.tier1.page_inspect import _INSPECT_CONTROLS_JS
 from app.services.auto_apply.tier1.successfactors import upload_resume_via_widget
 from app.services.auto_apply.tier1.profile_values import (
@@ -111,6 +116,7 @@ class FieldFillMixin:
         (SuccessFactors draws them asynchronously) is never read by mistake.
         wait_ms: keep looking that long for the list to render."""
         scope = root
+        scoped = False
         if locator is not None:
             try:
                 list_id = await locator.evaluate(
@@ -120,6 +126,17 @@ class FieldFillMixin:
                 list_id = ""
             if list_id and " " not in list_id:
                 scope = root.locator(f'[id="{list_id}"]')
+                scoped = True
+        if not scoped:
+            # Workday has one "active list" at a time: never read another
+            # dropdown's leftover popup (ADI: How-did-you-hear read the
+            # province list, Province read the phone-code list).
+            active = root.locator('[data-automation-id="activeListContainer"]:visible').last
+            try:
+                if await active.count():
+                    scope = active
+            except PlaywrightError:
+                pass
         options = scope.locator('[role="option"]:visible')
         waited = 0
         while True:
@@ -131,9 +148,21 @@ class FieldFillMixin:
         texts = [re.sub(r"\s+", " ", (await options.nth(k).inner_text()) or "").strip() for k in range(n)]
         return options, texts
 
+    async def _close_open_lists(self, page: Any) -> None:
+        """Escape any dropdown popup left open by the previous field."""
+        try:
+            for _ in range(2):
+                if not await page.locator('[role="option"]:visible').count():
+                    return
+                await page.keyboard.press("Escape")
+                await page.wait_for_timeout(150)
+        except PlaywrightError:
+            pass
+
     async def _dropdown_options(self, root: Any, locator: Any) -> list[str]:
         """Open a custom dropdown, read its options, close it. [] for search-as-you-type lists."""
         try:
+            await self._close_open_lists(locator.page)
             await locator.click(timeout=2000)
             await locator.page.wait_for_timeout(300)
             _, texts = await self._visible_options(root, locator, wait_ms=2500)
@@ -173,6 +202,7 @@ class FieldFillMixin:
                 "(el) => el.tagName === 'BUTTON' ? 'button' : (el.getAttribute('data-automation-id') === 'searchBox' ? 'prompt' : 'input')"
             )
             chips_before = await _prompt_chips(locator) if kind == "prompt" else []
+            await self._close_open_lists(page)
             await locator.click(timeout=3000)
             await page.wait_for_timeout(300)
             options, texts = await self._visible_options(root, locator, wait_ms=2500)
@@ -348,6 +378,7 @@ class FieldFillMixin:
                         x for x in (field.get("section", ""), field.get("label", "")) if x
                     )
                     options = await self._dropdown_options(root, locator)
+                    hint = expand_region(hint) if hint else hint
                     direct = match_option(options, str(hint)) if (hint and options) else None
                     chosen = answer_choice(question, options, profile) if options else None
                     if direct:
@@ -359,6 +390,10 @@ class FieldFillMixin:
                         searchable = await _is_text_input(locator)
                         typed = str(hint) if hint else None
                         tries = [typed, chosen] if searchable else [chosen, typed]
+                        if re.search(r"how did you (first )?(hear|learn|find)|where did you (hear|find)|source", question, re.I):
+                            # LinkedIn first (user's choice); a category list
+                            # (Workday prompt) is searched for it by typing.
+                            tries = list(SOURCE_PREFERENCE) if searchable else [chosen, *SOURCE_PREFERENCE]
                     done = False
                     for pick in dict.fromkeys(t for t in tries if t):
                         if await self._choose_dropdown(root, locator, pick):

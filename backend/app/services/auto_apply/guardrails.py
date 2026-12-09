@@ -38,6 +38,29 @@ _NON_FINAL_WIZARD_LABELS = frozenset(
         "sign in",
         "log in",
         "login",
+        "create account",
+        "create an account",
+        "sign up",
+        "register",
+        "join",
+        "verify",
+        "save",
+        "get started",
+    }
+)
+
+# A submit-type button with a label we don't know is only the final Submit when
+# the words say so. Account creation, sign-in, Next, Save and Continue and the
+# like are never blocked (user rule, 2026-12-08); the real Submit is still
+# caught by _SUBMIT_LABEL_PATTERNS and by the Review step.
+_FINALISH_LABEL_RE = re.compile(
+    r"\b(apply|send|finish|finali[sz]e|confirm|complete|done|submit|agree\s+and)\b"
+)
+
+_ACCOUNT_LABELS = frozenset(
+    {
+        "create account", "create an account", "sign in", "log in", "login",
+        "sign up", "register", "sign in with email", "continue with email",
     }
 )
 
@@ -62,22 +85,31 @@ def is_submit_control(
 
     is_review_step = any(token in norm_step for token in _REVIEW_STEP_TOKENS)
 
+    # Signing in / creating an account / Google sign-in send no application:
+    # never blocked, even when a progress bar mentions "Review".
+    if norm_label in _ACCOUNT_LABELS or _GOOGLE_SIGNIN_LABEL_RE.match(norm_label):
+        return False
+
     if any(pattern.search(norm_label) for pattern in _SUBMIT_LABEL_PATTERNS):
         return True
 
     if norm_auto_id == "bottom-navigation-next-button":
         if is_review_step:
             return True
-        # Unknown step: a submit-type control is only safe with a known wizard label.
-        return norm_type == "submit" and norm_label not in _NON_FINAL_WIZARD_LABELS
+        # Unknown step: only a final-sounding submit-type control is blocked.
+        return (
+            norm_type == "submit"
+            and norm_label not in _NON_FINAL_WIZARD_LABELS
+            and bool(_FINALISH_LABEL_RE.search(norm_label))
+        )
 
-    if _GOOGLE_SIGNIN_LABEL_RE.match(norm_label):
-        return False  # signing in with Google sends nothing (user allowed it)
 
     if norm_type == "submit":
         if is_review_step:
             return True
-        return norm_label not in _NON_FINAL_WIZARD_LABELS
+        return norm_label not in _NON_FINAL_WIZARD_LABELS and bool(
+            _FINALISH_LABEL_RE.search(norm_label)
+        )
 
     return False
 

@@ -307,3 +307,31 @@ async def test_workday_account_exists_error_is_reported_and_login_dropped(
         assert creds.get_credentials("127.0.0.1") is None
     finally:
         await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_workday_signup_with_late_password_boxes_fills_both_passwords(
+    tmp_path, base_url, stores, resume, profile
+):
+    """ADI: the email box showed first, Tier 1 filled it and stopped, and the
+    agent then clicked Create Account with both password boxes empty."""
+    from app.services.auto_apply.browser_manager import BrowserManager
+
+    memory, creds = stores
+    port = _free_port()
+    manager = BrowserManager(cdp_port=port, user_data_dir=tmp_path / "bp", headless=True)
+    filler = Tier1PlaywrightFiller(memory, creds, inbox_verifier=None)
+    try:
+        async with manager.acquire_session() as cdp_url:
+            result = await filler.fill(
+                cdp_url=cdp_url, job_url=f"{base_url}/wd_acct_signup_late.html",
+                ats_type="workday", resume_path=resume, profile=profile,
+                tenant_host="127.0.0.1",
+            )
+        notes = " | ".join(result.notes)
+        assert "creating the account" in notes, notes
+        assert result.page_url and "acct_check_email.html" in result.page_url
+        saved = creds.get_credentials("127.0.0.1")
+        assert saved is not None and saved[1]  # the generated password was used
+    finally:
+        await manager.close()
