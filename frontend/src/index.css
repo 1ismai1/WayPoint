@@ -404,3 +404,22 @@ progress {
     animation: none !important;
   }
 }
+
+/* Themed scrollbars: thin, rounded, follow the active theme */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--wp-border-strong) transparent;
+}
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: var(--wp-border-strong);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--wp-muted);
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-corner { background: transparent; }
