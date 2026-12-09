@@ -46,9 +46,11 @@ _EMPTY_ADD_SECTIONS_JS = """
   const out = [];
   const buttons = Array.from(document.querySelectorAll('button, [role="button"]')).filter(vis);
   for (const b of buttons) {
-    const text = (b.innerText || '').replace(/\\s+/g, ' ').trim();
+    // SuccessFactors puts an icon-font glyph before the word ("\\ue1f6 Add").
+    const text = (b.innerText || '').replace(/[\\ue000-\\uf8ff]/g, '').replace(/\\s+/g, ' ').trim();
     const aria = (b.getAttribute('aria-label') || '').trim();
-    if (!/^add$/i.test(text) && !/^add\\b/i.test(aria)) continue;
+    const title = (b.getAttribute('title') || '').trim();
+    if (!/^\\+?\\s*add$/i.test(text) && !/^add\\b/i.test(aria) && !/^add new row$/i.test(title)) continue;
     if (/another/i.test(text + ' ' + aria)) continue;
     let heading = '';
     let box = null;

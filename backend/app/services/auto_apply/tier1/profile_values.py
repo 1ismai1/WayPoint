@@ -85,6 +85,25 @@ def _is_current_job_end(field: dict[str, Any], profile: CandidateProfile) -> boo
     return bool(re.search(r"\bend\b", meta)) and _is_employment_field(field, meta)
 
 
+def _date_text(field: dict[str, Any], year: str, month: int) -> str | None:
+    """A whole date for one date box (SuccessFactors "End Date" MM/DD/YYYY),
+    in the format its placeholder or type shows. None when it shows none."""
+    if field.get("field_type") == "date" or (field.get("type") or "") == "date":
+        return f"{year}-{month:02d}-01"
+    ph = re.sub(r"\s+", "", str(field.get("placeholder") or "")).lower()
+    if re.fullmatch(r"mm/dd/yy(yy)?", ph):
+        return f"{month:02d}/01/{year}"
+    if re.fullmatch(r"dd/mm/yy(yy)?", ph):
+        return f"01/{month:02d}/{year}"
+    if re.fullmatch(r"dd\.mm\.yy(yy)?", ph):
+        return f"01.{month:02d}.{year}"
+    if re.fullmatch(r"yyyy-mm-dd", ph):
+        return f"{year}-{month:02d}-01"
+    if re.fullmatch(r"mm/yy(yy)?", ph):
+        return f"{month:02d}/{year}"
+    return None
+
+
 def _employment_value(field: dict[str, Any], meta: str, profile: CandidateProfile) -> Any:
     """Answer from the current job, or _NOT_JOB when the field isn't about employment."""
     if not profile.current_employer or not _is_employment_field(field, meta):
@@ -107,7 +126,7 @@ def _employment_value(field: dict[str, Any], meta: str, profile: CandidateProfil
             return f"{month:02d}"
         if "year" in meta:
             return year
-        return f"{month:02d}/{year}"
+        return _date_text(field, year, month) or f"{month:02d}/{year}"
     if re.search(r"\b(end|to)\b", meta) and profile.currently_employed:
         return None
     return _NOT_JOB
@@ -132,14 +151,28 @@ def _education_value(field: dict[str, Any], meta: str, profile: CandidateProfile
             return None
         if "month" in meta:
             return f"{int(grad.group(2)):02d}"
+        if "year" not in meta:
+            whole = _date_text(field, grad.group(1), int(grad.group(2)))
+            if whole:
+                return whole
         return grad.group(1)
     if re.search(r"first year attended|\bfrom\b|\bstart\b", meta):
         # Start year: set education_start (YYYY or YYYY-MM) in the profile,
         # else a 4-year degree before graduation is assumed.
-        start = re.match(r"(\d{4})", str(getattr(profile, "education_start", "") or ""))
+        start = re.match(r"(\d{4})(?:-(\d{1,2}))?", str(getattr(profile, "education_start", "") or ""))
         if start:
-            return start.group(1)
-        return str(int(grad.group(1)) - 4) if grad else None
+            year, month = start.group(1), int(start.group(2) or 9)
+        elif grad:
+            year, month = str(int(grad.group(1)) - 4), 9
+        else:
+            return None
+        if "year" not in meta and "month" not in meta:
+            whole = _date_text(field, year, month)
+            if whole:
+                return whole
+        if "month" in meta:
+            return f"{month:02d}"
+        return year
     if re.search(r"field of study|major|discipline|area of study", meta):
         return profile.major or None
     if re.search(r"\bdegree\b", meta):

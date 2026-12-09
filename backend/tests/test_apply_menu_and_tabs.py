@@ -386,3 +386,47 @@ async def test_workday_my_experience_adds_and_fills_rows(
         assert result.remaining_fields == [], result.remaining_fields
     finally:
         await manager.close()
+
+
+# ---- SuccessFactors: icon-glyph "Add" buttons on empty sections -------------
+
+
+@pytest.mark.asyncio
+async def test_successfactors_adds_and_fills_education_and_language_rows(
+    tmp_path, base_url, stores, resume, profile
+):
+    profile.current_employer = "Example Bistro"
+    profile.current_job_title = "Line Cook"
+    profile.current_job_start = "2025-09"
+    profile.currently_employed = True
+    profile.university = "Example University"
+    profile.degree = "Bachelor of Engineering"
+    profile.major = "Computer Engineering"
+    profile.graduation_date = "2029-05"
+    profile.languages = "English"
+    manager, port, result = await _run_fill(
+        tmp_path, stores, resume, profile, f"{base_url}/sf_like_add_rows.html"
+    )
+    try:
+        notes = " | ".join(result.notes)
+        p, browser, page = await _page_with(port, "sf_like_add_rows.html")
+        try:
+            val = lambda sel: page.locator(sel).input_value()  # noqa: E731
+            assert await page.evaluate("() => window.__adds") == {"work": 1, "edu": 1, "lang": 1}, notes
+            assert await val("#edu-school") == "Example University"
+            assert await val("#edu-degree") == "Bachelor of Engineering"
+            assert await val("#edu-major") == "Computer Engineering"
+            assert await val("#edu-end") == "05/01/2029"
+            assert await val("#edu-start") == "09/01/2025"
+            assert await val("#lang-language") == "English"
+            assert await val("#lang-speaking") == "Fluent"
+            assert await val("#lang-writing") == "Fluent"
+            assert await val("#work-employer") == "Example Bistro"
+            assert await val("#work-start") == "09/01/2025"
+            assert await page.evaluate("() => window.__geo") is False
+            assert await page.evaluate("() => window.__submitted") is False
+        finally:
+            await browser.close()
+            await p.stop()
+    finally:
+        await manager.close()

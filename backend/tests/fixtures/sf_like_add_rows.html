@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html><head><title>Career Opportunities: Apply for Embedded Co-op</title>
+<style>.sfoverlaycontainer{position:absolute;background:#fff;border:1px solid #888;z-index:10040}.sapIcon{font-family:serif}</style></head>
+<body>
+  <h1>Apply for Embedded Co-op</h1>
+  <div class="rcmFormSection"><h2>Profile Information</h2>
+    <label for="60:_txtFld">Legal First Name</label><input name="firstName" id="60:_txtFld" type="text" aria-required="true">
+  </div>
+  <!-- SuccessFactors RCM: empty sections with an icon-glyph "Add" button. Rows
+       appear a moment after the click (like juic's _addRow). -->
+  <div id="125:section" class="rcmFormSection row">
+    <h2 class="sectionTitle"><button type="button" class="topBar"><span>Work Experiences</span></button></h2>
+    <div class="sectionContent" id="work-rows"><div class="noItemsInSection">There are no items in this section.</div>
+      <div class="btnRowWrapper"><div tabindex="0" role="button" title="Add new row" class="addRowButton" data-sec="work"><span class="addRowIcon sapIcon" role="presentation">&#xe1f6;</span> Add<span class="hiddenAriaContent" aria-label="Work Experiences"></span></div></div>
+    </div>
+  </div>
+  <div id="127:section" class="rcmFormSection row">
+    <h2 class="sectionTitle"><button type="button" class="topBar"><span>Education</span></button></h2>
+    <div class="sectionContent" id="edu-rows"><div class="noItemsInSection">There are no items in this section.</div>
+      <div class="btnRowWrapper"><div tabindex="0" role="button" title="Add new row" class="addRowButton" data-sec="edu"><span class="addRowIcon sapIcon" role="presentation">&#xe1f6;</span> Add<span class="hiddenAriaContent" aria-label="Education"></span></div></div>
+    </div>
+  </div>
+  <div id="129:section" class="rcmFormSection row">
+    <h2 class="sectionTitle"><button type="button" class="topBar"><span>Geographic Mobility</span></button></h2>
+    <div class="sectionContent" id="geo-rows"><div class="noItemsInSection">There are no items in this section.</div>
+      <div class="btnRowWrapper"><div tabindex="0" role="button" title="Add new row" class="addRowButton" onclick="window.__geo = true"><span class="addRowIcon sapIcon" role="presentation">&#xe1f6;</span> Add</div></div>
+    </div>
+  </div>
+  <div id="131:section" class="rcmFormSection row">
+    <h2 class="sectionTitle"><button type="button" class="topBar"><span>Language Skills</span></button></h2>
+    <div class="sectionContent" id="lang-rows"><div class="noItemsInSection">There are no items in this section.</div>
+      <div class="btnRowWrapper"><div tabindex="0" role="button" title="Add new row" class="addRowButton" data-sec="lang"><span class="addRowIcon sapIcon" role="presentation">&#xe1f6;</span> Add<span class="hiddenAriaContent" aria-label="Language Skills"></span></div></div>
+    </div>
+  </div>
+  <button type="button" onclick="window.__submitted = true">Apply</button>
+  <script>
+    window.__submitted = false; window.__geo = false; window.__adds = {work: 0, edu: 0, lang: 0};
+    const LISTS = {
+      'edu-degree': ['No Selection', 'High School Diploma', "Associate's Degree", 'Bachelor of Arts', 'Bachelor of Engineering', 'Master of Engineering'],
+      'lang-language': ['No Selection', 'Arabic', 'English', 'French', 'German'],
+      'lang-speaking': ['No Selection', 'Basic', 'Intermediate', 'Fluent', 'Native'],
+      'lang-writing': ['No Selection', 'Basic', 'Intermediate', 'Fluent', 'Native'],
+    };
+    function close() { document.querySelectorAll('.sfoverlaycontainer').forEach((n) => n.remove()); }
+    function picklist(id) {
+      const input = document.getElementById(id);
+      const listId = id + ':_listSelect';
+      const open = () => {
+        const q = input.value.trim().toLowerCase();
+        const all = LISTS[id];
+        const items = q ? all.filter((x) => x.toLowerCase().includes(q)) : all;
+        setTimeout(() => {
+          close();
+          const box = document.createElement('div'); box.className = 'sfoverlaycontainer';
+          const r = input.getBoundingClientRect();
+          box.style.left = r.left + 'px'; box.style.top = (r.bottom + window.scrollY) + 'px';
+          const ul = document.createElement('ul'); ul.id = listId; ul.setAttribute('role', 'listbox');
+          items.forEach((it) => {
+            const li = document.createElement('li'); li.setAttribute('role', 'option');
+            li.innerHTML = '<a title="' + it + '">' + it + '</a>';
+            li.onclick = () => { input.value = it === 'No Selection' ? '' : it; close(); };
+            ul.appendChild(li);
+          });
+          box.appendChild(ul); document.body.appendChild(box);
+        }, 200);
+      };
+      input.addEventListener('click', open);
+      input.addEventListener('keyup', (e) => { if (e.key !== 'Escape') open(); });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+    }
+    const combo = (id, label) =>
+      '<label for="' + id + '">' + label + '</label><input id="' + id + '" aria-label="' + label + '" type="text" placeholder="No Selection" role="combobox" aria-controls="' + id + ':_listSelect" class="rcmpaginatedselectinput">';
+    const text = (id, label, ph) =>
+      '<label for="' + id + '">' + label + '</label><input id="' + id + '" type="text"' + (ph ? ' placeholder="' + ph + '"' : '') + '>';
+    const ROWS = {
+      work: () => text('work-employer', 'Employer') + text('work-title', 'Job Title') + text('work-start', 'Start Date', 'MM/DD/YYYY'),
+      edu: () => text('edu-school', 'School') + combo('edu-degree', 'Degree') + text('edu-major', 'Major')
+        + text('edu-start', 'Start Date', 'MM/DD/YYYY') + text('edu-end', 'End Date', 'MM/DD/YYYY'),
+      lang: () => combo('lang-language', 'Language') + combo('lang-speaking', 'Speaking Proficiency') + combo('lang-writing', 'Writing Proficiency'),
+    };
+    document.querySelectorAll('.addRowButton[data-sec]').forEach((b) => b.addEventListener('click', () => {
+      const sec = b.dataset.sec;
+      window.__adds[sec] += 1;
+      if (window.__adds[sec] > 1) return;  // a second Add would make a second row
+      setTimeout(() => {
+        const box = document.getElementById(sec === 'work' ? 'work-rows' : sec + '-rows');
+        box.querySelector('.noItemsInSection').remove();
+        const row = document.createElement('div'); row.className = 'rcmFormRow';
+        row.innerHTML = ROWS[sec]();
+        box.insertBefore(row, box.querySelector('.btnRowWrapper'));
+        row.querySelectorAll('input[role=combobox]').forEach((i) => picklist(i.id));
+      }, 500);
+    }));
+  </script>
+</body></html>
