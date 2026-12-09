@@ -169,6 +169,21 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
     job = _employment_value(field, meta, profile)
     if job is not _NOT_JOB:
         return job
+    # Optional second values never repeat the main one (EnerSys / SuccessFactors
+    # copied the full name into Middle Name, the address into Line 2, the phone
+    # into Alternate Phone).
+    if re.search(r"\bmiddle\b", meta):
+        return getattr(profile, "middle_name", "") or None
+    if re.search(r"address (line )?2|address2|addressline2|\b(apt|apartment|suite|unit)\b|line 2", meta):
+        return getattr(profile, "address_line2", "") or None
+    if re.search(r"\b(phone|telephone|mobile|cell)\b", meta) and re.search(
+        r"\b(alternat\w*|secondary|second|other|additional|backup|work|business|office|fax)\b|phone ?2\b", meta
+    ):
+        return None
+    # "Have you been employed by <company>?": a question about past jobs there,
+    # not your city or employer (open text: leave it for the human / AI tiers).
+    if re.search(r"(been|previously|ever|formerly) (been )?(employed|worked)|employed by|worked (for|at)\b|former employee", meta):
+        return None
     # Someone else's name: a referrer, reference, emergency contact or manager.
     if re.search(r"\breferr|\breference|emergency|recruiter|\bmanager|supervisor|relative|spouse|employee'?s? name", meta):
         return None
@@ -245,6 +260,10 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
     # Specific address parts first: Workday ids look like addressSection_city.
     if re.search(r"\bcity\b", meta):
         return profile.city or None
+    # "Country/Region" is the country; Workday's id "countryRegion" with label
+    # "Province or Territory" is the province, so go by the label here.
+    if re.search(r"\bcountry\b", label) and not re.search(r"province|state|territor", label):
+        return profile.country or None
     if re.search(r"\b(province|state|region)\b", meta) and "united states" not in meta:
         return profile.province_state or None
     if re.search(r"\b(postal|zip)\b", meta):
