@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { TelemetrySnapshot, WorkspaceView } from "../types";
+import type { Job } from "../types";
+import { JobSearch } from "./JobSearch";
 import { formatEta } from "./TelemetryDrawer";
 
 interface TopBarProps {
@@ -12,6 +14,8 @@ interface TopBarProps {
   darkTheme: boolean;
   telemetry: TelemetrySnapshot | null;
   telemetryDrawerOpen: boolean;
+  jobs: Job[];
+  onOpenJob: (jobId: number) => void;
   onToggleTelemetryDrawer: () => void;
   onToggleDarkTheme: () => void;
   onToggleAutopilot: () => void;
@@ -28,6 +32,8 @@ export function TopBar({
   darkTheme,
   telemetry,
   telemetryDrawerOpen,
+  jobs,
+  onOpenJob,
   onToggleTelemetryDrawer,
   onToggleDarkTheme,
   onToggleAutopilot,
@@ -97,6 +103,7 @@ export function TopBar({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
+        <JobSearch jobs={jobs} onOpenJob={onOpenJob} />
         <button
           type="button"
           onClick={onToggleTelemetryDrawer}

@@ -1148,6 +1148,13 @@ export function App() {
             darkTheme={darkTheme}
             telemetry={telemetry}
             telemetryDrawerOpen={telemetryDrawerOpen}
+            jobs={jobs}
+            onOpenJob={(id) => {
+              setSelectedJobId(id);
+              setActiveView("queue");
+              setAuthPreview(false);
+              setStageStep(1);
+            }}
             onToggleTelemetryDrawer={() => setTelemetryDrawerOpen((v) => !v)}
             onToggleDarkTheme={handleToggleDarkTheme}
             onToggleAutopilot={handleToggleAutopilot}

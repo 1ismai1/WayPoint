@@ -43,7 +43,7 @@ export function KanbanView({
   onRejectJob,
 }: KanbanViewProps) {
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4 h-[calc(100vh-9rem)] min-h-[420px]">
       <p className="text-sm text-[var(--wp-muted)] px-1">
         Click a card to open it.
         {scoringPending > 0 ? ` ${scoringPending} jobs will be scored on the next scan.` : ""}
@@ -58,17 +58,17 @@ export function KanbanView({
         </div>
       )}
 
-      <div className="overflow-x-auto pb-2">
-        <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-3 min-w-[940px] xl:min-w-0">
+      <div className="overflow-x-auto flex-1 min-h-0 pb-2">
+        <div className="grid grid-flow-col auto-cols-[minmax(210px,1fr)] gap-3 h-full">
           {KANBAN_COLUMNS.map((col) => {
             const items = jobs.filter((j) => col.statuses.includes(j.status));
             return (
               <div
                 key={col.key}
                 data-testid={`kanban-col-${col.key}`}
-                className="rounded-[var(--wp-r-lg)] bg-[var(--wp-stone)] flex flex-col"
+                className="rounded-[var(--wp-r-lg)] bg-[var(--wp-stone)] flex flex-col min-h-0 h-full"
               >
-                <div className="px-3.5 pt-3 pb-2 flex items-center gap-2">
+                <div className="px-3.5 pt-3 pb-2 flex items-center gap-2 shrink-0">
                   <span
                     className="w-2 h-2 rounded-full shrink-0"
                     style={{ backgroundColor: col.accentVar }}
@@ -78,7 +78,7 @@ export function KanbanView({
                   <span className="text-sm text-[var(--wp-muted)] tabular-nums">{items.length}</span>
                 </div>
 
-                <div className="p-2 pt-0 space-y-2 min-h-[180px] flex-1">
+                <div className="p-2 pt-0 space-y-2 flex-1 min-h-0 overflow-y-auto">
                   {items.length === 0 ? (
                     <div className="text-xs text-[var(--wp-muted)] py-8 text-center">Nothing here</div>
                   ) : (
