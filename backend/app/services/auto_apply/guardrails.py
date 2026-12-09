@@ -41,6 +41,10 @@ _NON_FINAL_WIZARD_LABELS = frozenset(
     }
 )
 
+_GOOGLE_SIGNIN_LABEL_RE = re.compile(
+    r"^(?:(?:sign|log) ?in|login|continue|sign ?up|register|create (?:an )?account)? ?(?:with|using|via) google$"
+)
+
 _REVIEW_STEP_TOKENS = ("review", "summary", "confirm submission")
 
 
@@ -66,6 +70,9 @@ def is_submit_control(
             return True
         # Unknown step: a submit-type control is only safe with a known wizard label.
         return norm_type == "submit" and norm_label not in _NON_FINAL_WIZARD_LABELS
+
+    if _GOOGLE_SIGNIN_LABEL_RE.match(norm_label):
+        return False  # signing in with Google sends nothing (user allowed it)
 
     if norm_type == "submit":
         if is_review_step:

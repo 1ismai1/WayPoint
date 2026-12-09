@@ -449,7 +449,10 @@ async def generate_tailored_pdf(request: Request, job_id: int) -> dict[str, Any]
     }
 
 
-_HOST_PREFIXES = {"www", "careers", "career", "jobs", "job", "apply", "en", "boards", "join"}
+_HOST_PREFIXES = {
+    "www", "careers", "career", "jobs", "job", "apply", "en", "boards", "join",
+    "recruiting", "recruit", "hire", "talent", "external", "ats",
+}
 
 
 def _company_from_url(url: str) -> str:

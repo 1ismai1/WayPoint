@@ -19,7 +19,7 @@ from typing import Any
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
-from app.services.auto_apply.page_picker import pick_work_page_sync
+from app.services.auto_apply.page_picker import pick_work_page
 from app.services.auto_apply.tier1.page_inspect import _INSPECT_CONTROLS_JS
 
 logger = logging.getLogger(__name__)
@@ -38,14 +38,24 @@ def _redact(text: str, secrets: list[str]) -> str:
     return text
 
 
-async def _snapshot_page(cdp_url: str, page_url: str | None, out: Path) -> dict[str, Any]:
+async def _snapshot_page(
+    cdp_url: str,
+    page_url: str | None,
+    out: Path,
+    job_url: str | None = None,
+    last_target_id: str | None = None,
+) -> dict[str, Any]:
     """Screenshot + HTML + inspected fields of the form's tab. Never clicks anything."""
     info: dict[str, Any] = {"page_found": False}
     async with async_playwright() as p:
         browser = await p.chromium.connect_over_cdp(cdp_url)
         try:
             pages = [pg for ctx in browser.contexts for pg in ctx.pages]
-            page = pick_work_page_sync(pages, page_url)
+            # Same ranking Resume uses: the tab the run last worked in, then its
+            # last URL, then a tab with form fields, then the job's own site.
+            page = await pick_work_page(
+                pages, job_url=job_url, last_url=page_url, last_target_id=last_target_id
+            )
             if page is None:
                 return info
             info.update(page_found=True, page_url=page.url)
@@ -93,6 +103,7 @@ async def write_failure_report(
     user_note: str = "",
     secrets: list[str] | None = None,
     reports_dir: Path | None = None,
+    last_target_id: str | None = None,
 ) -> Path:
     """Write one report folder and return its path. Snapshot errors are
     recorded in report.json, never raised."""
@@ -105,7 +116,11 @@ async def write_failure_report(
     snap: dict[str, Any] = {}
     if cdp_url:
         try:
-            snap = await _snapshot_page(cdp_url, page_url, out)
+            snap = await _snapshot_page(
+                cdp_url, page_url, out,
+                job_url=str(job.get("url") or "") or None,
+                last_target_id=last_target_id,
+            )
         except Exception as exc:  # noqa: BLE001 - a report without a snapshot still helps
             snap = {"snapshot_error": repr(exc)}
     html = snap.pop("html", "")

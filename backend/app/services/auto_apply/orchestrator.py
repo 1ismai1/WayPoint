@@ -696,6 +696,7 @@ class AutoApplyOrchestrator:
             tier1=t1,
             user_note=user_note,
             secrets=secrets,
+            last_target_id=self.last_tab.get(job_id, (None, None))[0],
         )
 
     async def _tier1_fill(self, job_id: int, **kwargs: Any) -> Any:

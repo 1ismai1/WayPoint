@@ -18,6 +18,7 @@ from app.services.auto_apply.guardrails import (
     is_submit_control,
 )
 from app.services.auto_apply.tier1.account_flow import _DETECT_SIGNUP_FORM_JS
+from app.services.auto_apply.tier1.google_signin import _FIND_GOOGLE_SIGNIN_JS
 from app.services.auto_apply.tier1.page_inspect import (
     _DISMISS_COOKIE_JS,
     _FIND_EMAIL_SIGNIN_OPTION_JS,
@@ -163,6 +164,7 @@ class NavigationMixin:
         captcha_noted = False
         guest_clicked = False
         email_signin_clicked = False
+        google_signin_tried = False
         cookie_dismissed = False
 
         for _ in range(GENERIC_MAX_STEPS):
@@ -221,6 +223,23 @@ class NavigationMixin:
                     context, page, root, '[data-wp-email-signin="1"]', ats_type
                 )
                 continue
+
+            # No saved login for this site but it offers "Continue with Google":
+            # use the Chrome profile's Google login (never types a password).
+            if (
+                not google_signin_tried
+                and not email_option
+                and self.credential_store is not None
+                and self.credential_store.get_credentials(tenant_host) is None
+            ):
+                google_label = await root.evaluate(_FIND_GOOGLE_SIGNIN_JS)
+                if google_label:
+                    google_signin_tried = True
+                    page, gate = await self._google_signin(context, page, root, profile)
+                    if gate is not None:
+                        return page, filled_total, remaining, reached_review, gate
+                    entry_hops = 0
+                    continue
 
             signup = await root.evaluate(_DETECT_SIGNUP_FORM_JS)
             if signup.get("found") and not self._has_site_login(tenant_host):

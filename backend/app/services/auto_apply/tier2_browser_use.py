@@ -296,6 +296,8 @@ _DOM_SUBMIT_GUARD_JS = """
     const allowEntry = Boolean(window.__wpAllowEntryApply);
     if (allowEntry && isEntryApplyJS(label)) return false;
     const nLabel = norm(label);
+    // Signing in with Google sends nothing (user allowed it).
+    if (/^(?:(?:sign|log) ?in|login|continue|sign ?up|register|create (?:an )?account)? ?(?:with|using|via) google$/.test(nLabel)) return false;
     const nAutoId = (autoId || '').trim().toLowerCase();
     const nStep = norm(stepName);
     const nType = (controlType || '').trim().toLowerCase();

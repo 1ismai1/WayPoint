@@ -30,6 +30,7 @@ from app.services.auto_apply.tier1.account_flow import (
     AccountFlowMixin,
     _generate_password,
 )
+from app.services.auto_apply.tier1.google_signin import GoogleSigninMixin
 from app.services.auto_apply.tier1.field_fill import FieldFillMixin
 from app.services.auto_apply.tier1.interventions import capture_user_interventions
 from app.services.auto_apply.tier1.navigation import (
@@ -85,7 +86,9 @@ class Tier1Result(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
-class Tier1PlaywrightFiller(AccountFlowMixin, NavigationMixin, WorkdayMixin, FieldFillMixin):
+class Tier1PlaywrightFiller(
+    AccountFlowMixin, GoogleSigninMixin, NavigationMixin, WorkdayMixin, FieldFillMixin
+):
     """Deterministic sub-3s Playwright fast-filler for known ATS forms."""
 
     def __init__(

@@ -66,3 +66,34 @@ def test_which_events_count_as_failures():
     assert not fail(2, "awaiting_submit", {})
     assert not fail(3, "awaiting_submit", {})
     assert not fail(9, "tier1_start", {})
+
+
+@pytest.mark.asyncio
+async def test_report_snapshots_the_jobs_tab_not_a_stale_one(tmp_path, base_url):  # noqa: F811
+    """Old tabs (an earlier job's form) must not be photographed for this job."""
+    port = _free_port()
+    manager = BrowserManager(cdp_port=port, user_data_dir=tmp_path / "bp", headless=True)
+    try:
+        async with manager.acquire_session() as cdp_url:
+            p = await async_playwright().start()
+            browser = await p.chromium.connect_over_cdp(cdp_url)
+            ctx = browser.contexts[0]
+            job_tab = await ctx.new_page()
+            await job_tab.goto(f"{base_url}/workday_like_my_information.html")
+            stale = await ctx.new_page()  # newer, no fields, other page
+            await stale.goto(f"{base_url}/sf_like_posting.html")
+            await browser.close()
+            await p.stop()
+            out = await write_failure_report(
+                cdp_url=cdp_url,
+                page_url=None,
+                job={"id": 8, "company": "X", "url": f"{base_url}/workday_like_my_information.html"},
+                reason="no tab known",
+                stage="error",
+                trace=[],
+                reports_dir=tmp_path / "reports",
+            )
+    finally:
+        await manager.close()
+    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    assert report["snapshot"]["page_url"].endswith("workday_like_my_information.html")
