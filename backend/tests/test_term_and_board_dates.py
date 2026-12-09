@@ -211,3 +211,34 @@ def test_startup_keeps_job_capped_by_old_6_month_rule(tmp_path):
         _reject_stale_scored_jobs(session)
         statuses = {j.url[-1]: j.status for j in session.query(Job).all()}
         assert statuses == {"1": JobStatus.SCOUTED.value, "2": JobStatus.REJECTED.value}
+
+
+def test_successfactors_posting_start_date_month_first_on_us_pages():
+    from app.services.posting_date_finder import numeric_date
+
+    page = (
+        '<html lang="en-US"><span class="joblayouttoken-label">Posting Start Date: </span> '
+        '<span xml:lang="en-US" lang="en-US">10/9/26 </span></html>'
+    )
+    assert date_from_html(page, TODAY) == "2026-10-09"  # Bombardier, en_US: Oct 9
+    assert date_from_html(page.replace("en-US", "en-GB"), TODAY) == "2026-09-10"
+    # No locale: a reading in the future is dropped, otherwise month first.
+    assert numeric_date("12/11/26", TODAY) == "2026-11-12"
+    assert numeric_date("25/11/2026", TODAY) == "2026-11-25"
+    assert numeric_date("10/9/26", TODAY) == "2026-10-09"
+    assert date_from_html("<p>Start date: 1/5/26</p>", TODAY) is None
+
+
+@pytest.mark.asyncio
+async def test_indeed_dated_job_on_employer_url_gets_employer_date(tmp_path):
+    page = '<html lang="en-US"><span>Posting Start Date: </span><span lang="en-US">10/9/26</span></html>'
+    worker, sf = _worker(tmp_path, page)
+    with sf() as session:
+        session.add(Job(
+            url="https://careers.example.com/job/16247-en_US/", source="jobspy:indeed", title="Intern",
+            company="Acme", status=JobStatus.AWAITING_SUBMIT.value, posted_at="2026-12-08",
+        ))
+        session.commit()
+    await worker.backfill_posted_dates()
+    with sf() as session:
+        assert session.query(Job).one().posted_at == "2026-10-09"

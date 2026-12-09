@@ -78,10 +78,53 @@ _DAY_MON_YEAR_RE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?[\s-]+" + _MON + r",?
 _LABELLED_DATE_RE = re.compile(
     r"(?<![A-Za-z])(?<!start )(?<!end )(?<!closing )(?<!close )(?<!expiry )(?<!expiration )"
     r"(?<!application )(?<!deadline )(?<!updated )(?<!effective )"
-    r"(?:date\s+posted|posting\s+date|posted\s+date|posted\s+on|date\s+published|published\s+on|posted|date)"
+    r"(?:date\s+posted|posting\s+start\s+date|posting\s+date|job\s+posting\s+date|posted\s+date|posted\s+on|"
+    r"date\s+published|published\s+on|date\s+de\s+publication|date\s+d.affichage|publi[ée]e?\s+le|posted|date)"
     r"\s*:?\s*([^\n<]{6,40})",
     re.I,
 )
+
+
+# "10/9/26", "09.10.2026", "9-10-2026": order depends on the page's locale.
+_NUMERIC_DATE_RE = re.compile(r"^\s*(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})\b")
+_LANG_RE = re.compile(r'\blang=["\']([a-z]{2})[-_]([A-Za-z]{2})["\']', re.I)
+_URL_LOCALE_RE = re.compile(r"[/_-]([a-z]{2})[_-]([A-Z]{2})(?:[/?#]|$)")
+# Locales that write month first (SuccessFactors en_US: "10/9/26" = Oct 9).
+_MONTH_FIRST = {"US", "PH", "FM", "MH", "PW"}
+
+
+def page_month_first(page: str, url: str | None = None) -> bool | None:
+    """True = M/D/Y, False = D/M/Y, None = unknown, from the page's lang tags / URL locale."""
+    countries = [m.group(2).upper() for m in _LANG_RE.finditer(page[:400_000])]
+    if url:
+        m = _URL_LOCALE_RE.search(urlparse(url).path)
+        if m:
+            countries.insert(0, m.group(2).upper())
+    for country in countries:
+        return country in _MONTH_FIRST
+    return None
+
+
+def numeric_date(text: str, today: date | None = None, month_first: bool | None = None) -> str | None:
+    """'10/9/26' → 2026-10-09 (M/D on US pages). With no locale, a reading that lands in
+    the future or is impossible is dropped; if both fit, month-first wins (most ATSs)."""
+    today = today or _today()
+    m = _NUMERIC_DATE_RE.match(text or "")
+    if not m:
+        return None
+    a, b, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if year < 100:
+        year += 2000
+    readings = []
+    order = [(a, b), (b, a)] if month_first is not False else [(b, a), (a, b)]
+    for month, day in order:
+        try:
+            readings.append(_sane(date(year, month, day), today))
+        except ValueError:
+            readings.append(None)
+    if month_first is not None:
+        return readings[0]
+    return readings[0] or readings[1]
 
 
 def board_dated(source: str | None, url: str | None, listing_url: str | None) -> bool:
@@ -180,7 +223,7 @@ def _walk_json_ld(node: Any) -> Iterable[dict[str, Any]]:
                 yield from _walk_json_ld(node[key])
 
 
-def date_from_html(html_text: str, today: date | None = None) -> str | None:
+def date_from_html(html_text: str, today: date | None = None, url: str | None = None) -> str | None:
     """Posting date from a job page's HTML, or None."""
     today = today or _today()
     page = html_text[:800_000]
@@ -219,10 +262,17 @@ def date_from_html(html_text: str, today: date | None = None) -> str | None:
         found = relative_to_date(m.group(1), today)
         if found:
             return found
+    month_first: bool | None = None
     for m in _LABELLED_DATE_RE.finditer(text):
         value = m.group(1)
         if _ISO_DATE_RE.match(value.strip()) or _written_date(value[:30]) is not None:
             found = normalize_date(value[:30], today)
+            if found:
+                return found
+        elif _NUMERIC_DATE_RE.match(value):
+            if month_first is None:
+                month_first = page_month_first(page, url)
+            found = numeric_date(value, today, month_first)
             if found:
                 return found
     return None
@@ -309,7 +359,7 @@ async def find_posted_date(
             r = await client.get(url, follow_redirects=True)
             r.raise_for_status()
             if "html" in r.headers.get("content-type", "html").lower():
-                found = date_from_html(r.text, today)
+                found = date_from_html(r.text, today, str(r.url))
                 if found:
                     return found
         except Exception as exc:  # noqa: BLE001
