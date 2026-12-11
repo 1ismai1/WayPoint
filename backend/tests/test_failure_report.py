@@ -97,3 +97,16 @@ async def test_report_snapshots_the_jobs_tab_not_a_stale_one(tmp_path, base_url)
         await manager.close()
     report = json.loads((out / "report.json").read_text(encoding="utf-8"))
     assert report["snapshot"]["page_url"].endswith("workday_like_my_information.html")
+
+
+def test_page_html_never_keeps_password_values():
+    from app.services.auto_apply.failure_report import _hide_password_values
+
+    html = (
+        '<input type="text" data-automation-id="email" value="a@example.com">'
+        '<input type="password" width="100%" data-automation-id="password" value="Secret2027!" id="p">'
+        "<input type=password value='x!y'>"
+    )
+    out = _hide_password_values(html)
+    assert "Secret2027!" not in out and "x!y" not in out
+    assert 'value="a@example.com"' in out and 'id="p"' in out

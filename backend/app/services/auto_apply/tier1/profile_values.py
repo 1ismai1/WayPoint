@@ -182,6 +182,21 @@ def _education_value(field: dict[str, Any], meta: str, profile: CandidateProfile
     return _NOT_JOB
 
 
+_BOT_TRAP_RE = re.compile(
+    r"for robots|robots only|do not enter if|honeypot|beecatcher", re.I
+)
+
+
+def _is_bot_trap(field: dict[str, Any]) -> bool:
+    """Workday's hidden "beecatcher" box ("Enter website. This input is for
+    robots only..."): anything typed there marks the visitor as a bot, and
+    Workday then quietly ignores Create Account / Sign In."""
+    meta = " ".join(
+        str(field.get(k) or "") for k in ("label", "name", "id", "automation_id", "question")
+    )
+    return bool(_BOT_TRAP_RE.search(meta))
+
+
 def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> str | None:
     label = _norm(field.get("label", ""))
     raw_attrs = [field.get("name", ""), field.get("id", ""), field.get("automation_id", "")]

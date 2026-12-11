@@ -21,6 +21,7 @@ from app.services.auto_apply.choice_answers import (
 from app.services.auto_apply.tier1.page_inspect import _INSPECT_CONTROLS_JS
 from app.services.auto_apply.tier1.successfactors import upload_resume_via_widget
 from app.services.auto_apply.tier1.profile_values import (
+    _is_bot_trap,
     _is_current_job_end,
     _is_non_resume_file_slot,
     _match_select_option,
@@ -365,6 +366,8 @@ class FieldFillMixin:
         for field in fields:
             field_type = field.get("field_type", "")
             token = field["token"]
+            if _is_bot_trap(field):
+                continue  # never type into Workday's robot trap (not even from memory)
             if _is_current_job_end(field, profile):
                 continue  # still working there: no end date
             locator = await _live_locator(root, token, field)

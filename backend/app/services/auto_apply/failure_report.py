@@ -33,6 +33,16 @@ def _slug(text: str, limit: int = 40) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "-", text or "").strip("-")[:limit] or "job"
 
 
+_PW_INPUT_RE = re.compile(r"<input\b[^>]*\btype=[\"']?password[^>]*>", re.I)
+_VALUE_ATTR_RE = re.compile(r"\svalue=(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
+
+
+def _hide_password_values(html: str) -> str:
+    """page.html kept a just-generated account password in the password box's
+    value (not yet in the saved-login list that _redact knows)."""
+    return _PW_INPUT_RE.sub(lambda m: _VALUE_ATTR_RE.sub("", m.group(0)), html)
+
+
 def _redact(text: str, secrets: list[str]) -> str:
     for secret in secrets:
         if secret and len(secret) >= 4:
@@ -127,7 +137,9 @@ async def write_failure_report(
             snap = {"snapshot_error": repr(exc)}
     html = snap.pop("html", "")
     if html:
-        (out / "page.html").write_text(_redact(html, secrets), encoding="utf-8")
+        (out / "page.html").write_text(
+            _redact(_hide_password_values(html), secrets), encoding="utf-8"
+        )
     frames = snap.pop("frames", None)
     if frames is not None:
         (out / "fields.json").write_text(
