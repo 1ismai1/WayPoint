@@ -209,7 +209,7 @@ export function LiveCdpStage({
 
         {runError && !simRunning && (
           <div className="m-3.5 mb-0 p-3 rounded-[var(--wp-r-md)] bg-[var(--wp-danger-mist)] text-[var(--wp-danger)] text-sm space-y-2">
-            <div className="font-semibold">Couldn't start</div>
+            <div className="font-semibold">{runError.startsWith("Auto-fill stopped") ? "Auto-fill stopped" : "Couldn't start"}</div>
             <p className="leading-relaxed">{runError}</p>
             <button
               type="button"

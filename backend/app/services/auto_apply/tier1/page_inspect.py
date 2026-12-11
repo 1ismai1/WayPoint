@@ -109,12 +109,25 @@ _INSPECT_CONTROLS_JS = """
     const token = `wp-f-${idx++}`;
     el.setAttribute('data-wp-field-id', token);
 
-    const rawLabel = getLabelText(el);
+    let rawLabel = getLabelText(el);
+    // Upload widgets label the hidden file box with its button text ("Attach");
+    // the real question sits on the group (Greenhouse "Please upload a copy of
+    // your unofficial transcript *", which got the resume before).
+    const group = el.closest('[role="group"][aria-labelledby], fieldset');
+    const genericUpload = /^(attach|upload|browse|choose( a)? file|select( a)? file)?$/i;
+    if (inputType === 'file' && group && genericUpload.test(rawLabel.trim())) {
+      const gl = group.tagName === 'FIELDSET'
+        ? group.querySelector('legend')
+        : document.getElementById(group.getAttribute('aria-labelledby').split(/\\s+/)[0]);
+      const gt = gl ? gl.textContent.replace(/\\s+/g, ' ').trim() : '';
+      if (gt) rawLabel = gt;
+    }
     const cleanLabel = rawLabel.replace(/\\s*\\*\\s*$/, '').trim();
     const required = Boolean(
       el.required ||
       el.getAttribute('aria-required') === 'true' ||
-      rawLabel.includes('*')
+      rawLabel.includes('*') ||
+      (inputType === 'file' && group && group.getAttribute('aria-required') === 'true')
     );
 
     const item = {

@@ -366,7 +366,12 @@ class FieldFillMixin:
             token = field["token"]
             if _is_current_job_end(field, profile):
                 continue  # still working there: no end date
-            locator = root.locator(f'[data-wp-field-id="{token}"]')
+            locator = await _live_locator(root, token, field)
+            if locator is None:
+                # The page re-drew this box after an earlier answer (Greenhouse
+                # re-renders the form once the resume is attached). The next
+                # look-again pass picks it up; waiting 30s on it crashed the run.
+                continue
 
             if field_type == "password":
                 continue
@@ -433,9 +438,13 @@ class FieldFillMixin:
                 ).lower()
                 is_non_resume_upload = _is_non_resume_file_slot(file_meta)
                 if not is_non_resume_upload and not field.get("has_file") and resume_path.is_file():
-                    await locator.set_input_files(str(resume_path))
-                    filled_count += 1
-                elif field.get("required") and not field.get("has_file"):
+                    try:
+                        await locator.set_input_files(str(resume_path), timeout=8000)
+                        filled_count += 1
+                    except PlaywrightError as exc:
+                        self._note(f"Couldn't attach the resume to '{field.get('label') or field.get('id')}': {str(exc).splitlines()[0]}")
+                    continue
+                if field.get("required") and not field.get("has_file"):
                     remaining.append(
                         {
                             "label": field.get("label", ""),
@@ -495,20 +504,17 @@ class FieldFillMixin:
                                 o["value"] for o in field["options"] if o.get("text") == hit
                             )
                     if option_val is not None:
-                        await locator.select_option(value=option_val)
-                        did_fill = True
+                        did_fill = await _try(locator.select_option(value=option_val, timeout=8000))
                 elif field_type == "checkbox":
                     if _norm(resolved) in {"yes", "true", "1", "checked"}:
-                        await locator.check()
-                        did_fill = True
+                        did_fill = await _try(locator.check(timeout=8000))
                 elif field_type == "radio":
                     if field.get("label", "") == resolved:
                         if await self._click_radio(locator):
                             did_fill = True
                             answered_groups.add(group_key)
                 else:
-                    await locator.fill(str(resolved))
-                    did_fill = True
+                    did_fill = await _try(locator.fill(str(resolved), timeout=8000))
 
             if did_fill:
                 filled_count += 1
@@ -571,6 +577,34 @@ _REMOVE_CHIPS_JS = """
   return removed;
 }
 """
+
+
+async def _try(action: Any) -> bool:
+    """Run one fill action; a box that went away or is covered is left for the
+    next pass / the AI tiers instead of failing the whole run."""
+    try:
+        await action
+        return True
+    except PlaywrightError as exc:
+        logger.info("Tier 1 action skipped: %s", str(exc).splitlines()[0])
+        return False
+
+
+async def _live_locator(root: Any, token: str, field: dict[str, Any]) -> Any | None:
+    """The box tagged at inspect time, or the same box found by its id when the
+    page re-drew it (the tag is gone). None when neither is on the page."""
+    locator = root.locator(f'[data-wp-field-id="{token}"]')
+    try:
+        if await locator.count():
+            return locator
+        el_id = field.get("id") or ""
+        if el_id:
+            by_id = root.locator('[id="' + el_id.replace('"', '\\"') + '"]')
+            if await by_id.count() == 1:
+                return by_id
+    except PlaywrightError:
+        pass
+    return None
 
 
 async def _prompt_chips(locator: Any) -> list[str]:

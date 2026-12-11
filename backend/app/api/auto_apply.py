@@ -97,6 +97,12 @@ async def stream_auto_apply_events(request: Request) -> StreamingResponse:
     )
 
 
+def _stopped_message(exc: Exception) -> str:
+    """One readable line for the UI instead of a bare "Request failed (500)"."""
+    first = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+    return f"Auto-fill stopped part way: {first[:200]} (see the live trace; a failure report was saved)."
+
+
 @router.post("/{job_id}")
 async def start_auto_apply(request: Request, job_id: int) -> dict:
     """Start Tier 1 + optional Tier 2 auto-apply execution for a READY_FOR_REVIEW job."""
@@ -130,6 +136,10 @@ async def start_auto_apply(request: Request, job_id: int) -> dict:
         await orchestrator.run_job(job_id, db_session_factory)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001  (the trace + failure report have the details)
+        raise HTTPException(status_code=500, detail=_stopped_message(exc)) from exc
 
     with db_session_factory() as session:
         updated = session.get(Job, job_id)
@@ -153,6 +163,10 @@ async def resume_auto_apply(request: Request, job_id: int) -> dict:
         await orchestrator.resume_job(job_id, db_session_factory)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001  (the trace + failure report have the details)
+        raise HTTPException(status_code=500, detail=_stopped_message(exc)) from exc
 
     with db_session_factory() as session:
         updated = session.get(Job, job_id)

@@ -1,0 +1,48 @@
+<!doctype html>
+<html><head><title>Greenhouse-like uploads</title></head>
+<body>
+<form id="application" onsubmit="window.__submitted = true; return false;">
+  <label for="first_name">First Name *</label><input id="first_name" required>
+  <div class="field-wrapper" id="resume-slot">
+    <div role="group" aria-labelledby="upload-label-resume" aria-required="true" class="file-upload">
+      <div id="upload-label-resume" class="label upload-label">Resume/CV <span class="required">*</span></div>
+      <button type="button">Attach</button><label class="visually-hidden" for="resume">Attach</label>
+      <input id="resume" class="visually-hidden" type="file" style="position:absolute;left:-9999px">
+    </div>
+  </div>
+  <div id="rest"></div>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+// Like Greenhouse (React): attaching the resume swaps its box for a file chip
+// and re-draws the rest of the form, so every box after it is a new element.
+const REST = `
+  <div class="field-wrapper">
+    <div role="group" aria-labelledby="upload-label-cover_letter" aria-required="false" class="file-upload">
+      <div id="upload-label-cover_letter" class="label upload-label">Cover Letter</div>
+      <button type="button">Attach</button><label class="visually-hidden" for="cover_letter">Attach</label>
+      <input id="cover_letter" type="file" style="position:absolute;left:-9999px">
+    </div>
+  </div>
+  <label for="level">Current level of education pursuing *</label>
+  <select id="level" required><option value="">Select...</option><option>High School</option><option>Bachelor's Degree</option><option>Master's Degree</option></select>
+  <label for="gpa">What is your current cumulative GPA or overall academic score? *</label>
+  <input id="gpa" type="text" required>
+  <div class="field-wrapper">
+    <div role="group" aria-labelledby="upload-label-question_9001" aria-required="true" class="file-upload">
+      <div id="upload-label-question_9001" class="label upload-label">Please upload a copy of your unofficial transcript. <span class="required">*</span></div>
+      <button type="button">Attach</button><label class="visually-hidden" for="question_9001">Attach</label>
+      <input id="question_9001" type="file" style="position:absolute;left:-9999px">
+    </div>
+  </div>`;
+const rest = document.getElementById('rest');
+rest.innerHTML = REST;
+window.__redraws = 0;
+document.getElementById('resume').addEventListener('change', (e) => {
+  const name = e.target.files[0] ? e.target.files[0].name : '';
+  document.getElementById('resume-slot').innerHTML = `<div class="chip" id="resume-chip">${name}</div>`;
+  rest.innerHTML = REST;
+  window.__redraws += 1;
+});
+</script>
+</body></html>

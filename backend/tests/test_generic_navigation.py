@@ -619,3 +619,35 @@ async def test_dom_guard_lets_create_account_click_through(base_url):
                 await check_dom_guard_triggered(page)
         finally:
             await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_greenhouse_redraw_after_resume_and_transcript_slot(
+    tmp_path, base_url, stores, resume, profile
+):
+    """Tenstorrent (Greenhouse): attaching the resume re-draws the form, so the
+    boxes tagged before it are new elements. The run used to wait 30s on a gone
+    box and fail with a 500; the transcript slot (labelled "Attach") got the resume."""
+    profile.degree = "B.Eng. Computer Engineering"
+    profile.gpa = "3.7/4.0"
+    manager, port, result = await _run_fill(
+        tmp_path, stores, resume, profile, f"{base_url}/greenhouse_like_uploads.html"
+    )
+    try:
+        p, browser, page = await _page_with(port, "greenhouse_like_uploads.html")
+        try:
+            assert await page.evaluate("() => window.__redraws") == 1
+            assert await page.locator("#resume-chip").inner_text() == "resume.pdf"
+            assert await page.locator("#gpa").input_value() == "3.7/4.0"
+            assert await page.locator("#level").input_value() == "Bachelor's Degree"
+            assert await page.evaluate("() => document.getElementById('question_9001').files.length") == 0
+            assert await page.evaluate("() => document.getElementById('cover_letter').files.length") == 0
+            assert await page.evaluate("() => window.__submitted") is not True
+        finally:
+            await browser.close()
+            await p.stop()
+        left = {f["id"]: f for f in result.remaining_fields}
+        assert "question_9001" in left
+        assert "transcript" in left["question_9001"]["label"].lower()
+    finally:
+        await manager.close()
