@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html><head><title>My Information</title></head>
+<body>
+  <!-- Cisco Workday "My Information" (2026-12-11), as left after Tier 2 answered
+       the Cisco-employee question. Save and Continue refuses a 10-digit phone
+       extension, like Workday's own validation. -->
+  <h2 data-automation-id="stepTitle" id="title">My Information</h2>
+  <form onsubmit="event.preventDefault(); window.__submitted = true;">
+    <fieldset>
+      <legend>Have you ever been issued a Cisco Employee ID or Cisco email address?<abbr title="required">*</abbr></legend>
+      <label><input type="radio" name="ciscoEmployee" value="yes"> Yes</label>
+      <label><input type="radio" name="ciscoEmployee" value="no" checked> No</label>
+    </fieldset>
+    <div>
+      <label for="name--legalName--firstName">First Name<abbr title="required">*</abbr></label>
+      <input type="text" id="name--legalName--firstName" aria-required="true">
+    </div>
+    <div>
+      <label for="phoneNumber--phoneNumber">Phone Number<abbr title="required">*</abbr></label>
+      <input type="text" id="phoneNumber--phoneNumber" aria-required="true">
+    </div>
+    <div>
+      <label for="phoneNumber--extension">Phone Extension</label>
+      <input type="text" id="phoneNumber--extension">
+    </div>
+    <div style="position:absolute; left:-5000px">
+      <label for="beecatcher">Enter website. This input is for robots only, do not enter if you're human.</label>
+      <input type="text" id="beecatcher" name="website">
+    </div>
+    <div data-automation-id="errorBanner" id="err" style="display:none"></div>
+    <button type="button" data-automation-id="bottom-navigation-next-button" id="next">Save and Continue</button>
+  </form>
+  <script>
+    window.__submitted = false; window.__nextClicks = 0;
+    document.getElementById('next').addEventListener('click', () => {
+      window.__nextClicks += 1;
+      const ext = document.getElementById('phoneNumber--extension').value;
+      const err = document.getElementById('err');
+      if (ext.length > 5) { err.style.display = 'block'; err.textContent = 'Phone Extension: enter a valid extension'; return; }
+      document.getElementById('title').textContent = 'My Experience';
+    });
+  </script>
+</body></html>

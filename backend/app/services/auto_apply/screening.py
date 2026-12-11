@@ -16,6 +16,7 @@ from playwright.async_api import Page, async_playwright
 
 from app.services.auto_apply.page_picker import pick_work_page_sync
 from app.services.auto_apply.tier1_playwright import _INSPECT_CONTROLS_JS
+from app.services.auto_apply.frames import readable_frames
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +106,7 @@ async def read_screening_answers(
             page = _pick_page(pages, page_url)
             if page is None:
                 return []
-            for frame in page.frames:
+            for frame in readable_frames(page):
                 try:
                     items = await frame.evaluate(_INSPECT_CONTROLS_JS)
                 except PlaywrightError:
@@ -148,7 +149,7 @@ async def apply_screening_answers(
             page = _pick_page(pages, page_url)
             if page is None:
                 raise RuntimeError("The application tab is closed. Run auto-fill again.")
-            for frame in page.frames:
+            for frame in readable_frames(page):
                 try:
                     applied.update(await frame.evaluate(_APPLY_ANSWERS_JS, answers))
                 except PlaywrightError as exc:
@@ -193,7 +194,7 @@ async def list_empty_required(cdp_url: str, page_url: str | None) -> list[str]:
             page = _pick_page(pages, page_url)
             if page is None:
                 return []
-            for frame in page.frames:
+            for frame in readable_frames(page):
                 try:
                     items = await frame.evaluate(_INSPECT_CONTROLS_JS)
                 except PlaywrightError:
@@ -236,7 +237,7 @@ async def page_wants_login(cdp_url: str, page_url: str | None) -> bool:
             page = _pick_page(pages, page_url)
             if page is None:
                 return False
-            for frame in page.frames:
+            for frame in readable_frames(page):
                 try:
                     if await frame.evaluate(_LOGIN_WALL_JS):
                         return True

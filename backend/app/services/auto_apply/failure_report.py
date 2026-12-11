@@ -9,6 +9,7 @@ INDEX.md lists one line per report so "Marvell failed" can be looked up.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -21,6 +22,7 @@ from playwright.async_api import async_playwright
 
 from app.services.auto_apply.page_picker import pick_work_page
 from app.services.auto_apply.tier1.page_inspect import _INSPECT_CONTROLS_JS
+from app.services.auto_apply.frames import readable_frames
 
 logger = logging.getLogger(__name__)
 
@@ -69,10 +71,10 @@ async def _snapshot_page(
                 info["screenshot_error"] = repr(exc)
             frames: list[dict[str, Any]] = []
             html_parts: list[str] = []
-            for i, frame in enumerate(page.frames):
+            for i, frame in enumerate(readable_frames(page)):
                 try:
-                    items = await frame.evaluate(_INSPECT_CONTROLS_JS)
-                except PlaywrightError:
+                    items = await asyncio.wait_for(frame.evaluate(_INSPECT_CONTROLS_JS), 5)
+                except (PlaywrightError, asyncio.TimeoutError):
                     items = []
                 for item in items or []:
                     if item.get("field_type") == "password":

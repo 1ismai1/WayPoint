@@ -12,6 +12,7 @@ from app.db.models import LearnedAnswer
 from app.services.training_data import is_noise_answer as _is_noise
 from app.services.auto_apply.tier1.page_inspect import _INSPECT_CONTROLS_JS
 from app.services.memory_store import MemoryStore
+from app.services.auto_apply.frames import readable_frames
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +97,7 @@ async def capture_user_interventions(
                     return []
 
                 roots: list[Page | Frame] = [target_page]
-                for frame in target_page.frames:
+                for frame in readable_frames(target_page):
                     if frame != target_page.main_frame:
                         roots.append(frame)
 

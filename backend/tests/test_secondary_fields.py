@@ -25,3 +25,12 @@ def test_main_fields_still_filled():
     assert ask("Province or Territory", "address--countryRegion") == "ON"
     assert ask("Address Line 1", "address1") == "1 Main St"
     assert ask("Phone Number", "phone") == "5550109999"
+
+
+def test_phone_extension_and_robot_trap_stay_empty():
+    # Cisco Workday (2026-12-11): the 10-digit phone went into Phone Extension
+    # and Workday refused Save and Continue; the robots-only box got the website.
+    assert ask("Phone Extension", "phoneNumber--extension") is None
+    assert ask("Ext.", "ext") is None
+    assert ask("Enter website. This input is for robots only, do not enter if you're human.", "beecatcher") is None
+    assert ask("Phone Number", "phoneNumber--phoneNumber") == "5550109999"

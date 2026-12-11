@@ -705,7 +705,9 @@ class AutoApplyOrchestrator:
         import inspect
 
         fill = self.tier1_filler.fill
-        if kwargs.get("reuse_open_page"):
+        # Also on a fresh Run (after a failure): the tab this job already used
+        # is continued instead of opening the posting in a new tab.
+        if job_id in self.last_tab or kwargs.get("reuse_open_page"):
             last_target, last_url = self.last_tab.get(job_id, (None, None))
             try:
                 params = inspect.signature(fill).parameters
@@ -716,7 +718,14 @@ class AutoApplyOrchestrator:
                 kwargs["last_url"] = last_url
             if takes_any or "last_target_id" in params:
                 kwargs["last_target_id"] = last_target
-        result = await fill(**kwargs)
+        try:
+            # One frozen tab or frame must not leave the job "Filling" forever.
+            result = await asyncio.wait_for(fill(**kwargs), _TIER1_TIMEOUT_S)
+        except asyncio.TimeoutError as exc:
+            raise RuntimeError(
+                f"Tier 1 got no answer from the browser for {_TIER1_TIMEOUT_S // 60} minutes "
+                "(a frozen tab or frame). Press Run auto-fill again to continue in the same tab."
+            ) from exc
         self.__dict__.setdefault("_last_tier1", {})[job_id] = {
             "filled_count": getattr(result, "filled_count", None),
             "remaining_fields": getattr(result, "remaining_fields", None),
@@ -1268,12 +1277,22 @@ class AutoApplyOrchestrator:
                 self._transition_job(
                     db_session_factory, job_id, JobStatus.AWAITING_SUBMIT
                 )
+                refused = next(
+                    (n for n in (getattr(tier1_result, "notes", None) or []) if "stayed on" in n),
+                    None,
+                )
                 if still_empty:
                     shown = "; ".join(still_empty[:8]) + (" …" if len(still_empty) > 8 else "")
                     done_msg = (
                         f"{len(still_empty)} required field(s) still empty, fill them before "
                         f"Submit: {shown}"
                     )
+                elif refused and not tier1_result.reached_review_step:
+                    # Not "ready": Workday bounced Save and Continue. Say why.
+                    done_msg = (
+                        f"{refused}. Fix that field in Chrome, then press Resume to carry on."
+                    )
+                    still_empty = [refused]
                 else:
                     done_msg = f"Ready for human review & submit ({job_company} — {job_title})"
                 await self._emit_event(
@@ -1347,6 +1366,7 @@ class AutoApplyOrchestrator:
 
 
 _MAX_WORKDAY_CONTINUES = 8
+_TIER1_TIMEOUT_S = 600
 
 
 def _is_workday_page(url: str | None) -> bool:

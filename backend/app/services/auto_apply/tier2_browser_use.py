@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from app.config import Settings
 from app.services.auto_apply.guardrails import is_entry_apply_control, is_submit_control
 from app.services.auto_apply.page_picker import page_target_id, pick_work_page_sync
+from app.services.auto_apply.frames import readable_frames
 
 logger = logging.getLogger(__name__)
 
@@ -481,7 +482,7 @@ async def install_dom_submit_guard(
             await page.add_init_script(f"window.__wpStepName = {json.dumps(step_name)};")
         await page.add_init_script(f"({_DOM_SUBMIT_GUARD_JS})();")
 
-    targets = [page, *[f for f in page.frames if f != page.main_frame]]
+    targets = [page, *[f for f in readable_frames(page) if f != page.main_frame]]
     for target in targets:
         try:
             await target.evaluate(
@@ -499,7 +500,7 @@ async def install_dom_submit_guard(
 
 async def remove_dom_submit_guard(page: Page) -> None:
     """Deactivate and remove DOM capture-phase Submit guard listeners on page and frames."""
-    targets = [page, *[f for f in page.frames if f != page.main_frame]]
+    targets = [page, *[f for f in readable_frames(page) if f != page.main_frame]]
     for target in targets:
         try:
             await target.evaluate(_REMOVE_DOM_SUBMIT_GUARD_JS)
@@ -509,7 +510,7 @@ async def remove_dom_submit_guard(page: Page) -> None:
 
 async def check_dom_guard_triggered(page: Page) -> None:
     """Raise SubmitGuardrailTriggered if the DOM-layer guard blocked a Submit attempt."""
-    targets = [page, *[f for f in page.frames if f != page.main_frame]]
+    targets = [page, *[f for f in readable_frames(page) if f != page.main_frame]]
     for target in targets:
         eval_fn = getattr(target, "evaluate", None)
         if not callable(eval_fn):

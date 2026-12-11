@@ -8,8 +8,11 @@ after a Workday sign-in while the form sat in another tab.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from urllib.parse import urlsplit
+
+from app.services.auto_apply.frames import eval_with_timeout, readable_frames
 
 # Never an application page.
 _INTERNAL_PREFIXES = (
@@ -111,18 +114,20 @@ def score_page(
 
 
 async def _target_id(page: Any) -> str | None:
+    # Every CDP call is capped: a frozen background tab (Chrome Memory Saver)
+    # can leave it unanswered forever.
     try:
-        session = await page.context.new_cdp_session(page)
+        session = await asyncio.wait_for(page.context.new_cdp_session(page), 3)
     except Exception:  # noqa: BLE001
         return None
     try:
-        info = await session.send("Target.getTargetInfo")
+        info = await asyncio.wait_for(session.send("Target.getTargetInfo"), 3)
         return (info.get("targetInfo") or {}).get("targetId")
     except Exception:  # noqa: BLE001
         return None
     finally:
         try:
-            await session.detach()
+            await asyncio.wait_for(session.detach(), 2)
         except Exception:  # noqa: BLE001
             pass
 
@@ -133,11 +138,15 @@ async def page_target_id(page: Any) -> str | None:
 
 
 async def _field_count(page: Any) -> int:
+    # Extension iframes (password managers) and frozen tabs never answer:
+    # skip the first, time out the second.
     best = 0
-    for frame in list(getattr(page, "frames", []) or [page]):
+    frames = readable_frames(page) if hasattr(page, "frames") else [page]
+    for frame in frames or [page]:
+        n = await eval_with_timeout(frame, _COUNT_FORM_FIELDS_JS, timeout=2.0, default=0)
         try:
-            best = max(best, int(await frame.evaluate(_COUNT_FORM_FIELDS_JS) or 0))
-        except Exception:  # noqa: BLE001
+            best = max(best, int(n or 0))
+        except (TypeError, ValueError):
             continue
     return best
 
@@ -194,3 +203,90 @@ def pick_work_page_sync(pages: list[Any], page_url: str | None) -> Any | None:
             if _same_url(page.url, page_url):
                 return page
     return open_pages[-1] if open_pages else None
+
+
+# Path pieces that never identify one posting.
+_GENERIC_SEGMENTS = {
+    "apply", "applymanually", "autofillwithresume", "useMyLastApplication".lower(),
+    "job", "jobs", "careers", "career", "en-us", "en", "posting", "postings",
+    "application", "details", "view", "index.html", "",
+}
+
+
+def _job_keys(job_url: str | None) -> list[str]:
+    """Pieces of the job URL that name this one posting: the last specific path
+    segment (Workday slug ..._2024111, Greenhouse id) and long ids in the query."""
+    from urllib.parse import parse_qsl, unquote
+
+    try:
+        parts = urlsplit(job_url or "")
+    except ValueError:
+        return []
+    keys: list[str] = []
+    for seg in reversed([unquote(s).lower() for s in parts.path.split("/")]):
+        if seg in _GENERIC_SEGMENTS:
+            continue
+        if len(seg) >= 5 and any(ch.isdigit() for ch in seg):
+            keys.append(seg)
+        break
+    for _, value in parse_qsl(parts.query):
+        v = unquote(value).lower()
+        if len(v) >= 4 and any(ch.isdigit() for ch in v) and "/" not in v:
+            keys.append(v)
+    return keys
+
+
+def is_job_tab(url: str | None, job_url: str | None) -> bool:
+    """True when an open tab is (a later step of) this job's own posting:
+    same host and the posting's id in its URL. Workday adds /en-US/ and
+    %2C to the path, so a plain startswith(job_url) missed the open form."""
+    from urllib.parse import unquote
+
+    if not is_work_url(url) or not job_url:
+        return False
+    if _same_url(url, job_url) or (url or "").startswith(job_url.rstrip("/")):
+        return True
+    if _host(url) != _host(job_url):
+        return False
+    low = unquote(url or "").lower()
+    return any(k in low for k in _job_keys(job_url))
+
+
+async def find_job_tab(
+    pages: list[Any],
+    *,
+    job_url: str | None,
+    last_url: str | None = None,
+    last_target_id: str | None = None,
+) -> Any | None:
+    """The tab already holding THIS job (from an earlier run, a failed run or
+    the human), or None. Stricter than pick_work_page: never another job's tab.
+
+    Order: the tab the last run used > the last URL > a tab on the posting
+    (with form fields first, then newer)."""
+    best = None
+    best_key: tuple[int, int] | None = None
+    for idx, page in enumerate(pages):
+        try:
+            if page.is_closed():
+                continue
+            url = page.url
+        except Exception:  # noqa: BLE001
+            continue
+        if not is_work_url(url):
+            continue
+        score = 0
+        if last_target_id and (await _target_id(page)) == last_target_id:
+            score += 1000
+        if _same_url(url, last_url):
+            score += 200
+        if is_job_tab(url, job_url):
+            score += 100
+        if score == 0:
+            continue
+        if await _field_count(page) > 0:
+            score += 60
+        key = (score, idx)
+        if best_key is None or key > best_key:
+            best, best_key = page, key
+    return best

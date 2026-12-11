@@ -29,6 +29,7 @@ from app.services.auto_apply.tier1.profile_values import (
 )
 from app.services.profile_store import CandidateProfile
 from app.services import training_data
+from app.services.auto_apply.frames import readable_frames
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +58,7 @@ class FieldFillMixin:
                 if page is None:
                     return done
                 for idx, (field, value) in enumerate(answers):
-                    for frame in page.frames:
+                    for frame in readable_frames(page):
                         try:
                             if await self._apply_one(frame, page, field, value):
                                 done.append(idx)

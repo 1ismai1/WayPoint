@@ -25,7 +25,7 @@ from playwright.async_api import async_playwright
 from pydantic import BaseModel, Field
 
 from app.services.ats_detector import ATSType
-from app.services.auto_apply.page_picker import page_target_id, pick_work_page
+from app.services.auto_apply.page_picker import find_job_tab, page_target_id, pick_work_page
 from app.services.auto_apply.tier1.account_flow import (
     AccountFlowMixin,
     _generate_password,
@@ -156,10 +156,18 @@ class Tier1PlaywrightFiller(
                     if page is not None:
                         self._note(f"working in the tab at {page.url[:100]}")
                 if page is None:
-                    page = next(
-                        (pg for pg in context.pages if pg.url.startswith(job_url)),
-                        None,
+                    # Run again after a failure: keep going in the tab that
+                    # already holds this job (Workday rewrites the URL with
+                    # /en-US/ and %2C, so startswith(job_url) opened a new tab).
+                    page = await find_job_tab(
+                        list(context.pages),
+                        job_url=job_url,
+                        last_url=last_url,
+                        last_target_id=last_target_id,
                     )
+                    if page is not None:
+                        reuse_open_page = True
+                        self._note(f"continuing in this job's open tab at {page.url[:100]}")
                 if page is None:
                     blank = next(
                         (pg for pg in context.pages if pg.url == "about:blank"), None

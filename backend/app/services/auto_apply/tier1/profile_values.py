@@ -192,6 +192,15 @@ def _resolve_profile_value(field: dict[str, Any], profile: CandidateProfile) -> 
         + [_norm(field.get("placeholder", ""))]
     )
 
+    # Anti-bot trap ("This input is for robots only, do not enter if you're
+    # human", Workday): filling it flags the application.
+    if re.search(r"for robots|robots only|do not enter if|leave (this )?(field )?(blank|empty)|honeypot", meta):
+        return None
+    # A phone EXTENSION is not the phone number (Workday rejected Cisco's
+    # My Information step with the 10-digit number in Phone Extension).
+    if re.search(r"\bextension\b|\bext\b|phoneextension|phone ext", meta):
+        return None
+
     edu = _education_value(field, meta, profile)
     if edu is not _NOT_JOB:
         return edu

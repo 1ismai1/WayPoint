@@ -27,6 +27,7 @@ from app.services import training_data
 from app.services.auto_apply.page_picker import pick_work_page
 from app.services.auto_apply.tier1.interventions import answered_field
 from app.services.auto_apply.tier1.page_inspect import _INSPECT_CONTROLS_JS
+from app.services.auto_apply.frames import readable_frames
 
 logger = logging.getLogger(__name__)
 
@@ -92,10 +93,10 @@ class StepTracker:
 
 async def read_snapshot(page: Any) -> Snapshot:
     snap: Snapshot = {}
-    for frame in page.frames:
+    for frame in readable_frames(page):
         try:
-            fields = await frame.evaluate(_INSPECT_CONTROLS_JS)
-        except PlaywrightError:
+            fields = await asyncio.wait_for(frame.evaluate(_INSPECT_CONTROLS_JS), 5)
+        except (PlaywrightError, asyncio.TimeoutError):
             continue
         for field in fields or []:
             seen = answered_field(field)
