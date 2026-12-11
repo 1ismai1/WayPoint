@@ -16,7 +16,12 @@ from app.services import training_data
 from app.services.auto_apply.choice_answers import home_area, location_rank
 from app.db.models import VALID_TRANSITIONS, DaemonState, Job, JobStatus
 from app.services.auto_apply import AutoApplyOrchestrator
-from app.services.gatekeeper import LOW_FIT_REJECT_BELOW, Gatekeeper, GatekeeperResult
+from app.services.gatekeeper import (
+    LOW_FIT_REJECT_BELOW,
+    Gatekeeper,
+    GatekeeperResult,
+    has_gradable_description,
+)
 from app.services.j1_hosts import j1_block_reason
 from app.services.jd_fetcher import fetch_job_description, is_job_board_url
 from app.services.posting_date_finder import board_dated, find_posted_date
@@ -220,6 +225,7 @@ class AutopilotWorker:
             "kept_scouted": 0,
             "errors": 0,
             "closed": 0,
+            "no_description": 0,
         }
 
         logger.info("Grading %s job(s) with the AI...", len(batch_items))
@@ -262,6 +268,12 @@ class AutopilotWorker:
                 )
                 if blocked:
                     scored = self._reject_up_front(job_id, blocked, counters)
+                elif not has_gradable_description(description, title, company):
+                    # No posting text (fetch failed / page blocked): a grade would be all
+                    # zeros and an auto-reject. Leave it unscored; the next run retries.
+                    logger.info("  job %s: no job description found, not graded", job_id)
+                    counters["no_description"] += 1
+                    scored = None
                 else:
                     await self._fill_posted_date(job_id, jd_client)
                     scored = await self._score_one(job_id, title, company, description, counters)
@@ -273,7 +285,11 @@ class AutopilotWorker:
                         job_id=job_id,
                         company=company,
                         score=scored.fit_score if scored is not None else None,
-                        decision=scored.decision if scored is not None else "ERROR",
+                        decision=(
+                            scored.decision
+                            if scored is not None
+                            else "NO_JD" if not has_gradable_description(description, title, company) else "ERROR"
+                        ),
                     )
         finally:
             await jd_client.aclose()
@@ -383,6 +399,10 @@ class AutopilotWorker:
                 description = await fetch_job_description(url, jd_client) or ""
             finally:
                 await jd_client.aclose()
+        if not has_gradable_description(description, title, company):
+            raise ValueError(
+                f"Job {job_id} has no job description to grade (the posting page could not be read)."
+            )
         result = await self._evaluate_with_lock(
             job_title=title, company=company, jd_text=description
         )

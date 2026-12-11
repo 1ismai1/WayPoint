@@ -40,6 +40,7 @@ from app.services.daemon import (
 from app.services.gatekeeper import (
     LOW_FIT_REJECT_BELOW,
     Gatekeeper,
+    has_gradable_description,
     is_student_role,
     rubric_fit_score,
 )
@@ -186,6 +187,62 @@ def _repair_rubric_scale_rejections(session: Session, threshold: int) -> None:
         ready = score >= threshold and not analysis.get("term_unknown")
         job.status = (JobStatus.READY_FOR_REVIEW if ready else JobStatus.SCOUTED).value
         logger.info("Restored job %s with rubric fit %s", job.id, score)
+    session.commit()
+
+
+def _repair_bad_low_fit_rejections(session: Session) -> None:
+    """Undo two grader mistakes on "Low fit score" rejections (2026-12-11).
+
+    1. Graded with no job description (fetch failed): every section 0, auto-rejected.
+       Back to Scouted with no score, so the next scan fetches and grades it again.
+    2. The model zeroed the grade for work authorization alone (D 0, other sections
+       4-5, fit 18). Keep the skills fit and say why it was really rejected.
+    """
+    from app.services.gatekeeper import AUTH_ZEROED_GAP
+
+    rejected = session.scalars(
+        select(Job).where(
+            Job.status == JobStatus.REJECTED.value,
+            Job.dealbreaker_reason.like("Low fit score (%"),
+            Job.user_fit_score.is_(None),
+        )
+    ).all()
+    for job in rejected:
+        if not has_gradable_description(job.description, job.title or "", job.company or ""):
+            job.fit_score = None
+            job.career_ops_tier = None
+            job.fit_analysis_json = None
+            job.dealbreaker_reason = None
+            job.status = JobStatus.SCOUTED.value  # direct write: not a user transition
+            logger.info("Un-rejected job %s: it was graded without a job description", job.id)
+            continue
+        try:
+            analysis = json.loads(job.fit_analysis_json or "{}")
+            rubric = [i for i in analysis.get("rubric") or [] if isinstance(i, dict)]
+        except (json.JSONDecodeError, AttributeError):
+            continue
+        d_item = next(
+            (i for i in rubric if str(i.get("section", "")).strip().upper() == "D"), None
+        )
+        try:
+            d_score = float(d_item.get("score")) if d_item else None
+        except (TypeError, ValueError):
+            d_score = None
+        skills_fit = rubric_fit_score([i for i in rubric if i is not d_item])
+        if d_score is None or d_score > 1 or skills_fit is None:
+            continue
+        if job.fit_score is None or job.fit_score >= skills_fit - AUTH_ZEROED_GAP:
+            continue
+        job.fit_score = skills_fit
+        if d_score == 0:
+            note = " ".join(str(d_item.get("notes") or "").split())[:160]
+            job.dealbreaker_reason = "Work authorization blocker" + (f": {note}" if note else ".")
+        elif skills_fit >= LOW_FIT_REJECT_BELOW:
+            job.dealbreaker_reason = None
+            job.status = JobStatus.SCOUTED.value
+        else:
+            job.dealbreaker_reason = f"Low fit score ({skills_fit}/100)."
+        logger.info("Repaired zeroed grade for job %s -> %s", job.id, skills_fit)
     session.commit()
 
 
@@ -425,6 +482,7 @@ def create_app(
             state = ensure_daemon_state(session)
             _recover_interrupted_fills(session, state)
             _repair_rubric_scale_rejections(session, resolved_settings.fit_score_threshold)
+            _repair_bad_low_fit_rejections(session)
             _reject_stale_scored_jobs(session)
             _reject_low_user_grades(session)
             _clear_stale_job_board_reasons(session)

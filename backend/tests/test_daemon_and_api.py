@@ -284,7 +284,7 @@ async def test_vram_batch_order_finishes_all_qwen4_scoring_before_browser_fill(
                 title="Defense Systems Intern",
                 company="Lockheed Martin",
                 ats_type="generic",
-                description="Defense systems.",
+                description="Missile defense systems program.",
                 status=JobStatus.SCOUTED.value,
             ),
         ]

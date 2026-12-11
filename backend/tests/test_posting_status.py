@@ -119,7 +119,7 @@ async def test_grading_skips_closed_postings(tmp_path, monkeypatch) -> None:
             Job(url="https://jobs.lever.co/zed/gone", title="Firmware Intern", company="Zed",
                 status=JobStatus.SCOUTED.value),
             Job(url="https://jobs.lever.co/zed/open", title="Embedded Intern", company="Zed",
-                status=JobStatus.SCOUTED.value),
+                status=JobStatus.SCOUTED.value, description="4-month STM32 C firmware co-op."),
         ])
         session.commit()
 

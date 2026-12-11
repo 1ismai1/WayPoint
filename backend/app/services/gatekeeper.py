@@ -126,6 +126,12 @@ How to read the posting:
 - A company that serves many markets (one of them aerospace & defense) is not a defense
   contractor.
 - If the candidate meets every hard requirement, fit_score should be 85+.
+- Score every section on its own. A work-authorization problem lowers D only: never zero
+  A, B, C, E-H (or fit_score) because of it. fit_score is the skills/role fit; the code
+  handles authorization blockers from D.
+- D is 0 only when the posting itself says so: no visa sponsorship / must be authorized to
+  work in the US without sponsorship / citizens or permanent residents only. A US location
+  alone is D 3, not 0. Put the posting's exact wording in D's notes.
 
 Rules learned from the candidate's own grades (apply them strictly):
 - Posting REQUIRES a Master's or PhD (not "or Bachelor's"): fit_score 0-10, the candidate is
@@ -273,6 +279,38 @@ def _only_controlled_goods_lock(jd_text: str) -> bool:
 def reject_reason_matches_clearance(reason: Any) -> bool:
     text = str(reason or "").lower()
     return any(w in text for w in ("clearance", "citizenship", "controlled goods", "cgp"))
+
+
+# Model fit this far under the non-D sections means it zeroed the grade for D alone.
+AUTH_ZEROED_GAP = 25
+# Words a failed fetch leaves behind besides the job title and company name.
+_PAGE_SHELL_WORDS = frozenset(
+    "inc llc ltd corp co the careers career site campus jobs job search apply now".split()
+)
+
+
+def has_gradable_description(
+    jd_text: str | None, job_title: str = "", company: str = ""
+) -> bool:
+    """False for an empty posting text or one that is only the title / company name.
+
+    A failed fetch left "Honeywell" or "Intern - ... - RAVE Aerospace LLC" as the
+    description; the model then scored every section 0 and the job was auto-rejected.
+    """
+    words = set(re.findall(r"[a-z0-9]+", (jd_text or "").lower()))
+    if not words:
+        return False
+    if len(" ".join((jd_text or "").split())) >= 100:
+        return True
+    known = set(re.findall(r"[a-z0-9]+", f"{job_title} {company}".lower())) | _PAGE_SHELL_WORDS
+    return not words <= known
+
+
+def _rubric_item(rubric: list[dict[str, Any]], section: str) -> dict[str, Any] | None:
+    for item in rubric:
+        if str(item.get("section", "")).strip().upper() == section:
+            return item
+    return None
 
 
 def _section_score(item: dict[str, Any]) -> float | None:
@@ -588,6 +626,20 @@ class Gatekeeper:
             # Keep the total in step with the lowered section score.
             fit_score = max(0, fit_score - round(clamped_points * 100 / (5 * max(len(rubric), 8))))
 
+        # The model often zeroes the whole grade when only D (work authorization) is
+        # the problem (Schneider firmware intern: sections 4-5, D 0, fit 18). Keep the
+        # skills fit as the score and reject for authorization with the real reason.
+        auth_block: str | None = None
+        d_item = _rubric_item(rubric, "D")
+        d_score = _section_score(d_item) if d_item else None
+        skills_fit = rubric_fit_score([i for i in rubric if i is not d_item])
+        if d_score is not None and d_score <= 1 and skills_fit is not None:
+            if fit_score < skills_fit - AUTH_ZEROED_GAP:
+                fit_score = skills_fit
+            if d_score == 0:
+                note = " ".join(str(d_item.get("notes") or "").split())[:160]
+                auth_block = "Work authorization blocker" + (f": {note}" if note else ".")
+
         try:
             raw_tier = raw.get("career_ops_tier")
             career_ops_tier = (
@@ -632,6 +684,9 @@ class Gatekeeper:
                 reject_reason_str
                 or f"Excluded {term_months}-month co-op term (3, 4, 6 or 8 months only)."
             )
+        elif auth_block:
+            decision = "REJECTED"
+            reject_reason = auth_block
         elif fit_score < LOW_FIT_REJECT_BELOW:
             decision = "REJECTED"
             reject_reason = f"Low fit score ({fit_score}/100)."
